@@ -53,6 +53,7 @@ def collect_diagnostics(camera):
         },
         "lsmod_zvc": lsmod_zvc,
         "boot_log": _safe_shell(camera, "cat /tmp/zvc_boot.log"),
+        "warmboot_dmesg": _safe_shell(camera, "busybox dmesg | busybox grep -i -E 'WARMBOOT|liro resume' || true"),
     }
     for name in (*FILES, "zvc.cfg"):
         path = f"{DEVICE_DIR}/{name}"

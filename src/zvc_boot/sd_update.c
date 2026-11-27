@@ -136,6 +136,8 @@ static int same_name(const char *a, const char *b)
 
 static int is_bundle(const char *name, uint64_t size)
 {
+    if (!name[0] || name[0] == '.')
+        return 0;
     if (size < BUNDLE_HEADER + BUNDLE_ENTRY + 4 || size > BUNDLE_MAX)
         return 0;
     u32 len = 0;

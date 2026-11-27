@@ -81,3 +81,9 @@ cat /etc/ld.so.preload
 已写入的正式文件的 MD5 应与本地 `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` 一致。升级时保留的机内滤镜包应与升级前一致。预加载文件中应出现 `/setting/zvc/libzvc_preload.so`。遇到断连、未收到结果或哈希不符，先停止写入。会话仍可用时保持连接，核对正式文件与脚本输出的备份目录，再决定是否重试。中断可能保留 `zvc.disable` 和 `.maintenance-lock`。确认旧版或新版文件齐全后，再按[恢复指南](recovery.md)处理。
 
 校验通过后，在 toolkit 客户端提示符输入 `exit`，确认 `state.json` 显示会话正常关闭（使用 `jiritsu` 后端时，确认 `loader_files_removed` 和 `service_returned` 均为 `true`）。拔掉 USB，关机，取下电池约 30 秒再装回后开机。在主菜单第 7 个「自定义」标签中找到滤镜选择和「从SD卡导入LUT」。选一款滤镜，查看实时取景并拍一张 JPEG，确认回放中可见对应效果。用方向键选择微调项，试改一项后按 MENU 取消。再修改并半按快门保存，重新打开滤镜确认值。需要停用时，参阅[恢复指南](recovery.md)。
+
+> **重启后如果没有出现第 7 个「自定义」标签（WBI 暖启动镜像）**
+>
+> 如果安装校验全部通过，但拔电池重启后主菜单仍只有原厂 6 个标签，通常是因为相机 `nflasha5` 分区中的原厂 **WBI（暖启动休眠镜像）** 仍为有效状态，导致开机未重新启动 `im.elf`（不会读取 `/etc/ld.so.preload`）。
+> - **以前做过 5GHz Wi-Fi 解锁的相机**一般 WBI 已经失效，无需处理。
+> - **纯原厂相机**只需按[暖启动镜像（WBI）检查与失效处理](wbi.md)执行一次（使用本仓库内置的 `tools/wbi.py`，不需要修改 Wi-Fi 补丁或属性），再拔电池冷启动即可出现「自定义」标签。

@@ -83,7 +83,7 @@ For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. G
 - **Fully compatible with [ZV-E10-5GHz-WiFi-Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock)**: 5 GHz Wi-Fi Unlock only modifies `/usr/lib/CautionConfig.so` and three Backup properties, whereas this plugin only writes `/setting/zvc/` and `/etc/ld.so.preload` and hooks in RAM. Both can coexist cleanly; cameras with 5 GHz unlocked do not need to redo it, and `tools/uninstall.py --remove-preload` removes only this plugin's preload line without disturbing other entries.
 - Dedicated Fn-menu and custom-button shortcuts for the look selector are not yet available.
 - Adjustment tiles reuse native placeholder icons and display the parameter name when focused.
-- Always perform a **power-off and battery-pull cold boot** after installing, upgrading, or disabling so the preload entry activates or clears cleanly (bypassing any warm-boot image). Current validation covers live view and still JPEGs; frame rate, autofocus, burst throughput, and video require separate measurements.
+- Always perform a **power-off and battery-pull cold boot** after installing, upgrading, or disabling so the preload entry activates or clears cleanly. If the 7th tab (`自定义`) still does not appear after reboot, the factory **WBI (Warm Boot Image)** is usually still valid—run the standalone invalidation once via [docs/wbi.en.md](docs/wbi.en.md) (cameras that already ran 5 GHz Wi-Fi Unlock normally do not need this). Current validation covers live view and still JPEGs; frame rate, autofocus, burst throughput, and video require separate measurements.
 
 ## Documentation
 
@@ -92,6 +92,7 @@ For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. G
 | Document | Description |
 | --- | --- |
 | [Installation guide](docs/install.en.md) | Step-by-step backup, installation, and cold-boot verification for 2.02 / 2.03 |
+| [Warm Boot Image (WBI) guide](docs/wbi.en.md) | Standalone WBI check & invalidation if the 7th tab does not appear after reboot (no Wi-Fi edits required) |
 | [SD card hot import and bundle packing](docs/sd-update.en.md) | Hot-swap bundles from an SD card and pack your own `.zvelook` recipes |
 | [Disable, uninstall, and recover](docs/recovery.en.md) | Disable while keeping user data, remove preload, and `boot.guard` behavior |
 | [Default 18-look bundle](looks/README.en.md) | Full list of the 18 default looks, standalone `default-18.bin` download, and target sources |
