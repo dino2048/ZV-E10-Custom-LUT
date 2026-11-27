@@ -1,0 +1,85 @@
+# Installation Guide
+
+[中文](install.md) | English
+
+For **first-generation Sony ZV-E10 (ILCE-ZVE10)** running firmware **2.02** (verified on-device) or **2.03** (offline binary/kernel compatibility verified; on-device full-chain verification pending). The commands below use Windows PowerShell (macOS / Linux users can follow [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to start the matching firmware session, then run `tools/install.py` with the same arguments). Before upgrading an existing installation, back up the current components and custom looks. Upgrades preserve the on-camera look bundle and adjustments by default; first-time installs deploy the bundled default 18 looks.
+
+The installer modifies the camera's startup preload configuration. Plugin errors can cause menu crashes, reboot loops, or failure to boot normally. Verify your backup before starting and read the [recovery guide](recovery.en.md).
+
+## 1. Prepare the environment and connect
+
+- Prepare Python 3.10+, a reliable USB data cable, and a well-charged battery.
+- Follow the latest [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) instructions to set up the toolkit and USB driver. The examples below use the `libusb` backend. Verify that the toolkit can open a matching session on your machine before proceeding (`terminal` for 2.02; `jiritsu` for 2.03).
+- Set the camera's USB Connection mode to **Mass Storage**, connect it to the PC, and power it on.
+
+Run inside the toolkit's `linux/` directory, replacing `$session` with a fresh local folder.
+
+**Firmware 2.02 (`terminal` backend):**
+
+```powershell
+$session = 'C:\zve10\sessions\custom-lut-install'
+.\.venv\Scripts\python.exe -B host\zve10_terminal_server.py serve `
+  --session-dir $session --backend terminal --firmware 2.02 --driver libusb `
+  --idle-timeout 900 --owner-authorized-write
+```
+
+**Firmware 2.03 (`jiritsu` backend):**
+
+```powershell
+$session = 'C:\zve10\sessions\custom-lut-install'
+.\.venv\Scripts\python.exe -B host\zve10_terminal_server.py serve `
+  --session-dir $session --backend jiritsu --firmware 2.03 --driver libusb `
+  --idle-timeout 900 --owner-authorized-exec --owner-authorized-write
+```
+
+Wait until `state.json` inside the session directory shows `"state": "ready"` and `"write_mode": true`. In a second PowerShell window inside the toolkit's `linux/` directory, attach to the same session:
+
+```powershell
+.\.venv\Scripts\python.exe -B host\zve10_terminal_client.py --session-dir 'C:\zve10\sessions\custom-lut-install'
+```
+
+At the client prompt, run `cat /version.txt`. Continue **only** if it matches the selected firmware (`30110_05.2025031501` for 2.02; `30110_06.2026060501` for 2.03). Keep this client open for post-install verification, and keep the camera powered and connected until the session closes.
+
+## 2. Back up and verify the release payloads
+
+- **Full eMMC system backup (strongly recommended)**: If you have not yet backed up this camera, use [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to perform a two-pass raw eMMC backup of the user area and B0/B1 and verify the hashes before making any changes.
+- **Cameras with 5 GHz Wi-Fi Unlock installed**: You can install this plugin directly. The two projects touch completely disjoint targets (this plugin never modifies `CautionConfig.so`, Backup properties, or `/usr`), so installing or removing it will not affect 5 GHz Wi-Fi.
+- Save the original contents of `/etc/ld.so.preload` on your PC (or note that the file does not exist). If upgrading, also back up `/setting/zvc/` payloads, `zve10_looks.bin`, and `zvc.cfg`, and confirm the backup files/hashes.
+- `prebuilt/manifest.json` records the byte length and SHA-256 of all six release files. Run from the repository root to verify all six match before installing:
+
+```powershell
+python -B -c "import hashlib,json,pathlib; p=pathlib.Path('prebuilt'); m=json.loads((p/'manifest.json').read_text(encoding='utf-8'))['files']; bad=[n for n,x in m.items() if (p/n).stat().st_size!=x['bytes'] or hashlib.sha256((p/n).read_bytes()).hexdigest()!=x['sha256']]; print(bad or 'All payloads match'); raise SystemExit(bool(bad) or len(m)!=6)"
+```
+
+| File | Purpose |
+| --- | --- |
+| `libzvc_preload.so` | Userspace preload entry point |
+| `zvc_boot.elf` | Startup loader |
+| `zvc_fl4.ko` | Kernel module for the four imaging parameter groups |
+| `lut_view.bin` | Look selector and adjustment panel |
+| `style_menu.bin` | Seventh main-menu tab (`自定义`) |
+| `zve10_looks.bin` | Bundled default 18-look package |
+
+## 3. Install and verify
+
+Run from the repository root, adjusting the paths to match your environment. Pass the toolkit's virtual environment interpreter to `--python` if required:
+
+```powershell
+python -B tools/install.py `
+  --session-dir 'C:\zve10\sessions\custom-lut-install' `
+  --toolkit-client 'C:\zve10\zv-e10-toolkit\linux\host\zve10_terminal_client.py' `
+  --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
+```
+
+The installer checks firmware, session state, and local SHA-256 hashes, backs up any on-camera files that will be replaced, stages and verifies each new file before atomic promotion, and re-verifies after promotion. Any existing entries in `/etc/ld.so.preload` are preserved. An existing `zve10_looks.bin` is only overwritten if you explicitly pass `--replace-bundle`.
+
+After installation, run in the toolkit client prompt:
+
+```sh
+cd /setting/zvc && busybox md5sum zvc_fl4.ko style_menu.bin lut_view.bin zve10_looks.bin zvc_boot.elf libzvc_preload.so
+cat /etc/ld.so.preload
+```
+
+The MD5 hashes of the newly written files should match `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` locally (on upgrades, a preserved `zve10_looks.bin` should match its pre-upgrade hash). `/etc/ld.so.preload` should contain `/setting/zvc/libzvc_preload.so`. If a disconnect, missing reply, or hash mismatch occurs, stop writing immediately. Keep the session open if still alive, inspect the live files and backup directory printed by the script, and follow the [recovery guide](recovery.en.md) if `zvc.disable` or `.maintenance-lock` remains.
+
+Once verified, type `exit` in the toolkit client and confirm in `state.json` that the service session closed cleanly (when using the `jiritsu` backend, confirm both `loader_files_removed` and `service_returned` are `true`). Unplug USB, power off the camera, remove the battery for ~30 seconds, reinsert it, and power back on. Open the seventh tab (`自定义`) in the main menu to find the look selector and `从SD卡导入LUT`. Select a look, confirm live-view changes, take a JPEG and verify playback. Test modifying an adjustment and canceling with `MENU`, then modify and save with a half-press of the shutter and reopen to confirm persistence. See the [recovery guide](recovery.en.md) to disable or remove the plugin.

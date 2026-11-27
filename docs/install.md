@@ -1,0 +1,83 @@
+# 安装指南
+
+中文 | [English](install.en.md)
+
+适用于 Sony ZV-E10 一代（ILCE-ZVE10），机身固件 **2.02**（已实机验证）或 **2.03**（已完成离线兼容核对，待实机全链路验证）。下面以 Windows PowerShell 为例（macOS / Linux 用户可按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 说明启动对应固件的会话，再用相同参数运行 `tools/install.py`）。更新已有安装前，先备份现有组件和自定义滤镜。默认保留机内滤镜包和微调，首次安装使用随附的默认包。
+
+安装器会修改相机的开机加载配置。插件运行异常可能导致菜单崩溃、反复重启或无法正常启动。开始前请确认备份可用，并查看[停用与恢复步骤](recovery.md)。
+
+## 1. 准备环境并连接
+
+- 准备 Python 3.10 或更新版本、可靠的 USB 数据线和电量充足的相机。
+- 按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 的最新版说明准备工具和 USB 驱动。下例使用 `libusb` 后端。开始安装前，确认当前 toolkit 能在你的电脑上建立对应固件的会话（2.02 使用 `terminal`，2.03 使用 `jiritsu`）。
+- 在相机上将 USB 连接模式设为「大容量存储」，连接电脑并开机。
+
+在 toolkit 的 `linux/` 目录中运行，把会话目录换成新的本机目录。
+
+**固件 2.02（`terminal` 后端）：**
+
+```powershell
+$session = 'C:\zve10\sessions\custom-lut-install'
+.\.venv\Scripts\python.exe -B host\zve10_terminal_server.py serve `
+  --session-dir $session --backend terminal --firmware 2.02 --driver libusb `
+  --idle-timeout 900 --owner-authorized-write
+```
+
+**固件 2.03（`jiritsu` 后端）：**
+
+```powershell
+$session = 'C:\zve10\sessions\custom-lut-install'
+.\.venv\Scripts\python.exe -B host\zve10_terminal_server.py serve `
+  --session-dir $session --backend jiritsu --firmware 2.03 --driver libusb `
+  --idle-timeout 900 --owner-authorized-exec --owner-authorized-write
+```
+
+等待会话的 `state.json` 显示 `"state": "ready"`、`"write_mode": true`。在另一个 PowerShell 窗口的 toolkit `linux/` 目录接入同一会话：
+
+```powershell
+.\.venv\Scripts\python.exe -B host\zve10_terminal_client.py --session-dir 'C:\zve10\sessions\custom-lut-install'
+```
+
+在客户端提示符执行 `cat /version.txt`，只有读到与所选固件一致的版本串（2.02 为 `30110_05.2025031501`，2.03 为 `30110_06.2026060501`）才继续。保留该客户端给核对步骤使用。在服务端会话关闭前保持相机通电及 USB 连接。
+
+## 2. 备份并核对安装包
+
+- **整机系统备份（强烈建议）**：如果这台相机之前尚未做过完整备份，建议先按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 说明对本机 eMMC 用户区和 B0/B1 各读取两遍并核对哈希，作为最终恢复兜底。
+- **已装过 5GHz Wi-Fi 解锁的相机**：可直接安装本插件，二者修改范围完全不重叠（本插件不碰 `CautionConfig.so`、Backup 属性或 `/usr`），安装或卸载均不会影响 5GHz Wi-Fi 功能。
+- 在电脑上保留 `/etc/ld.so.preload` 的原始内容，若文件不存在也记录下来。已有安装时另存 `/setting/zvc/` 中的组件、`zve10_looks.bin` 和 `zvc.cfg`。用读回的文件或哈希确认备份可用。
+- `prebuilt/manifest.json` 记录六个发行文件的字节数和 SHA-256。安装前，在本仓库根目录核对六项均匹配。
+
+```powershell
+python -B -c "import hashlib,json,pathlib; p=pathlib.Path('prebuilt'); m=json.loads((p/'manifest.json').read_text(encoding='utf-8'))['files']; bad=[n for n,x in m.items() if (p/n).stat().st_size!=x['bytes'] or hashlib.sha256((p/n).read_bytes()).hexdigest()!=x['sha256']]; print(bad or 'All payloads match'); raise SystemExit(bool(bad) or len(m)!=6)"
+```
+
+| 文件 | 用途 |
+| --- | --- |
+| `libzvc_preload.so` | 用户态预加载入口 |
+| `zvc_boot.elf` | 启动加载器 |
+| `zvc_fl4.ko` | 四类成像参数的内核模块 |
+| `lut_view.bin` | 滤镜选择与微调面板 |
+| `style_menu.bin` | 主菜单「自定义」标签 |
+| `zve10_looks.bin` | 随附的默认 18 款滤镜包 |
+
+## 3. 安装并验收
+
+在本仓库根目录运行，将两处路径替换为实际路径。若 toolkit 客户端需要其虚拟环境，在 `--python` 中填入对应解释器。
+
+```powershell
+python -B tools/install.py `
+  --session-dir 'C:\zve10\sessions\custom-lut-install' `
+  --toolkit-client 'C:\zve10\zv-e10-toolkit\linux\host\zve10_terminal_client.py' `
+  --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
+```
+
+脚本先检查固件、会话和整套文件的 SHA-256，再在相机上备份将被替换的文件。新版通过暂存回读后才替换正式文件，并再次回读。安装时需要新增的预加载行会保留配置中已有的内容。已有安装只有明确加 `--replace-bundle` 才会更换机内滤镜包。安装后，在 toolkit 客户端的相机提示符执行：
+
+```sh
+cd /setting/zvc && busybox md5sum zvc_fl4.ko style_menu.bin lut_view.bin zve10_looks.bin zvc_boot.elf libzvc_preload.so
+cat /etc/ld.so.preload
+```
+
+已写入的正式文件的 MD5 应与本地 `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` 一致。升级时保留的机内滤镜包应与升级前一致。预加载文件中应出现 `/setting/zvc/libzvc_preload.so`。遇到断连、未收到结果或哈希不符，先停止写入。会话仍可用时保持连接，核对正式文件与脚本输出的备份目录，再决定是否重试。中断可能保留 `zvc.disable` 和 `.maintenance-lock`。确认旧版或新版文件齐全后，再按[恢复指南](recovery.md)处理。
+
+校验通过后，在 toolkit 客户端提示符输入 `exit`，确认 `state.json` 显示会话正常关闭（使用 `jiritsu` 后端时，确认 `loader_files_removed` 和 `service_returned` 均为 `true`）。拔掉 USB，关机，取下电池约 30 秒再装回后开机。在主菜单第 7 个「自定义」标签中找到滤镜选择和「从SD卡导入LUT」。选一款滤镜，查看实时取景并拍一张 JPEG，确认回放中可见对应效果。用方向键选择微调项，试改一项后按 MENU 取消。再修改并半按快门保存，重新打开滤镜确认值。需要停用时，参阅[恢复指南](recovery.md)。

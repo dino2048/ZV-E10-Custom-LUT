@@ -1,0 +1,34 @@
+# 构建与离线验证
+
+中文 | [English](CONTRIBUTING.en.md)
+
+从仓库根目录运行。需要 Python 3.10+ 和 ARM GNU Toolchain（`arm-none-eabi`）。参考发行构建使用 xPack 15.2.1-1.1。把工具链的 `bin` 加进 `PATH`，或将环境变量 `ZVC_ARM_TOOLCHAIN` 指向该目录。
+
+```powershell
+python -B src/fl4_kmod/build_fl4.py
+python -B src/style_menu/build.py --variant DA
+python -B src/lut_view/build_lut_view.py
+python -B src/zvc_boot/build_boot.py
+```
+
+生成的六件套及 SHA-256 清单在 `src/zvc_boot/build/manual-install/`。构建直接使用 `looks/bundles/default-18.bin`，其中保存了默认包的原始参数和顺序。更新发布包时，将同一次构建生成的六件套和清单一起更新到 `prebuilt/`。
+
+## 离线测试
+
+```powershell
+python -B tools/test_install.py
+python -B src/zvc_boot/test_guard_offline.py
+python -B src/zvc_boot/test_sd_update_offline.py
+```
+
+ARM 仿真另需在所用的 Python 环境中安装 Unicorn。将 `ZVC_ARM_FIXTURES` 指向参考资料目录，目录下需有自备的 ZV-E10 2.02 `ui/viewUnified2.so` 和 `ui/libObj.so`。回归用滤镜由测试生成。公开默认包的启动和成像检查从 `prebuilt/` 及 `looks/` 读取数据。仿真默认使用上面构建的 `src/`，也可将 `ZVC_ARM_BUILD` 指向同版本的另一份构建树。
+
+```powershell
+python -B src/zvc_boot/test_boot_arm.py
+python -B src/zvc_boot/test_fl4_arm.py
+python -B src/zvc_boot/test_sd_update_arm.py
+```
+
+## toolkit 兼容性
+
+使用最新版 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit)。安装器通过结构化请求调用客户端。兼容范围包括命令参数、就绪状态中的 `write_mode`、`backend`、`firmware`，以及 shell 响应中的 `exit_code` 和 `output`。修改这些接口后应复跑安装器测试。发布前，用公开版 toolkit 在目标固件（2.02 / 2.03）的相机上按 [安装指南](docs/install.md) 和 [恢复指南](docs/recovery.md) 验证安装、冷启动、停用及恢复。

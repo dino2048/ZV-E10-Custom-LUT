@@ -1,0 +1,231 @@
+"""Build freestanding zvc_boot.elf + libzvc_preload.so for direct eMMC boot persistence on ZV-E10 2.02/2.03."""
+import hashlib
+import json
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from arm_toolchain import arm_tool
+BASE = HERE.parent
+OUT = HERE / "build"
+INSTALL_DIR = OUT / "manual-install"
+COMPANION_NAMES = ("zvc_fl4.ko", "style_menu.bin", "lut_view.bin")
+INSTALL_NAMES = (*COMPANION_NAMES, "zve10_looks.bin", "zvc_boot.elf", "libzvc_preload.so")
+
+
+def run(cmd):
+    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+    if r.returncode != 0:
+        print("STDOUT:", r.stdout)
+        print("STDERR:", r.stderr)
+        raise SystemExit(f"Command failed: {cmd}")
+    return r.stdout
+
+
+def nm_syms(elf: Path):
+    out = run([arm_tool("nm"), elf])
+    syms = {}
+    for line in out.splitlines():
+        p = line.split()
+        if len(p) == 3:
+            syms[p[2]] = int(p[0], 16)
+    return syms
+
+
+def artifact_constants(prefix, data):
+    return (f"#define {prefix}_SIZE {len(data)}u\n"
+            f"#define {prefix}_CRC 0x{zlib.crc32(data):08x}u\n")
+
+
+def relocation_table(prefix, elf, data, base):
+    offsets = []
+    for line in run([arm_tool("readelf"), "-rW", elf]).splitlines():
+        fields = line.split()
+        if len(fields) < 3 or fields[2] != "R_ARM_ABS32":
+            continue
+        offset = int(fields[0], 16) - base
+        if not 0 <= offset <= len(data) - 4:
+            raise ValueError(f"{elf}: relocation outside binary: {line}")
+        target = int.from_bytes(data[offset:offset + 4], "little")
+        if not base <= target < base + len(data):
+            raise ValueError(f"{elf}: relocation target outside binary: {line}")
+        offsets.append(offset)
+    if not offsets or len(offsets) != len(set(offsets)):
+        raise ValueError(f"{elf}: missing or duplicate relocations")
+    offsets = ", ".join(hex(o) for o in sorted(offsets))
+    return f"static const uint16_t {prefix}_relocations[] = {{ {offsets} }};\n"
+
+
+def install_generation(files):
+    return hashlib.sha256(b"".join(files[name] for name in COMPANION_NAMES)).hexdigest()[:24]
+
+
+def install_manifest(files):
+    return {
+        "generation": install_generation(files),
+        "files": {
+            name: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            for name, data in files.items()
+        },
+    }
+
+
+def read_install_set():
+    files = {name: (INSTALL_DIR / name).read_bytes() for name in INSTALL_NAMES}
+    if json.loads((INSTALL_DIR / "manifest.json").read_text(encoding="utf-8")) != install_manifest(files):
+        raise SystemExit("manual-install files do not match; rerun build_boot.py")
+    return files
+
+
+def write_install_set(files):
+    INSTALL_DIR.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=OUT) as temporary:
+        stage = Path(temporary)
+        for name in INSTALL_NAMES:
+            (stage / name).write_bytes(files[name])
+        (stage / "manifest.json").write_text(
+            json.dumps(install_manifest(files), indent=2) + "\n", encoding="utf-8")
+        for name in (*INSTALL_NAMES, "manifest.json"):
+            (stage / name).replace(INSTALL_DIR / name)
+
+
+
+def main():
+    OUT.mkdir(exist_ok=True)
+    da_dir = BASE / "style_menu" / "build_DA"
+    lv_dir = BASE / "lut_view" / "build"
+    da_bin, lv_bin = da_dir / "style_menu.bin", lv_dir / "lut_view.bin"
+    da_elf, lv_elf = da_dir / "style_menu.elf", lv_dir / "lut_view.elf"
+    da_syms = nm_syms(da_elf)
+    da_link = 0x10000000
+    lv_m = json.loads((BASE / "lut_view" / "build" / "manifest.json").read_text())
+    lv_syms = {k: int(v, 16) for k, v in lv_m["symbols"].items()}
+    lv_link = int(lv_m["link_base"], 16)
+
+
+    da_m = json.loads((da_dir / "manifest.json").read_text(encoding="utf-8"))
+    files = {
+        "zvc_fl4.ko": (BASE / "fl4_kmod" / "build" / "zvc_fl4.ko").read_bytes(),
+        "style_menu.bin": da_bin.read_bytes(),
+        "lut_view.bin": lv_bin.read_bytes(),
+        "zve10_looks.bin": (BASE.parent / "looks" / "bundles" / "default-18.bin").read_bytes(),
+    }
+    da_data, lv_data = files["style_menu.bin"], files["lut_view.bin"]
+    if not 0 < len(lv_data) <= 6880 or not 0 < len(da_data) <= 0x1000:
+        raise SystemExit("UI blobs exceed their native cave regions")
+    if (da_m.get("variant") != "DA" or "-DZVC_CATALOG_UI" not in da_m.get("defines", [])
+            or hashlib.sha256(da_data).hexdigest() != da_m.get("blob_sha256")):
+        raise SystemExit("Invalid catalog DA menu; run style_menu/build.py --variant DA")
+    if hashlib.sha256(lv_data).hexdigest() != lv_m["sha256"]:
+        raise SystemExit("LUT view manifest does not match the binary")
+    # 2) Build freestanding ARM shared library libzvc_preload.so (DT_INIT = zvc_preload_init)
+    preload_so = OUT / "libzvc_preload.so"
+    run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-fPIC", "-Os", "-ffreestanding", "-fno-builtin",
+         "-fno-stack-protector", "-nostdlib", "-shared",
+         "-Wl,-init,zvc_preload_init", "-Wl,-soname,libzvc_preload.so",
+         "-Wl,--build-id=none", str(HERE / "libzvc_preload.c"), str(HERE / "sd_update.c"), "-o", str(preload_so)])
+
+    # Verify dynamic header of libzvc_preload.so has INIT and ZERO NEEDED libs!
+    dyn = run([arm_tool("readelf"), "-d", preload_so])
+    print("=== libzvc_preload.so DYNAMIC ===")
+    print(dyn)
+    assert "(INIT)" in dyn, "Missing DT_INIT!"
+    assert "(NEEDED)" not in dyn, "Unexpected external library dependency!"
+    assert not run([arm_tool("nm"), "-u", preload_so]).strip(), "Unresolved preload symbol"
+
+
+    preload_data = preload_so.read_bytes()
+    preload_syms = nm_syms(preload_so)
+
+    cfg = f"""#pragma once
+#include <stdint.h>
+#define DA_LINK          {da_link:#x}u
+#define DA_OFF_SET_RES1  {da_syms['hook_set_root_resume1'] - da_link:#x}u
+#define DA_OFF_SET_RES2  {da_syms['hook_set_root_resume2'] - da_link:#x}u
+#define DA_OFF_ENT_RES   {da_syms['hook_enter_resume'] - da_link:#x}u
+#define DA_OFF_FN_SET    {da_syms['hook_fn_set_root'] - da_link:#x}u
+#define DA_OFF_FN_ENT    {da_syms['hook_fn_enter'] - da_link:#x}u
+#define DA_OFF_FN_LBL    {da_syms['hook_fn_label_set_text'] - da_link:#x}u
+#define DA_OFF_PAY_SET   {da_syms['payload_before_set_root'] - da_link:#x}u
+#define DA_OFF_PAY_ENT   {da_syms['payload_before_enter'] - da_link:#x}u
+#define DA_OFF_HOOK_SET  {da_syms['hook_set_root'] - da_link:#x}u
+#define DA_OFF_HOOK_ENT  {da_syms['hook_enter'] - da_link:#x}u
+#define DA_OFF_CTX       {da_syms['payload_ctx'] - da_link:#x}u
+
+#define LV_LINK          {lv_link:#x}u
+#define LV_OFF_VIEW_BASE {lv_syms['lv_view_base'] - lv_link:#x}u
+#define LV_OFF_OPEN_VIEW {lv_syms['lv_fn_open_view_int'] - lv_link:#x}u
+#define LV_OFF_ORIG_ENT  {lv_syms['lv_fn_orig_enter'] - lv_link:#x}u
+#define LV_OFF_DA_CTX    {lv_syms['lv_da_ctx_addr'] - lv_link:#x}u
+#define LV_OFF_LBL_TXT   {lv_syms['lv_fn_label_set_text'] - lv_link:#x}u
+#define LV_OFF_LBL_DIR   {lv_syms['lv_fn_label_set_text_direct'] - lv_link:#x}u
+#define LV_OFF_SET_DISP  {lv_syms['lv_fn_set_disp'] - lv_link:#x}u
+#define LV_OFF_SET_POS   {lv_syms['lv_fn_set_pos'] - lv_link:#x}u
+#define LV_OFF_SET_SCL   {lv_syms['lv_fn_set_scale'] - lv_link:#x}u
+#define LV_OFF_FN_ACT    {lv_syms['lv_fn_on_action'] - lv_link:#x}u
+#define LV_OFF_FN_EXT    {lv_syms['lv_fn_on_exit'] - lv_link:#x}u
+#define LV_OFF_FN_CUR    {lv_syms['lv_fn_on_cursor'] - lv_link:#x}u
+#define LV_OFF_ON_ACT    {lv_syms['lv_on_action'] - lv_link:#x}u
+#define LV_OFF_ON_EXT    {lv_syms['lv_on_exit'] - lv_link:#x}u
+#define LV_OFF_ON_CUR    {lv_syms['lv_on_cursor'] - lv_link:#x}u
+#define LV_OFF_RES_ACT   {lv_syms['lv_resume_action'] - lv_link:#x}u
+#define LV_OFF_RES_EXT   {lv_syms['lv_resume_exit'] - lv_link:#x}u
+#define LV_OFF_RES_CUR   {lv_syms['lv_resume_cursor'] - lv_link:#x}u
+#define LV_OFF_BEFORE_ENT {lv_syms['lv_before_enter'] - lv_link:#x}u
+#define LV_OFF_TRAMP_ACT {lv_syms['lv_tramp_action'] - lv_link:#x}u
+#define LV_OFF_TRAMP_EXT {lv_syms['lv_tramp_exit'] - lv_link:#x}u
+#define LV_OFF_TRAMP_CUR {lv_syms['lv_tramp_cursor'] - lv_link:#x}u
+#define LV_OFF_G_LV      {lv_syms['g_lv'] - lv_link:#x}u
+"""
+    cfg += f"#define LV_OFF_VALUE {lv_syms['lv_tramp_settings_value'] - lv_link:#x}u\n"
+
+    cfg += f"#define DA_SD_ENABLED {da_syms['da_sd_enabled']:#x}u\n"
+    cfg += f"#define DA_SD_ROW {da_syms['da_sd_row']:#x}u\n"
+    for name in ("popup_draw", "popup_renderer", "popup_confirm", "popup_confirmer"):
+        cfg += f"#define DA_OFF_{name.upper()} {da_syms['da_' + name] - da_link:#x}u\n"
+    cfg += f"#define LV_OFF_SAVE_CONFIG_ATOMIC {lv_syms['save_config_atomic'] - lv_link:#x}u\n"
+    for name in ("binding", "enter", "draw", "confirm"):
+        cfg += f"#define SD_OFF_{name.upper()} {preload_syms['zvc_sd_' + name]:#x}u\n"
+    cfg += artifact_constants("SD_SO", preload_data)
+    # The first file-backed segment maps at offset zero. Verify its executable
+    # bytes in im.elf as well, since the on-disk file can have been replaced.
+    h = struct.unpack_from("<16sHHIIIIIHHHHHH", preload_data)
+    segments = [struct.unpack_from("<8I", preload_data, h[5] + i * h[9]) for i in range(h[10])]
+    text = next(ph for ph in segments if ph[0] == 1 and ph[6] & 1)
+    if text[1] or text[2] or not 0 < text[4] <= 32768:
+        raise SystemExit("Unexpected preload executable segment layout")
+    cfg += artifact_constants("SD_TEXT", preload_data[:text[4]])
+
+    release = install_generation(files)
+    cfg += f'#define ZVC_RELEASE_DIR "/setting/zvc/releases/{release}/"\n'
+    cfg += artifact_constants("DA", da_data)
+    cfg += artifact_constants("LV", lv_data)
+    cfg += artifact_constants("KMOD", files["zvc_fl4.ko"])
+    cfg += relocation_table("da", da_elf, da_data, da_link)
+    cfg += relocation_table("lv", lv_elf, lv_data, lv_link)
+    (OUT / "boot_cfg.h").write_text(cfg, encoding="utf-8")
+
+    # 1) Build freestanding static ARM zvc_boot.elf
+    boot_elf = OUT / "zvc_boot.elf"
+    run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-Os", "-ffreestanding", "-fno-builtin",
+         "-fno-stack-protector", "-nostdlib", "-static", "-Wl,-e,_start",
+         "-Wl,--build-id=none", "-I", str(HERE), str(HERE / "zvc_boot.c"), "-o", str(boot_elf)])
+
+    files["zvc_boot.elf"] = boot_elf.read_bytes()
+    files["libzvc_preload.so"] = preload_data
+    write_install_set(files)
+    (OUT / "release.json").write_text(json.dumps({"generation": release}, indent=2) + "\n", encoding="ascii")
+    print(f"Manual install: copy the six payload files from {INSTALL_DIR} to /setting/zvc/")
+
+    for f in (boot_elf, preload_so):
+        b = f.read_bytes()
+        print(f"{f.name}: {len(b)} bytes, md5={hashlib.md5(b).hexdigest()}")
+
+
+if __name__ == "__main__":
+    main()

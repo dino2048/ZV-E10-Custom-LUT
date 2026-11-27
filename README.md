@@ -1,0 +1,128 @@
+# ZV-E10 Custom LUT
+
+中文 | [English](README.en.md)
+
+在 **Sony ZV-E10 一代，固件 2.02 / 2.03** 上使用自定义滤镜。机内可以切换滤镜、在实时取景中预览效果，并应用到直出 JPEG。自定义滤镜位于主菜单第 7 个标签「自定义」；原厂「创意风格」入口保留，启用自定义滤镜时原厂创意风格效果会被覆盖，设为「关闭 LUT」后原厂创意风格即恢复生效。
+
+> **安装前请读**
+> 这是面向一代 ZV-E10 固件 2.02 / 2.03 的非官方插件，与索尼无隶属关系。请仅在自己的相机或经机主同意的相机上安装。安装会修改开机加载配置，异常时可能导致重启或无法正常启动。请先按[安装指南](docs/install.md)备份，并阅读[停用与恢复](docs/recovery.md)。
+>
+> **本项目免费开源，作者不提供有偿代刷服务，也未授权任何个人或商家以作者或索尼官方名义收费、宣传或担保。**
+
+## 核心特性
+
+- **四类硬件参数共同作用**：3×3 矩阵、8 项色度系数、96 点预览／照片 Gamma 和 5×9×9 色彩网格共同表达滤镜效果，应用于实时取景和直出 JPEG。
+- **原生菜单与七项独立微调**：列表容纳 18 款滤镜与第一项「关闭 LUT」，支持 UTF-8 名称和稳定的 `look_id`，每款滤镜独立保存微调值。
+- **SD 卡多包热切换**：SD 卡根目录 `ZVC/` 可放多个主题包，在原生弹窗中选择并导入，支持只读 FAT32 访问与 exFAT 解析。[SD 导入指南](docs/sd-update.md)
+- **内置 18 款默认滤镜**：包含索尼风格、富士风格和理光 GR 正负片，也可单独下载或自行拼包通过 SD 卡导入。[默认滤镜清单](looks/README.md)
+
+## 免刷固件、不改原厂系统文件
+
+**不需要刷写魔改固件，也不会改动相机原本的任何固件文件。** 安装过程只做两件事：把插件放进独立的 `/setting/zvc/` 文件夹，再往 `/etc/ld.so.preload` 加一行开机入口。相机开机后，按这行配置加载插件，菜单和成像改动在运行内存（RAM）中生效。
+
+| 写入位置 / 文件 | 作用 |
+| --- | --- |
+| `/etc/ld.so.preload` | 仅追加一行插件开机入口，保留你原有的其他配置 |
+| `libzvc_preload.so` | 开机入口：仅在相机主界面启动时拉起加载器，同时负责 SD 卡热导入 |
+| `zvc_boot.elf` | 启动加载器：核对文件完整后，在内存中加载成像模块与自定义菜单 |
+| `zvc_fl4.ko` | 成像模块：把选中的滤镜参数应用到实时取景与直出 JPEG |
+| `style_menu.bin` | 菜单模块：在主菜单里加上第 7 个「自定义」标签 |
+| `lut_view.bin` | 交互面板：提供滤镜选择、实时预览和七项微调界面 |
+| `zve10_looks.bin` | 滤镜包：存放首次安装自带的 18 款默认滤镜 |
+
+运行停用工具或移除插件的预加载行后，冷启动可恢复原厂菜单和成像行为。若插件连续两次进入启用阶段但未完成，`boot.guard` 会在后续启动时跳过插件启用。[停用与恢复](docs/recovery.md)
+
+## 快速开始
+
+> **安装前备份建议**
+> 首次修改相机前，建议先用 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 对本机 eMMC 用户区和 B0/B1 各读取两遍并校验哈希，留作最终恢复兜底。
+
+1. 确认机型为 **ILCE-ZVE10**，机身固件为 **2.02**（`/version.txt` 为 `30110_05.2025031501`）或 **2.03**（`/version.txt` 为 `30110_06.2026060501`）。
+2. 准备 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit)，按[安装指南](docs/install.md)完成备份、安装与冷启动验收（2.02 走 `terminal` 后端，2.03 走 `jiritsu` 后端）。
+3. 开机后进入主菜单第 7 个「自定义」标签即可使用；需要更换主题包时按 [SD 导入指南](docs/sd-update.md)操作。
+
+### 用 AI Agent 协助安装
+
+如果你使用 Codex 或 Claude Code，克隆本仓库后在目录内发送以下提示词，即可让 Agent 按[安装指南](docs/install.md)和 [AGENTS.md](AGENTS.md) 的安全约束协助完成备份、校验与安装：
+
+```text
+请先阅读 docs/install.md 和 docs/recovery.md，协助我把 ZV-E10 Custom LUT 安装到固件 2.02 或 2.03 的一代 ZV-E10。
+先核对固件和会话，备份预加载配置及现有滤镜，校验六件套，再安装并回读。
+需要我插拔 USB 或操作相机时请先停下来提示我。沿用当前 USB 驱动。
+```
+
+## 机内操作速查
+
+- **打开自定义滤镜**：按 `MENU` → 切换到第 7 个标签「自定义」→ 选择滤镜入口或「从SD卡导入LUT」。
+- **选择与临时关闭**：列表第 1 项为「关闭 LUT」，其后为最多 18 款滤镜。启用任意自定义滤镜时，原厂「创意风格」的效果会被覆盖不生效；需要用回原厂「创意风格」时，切回「关闭 LUT」即可恢复，且各款自定义滤镜已保存的微调会继续保留。
+- **七项独立微调**：每款滤镜支持独立调整对比度、高光、阴影、褪色、饱和度、锐度和强度。用方向键选择与修改，按 `OK` 或**半按快门**保存，按 `MENU` 取消本次修改。
+- **图片配置文件（PP）优先级**：使用自定义滤镜时请将相机「图片配置文件（PP）」设为**关**。开启 PP（如 S-Log / HLG）时，原厂 PP 优先级高于创意风格管线，且插件的 Gamma 分段轴门禁会主动放行原厂 PP 曲线，因此自定义滤镜会被 PP 覆盖。
+- **SD 卡热导入后**：导入成功后会自动选中「关闭 LUT」，并将新包内各款滤镜的六项微调归零、强度恢复为 100%，重启后保持生效。
+
+## 工作原理与滤镜效果说明
+
+相机并不是在机内加载 `.cube` 文件运行软件滤镜。本项目在电脑端先标定 ZV-E10 的前向色彩模型，再将目标风格拟合为相机原有 ISP 硬件可直接读取的四类参数（3×3 色彩矩阵、8 项色度系数、96 点 Gamma 曲线和 5×9×9 色彩网格），封装为 `.zvelook` / `.bin` 供原生硬件管线实时处理。
+
+关于还原度请合理预期：
+
+- **硬件上限**：三代机（BIONZ X）可调的原生色彩管道维度有限，整体表达能力弱于四代机（BIONZ XR），尤其是色彩矩阵仅有一组静态 3×3 矩阵（四代机桌面资料 `0x780f` 具备 3 端点 × 16 个色相节点、可插值展开为 `1024×18` 表的分区扩展矩阵）。
+- **拟合近似与机内差异**：默认 18 款滤镜由前向模型拟合得到，本身只是对目标风格的近似；再加上不同品牌机身传感器、测光、白平衡与图像管线完全不同，实际直出观感与真正的原厂富士、理光相机以及目标 LUT 必然存在误差，无法做到 100% 完全一致。
+- **自行训练**：如果你对特定风格还原度或个人偏好有更高要求，建议在常用调色软件中对标定 RAW 应用自己的全局配方、`.dcp` 或 `.cube` 导出目标渲染图（如 16 位 sRGB TIFF），参考[色彩科学、硬件四管道与插件架构](docs/technical.md)中的前向模型思路自行拟合生成专属 `.zvelook` 配方，再用 `tools/pack_bundle.py` 打包并通过 SD 卡导入。
+
+完整的六组件启动架构、四管道原理、三代机／四代机参数对照和拟合误差指标，见[色彩科学、硬件四管道与插件架构](docs/technical.md)；面向其他 BIONZ X 机型开发者的底层研究与实现笔记，见[BIONZ X 成像与菜单开发笔记](docs/bionz-x-dev-notes.md)。
+
+## 支持范围、兼容性与已知限制
+
+- 支持 **Sony ZV-E10 一代固件 2.02 与 2.03**：
+  - **2.02（`30110_05.2025031501`）**：已完成完整实机验证（`terminal` 与 `jiritsu` 两种后端的诊断、卸载、安装与冷启动激活均已实测通过）。
+  - **2.03（`30110_06.2026060501`）**：安装器支持通过 `jiritsu` 后端部署（同一套 `jiritsu` 通道已在 2.02 实机跑通），且已完成离线二进制核对（`av-cam.bin`、`viewUnified2.so`、`libObj.so` 六处函数入口及内核 vermagic/导出符号均与 2.02 一致，无需重编六件套）；**2.03 实机加载与拍照验收尚待补充**，使用前请务必做好整机 eMMC 备份。
+- **与 [ZV-E10-5GHz-WiFi-Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock) 完全共存**：5GHz Wi-Fi 解锁仅修改 `/usr/lib/CautionConfig.so` 与 3 个 Backup 属性，本项目仅写入 `/setting/zvc/` 与 `/etc/ld.so.preload` 并在 RAM 中挂钩，二者互不冲突；已解锁 5GHz 的相机可直接安装，卸载本插件时使用 `tools/uninstall.py --remove-preload` 也只会移除本插件那一行，不影响其他配置。
+- Fn 菜单和自定义按键的独立滤镜入口暂未提供。
+- 微调页面复用原生占位图标，聚焦时会显示参数名称。
+- 首次启用、升级或停用后，请务必按指南做一次**关机拔电池冷启动**，确保预加载生效或退出（避免走暖启动镜像）。当前验证覆盖实时取景与静态 JPEG，帧率、对焦、连拍和视频表现需要另外测量。
+
+## 文档导览
+
+### 给相机用户（安装、使用与恢复）
+
+| 文档 | 说明 |
+| --- | --- |
+| [安装指南](docs/install.md) | 2.02 / 2.03 环境准备、备份、安装与冷启动验收步骤 |
+| [SD 卡热更新与自由拼包](docs/sd-update.md) | 用 SD 卡多包热切换滤镜，以及用 `.zvelook` 打包自己的滤镜包 |
+| [停用、卸载与恢复](docs/recovery.md) | 保留数据停用插件、移除预加载配置与 `boot.guard` 启动保护说明 |
+| [默认 18 款滤镜清单](looks/README.md) | 查看默认 18 款滤镜列表、单独下载 `default-18.bin` 及拟合目标来源 |
+
+### 给色彩科学爱好者与开发者（原理、底层实现与构建）
+
+| 文档 | 说明 |
+| --- | --- |
+| [色彩科学、硬件四管道与插件架构](docs/technical.md) | 对色彩科学、BIONZ X 四管道原理、三代／四代机差异与 LUT 拟合误差感兴趣的读者可以看 |
+| [前向模型与拟合参考代码](training/README.md) | 候选 ZV-E10 网格前向模型与拟合脚本（**仅供参考，不含照片素材**），适合想自行标定和训练滤镜的用户 |
+| [BIONZ X 成像与菜单开发笔记](docs/bionz-x-dev-notes.md) | 面向想了解固件底层实现细节，或计划移植到 A6400 / A7 III 等其他 BIONZ X 机型的开发者 |
+| [构建与离线验证](CONTRIBUTING.md) | 从源码编译六件套、运行离线单测与 ARM 仿真测试的方法 |
+
+### 给 AI Agent（辅助安装规范）
+
+| 文档 | 说明 |
+| --- | --- |
+| [Agent 协作指引](AGENTS.md) | 供 Codex / Claude Code 等 AI 助手在帮你安装或维护时遵守的安全规则与操作红线 |
+
+## 致谢与许可证
+
+| 类别 | 项目 | 参考与贡献 |
+| --- | --- | --- |
+| 基础通道与协议 | [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) | 2.02 / 2.03 USB 服务会话、备份与部署通道 |
+| 基础通道与协议 | [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) | 索尼固件和 USB 服务协议研究 |
+| 色彩科学与成像管线 | [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) | 索尼色彩科学、成像管线步骤及 `0x780f` / `0x7800` 矩阵路径对照 |
+| 三代机色彩管道 | [ivica00/bionz-x-research](https://github.com/ivica00/bionz-x-research) | BIONZ X（A6400）96 点 Gamma 结构、色彩模块与调试方法参考 |
+| 三代机色彩管道 | [robinshie/Sony_A7M3](https://github.com/robinshie/Sony_A7M3) | A7 III（BIONZ X）色彩管线与 3D 网格刷新机制对照 |
+| 四代机机内 LUT | [Erlla/sony-a7m4-custom-firmware](https://github.com/Erlla/sony-a7m4-custom-firmware) | A7 IV 四管道接入、强度混合和参数生命周期参考 |
+| 四代机机内 LUT | [QAQLeonard/a7c2-tools](https://github.com/QAQLeonard/a7c2-tools) | A7C II 网格编解码与前向拟合方法参考 |
+| 四代机机内 LUT | [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | A7R V 原生外观交互、原子配置存储及滤镜包结构参考 |
+| 桌面成像与矩阵 | [Jannchie/llr](https://github.com/Jannchie/llr) | A7 IV 桌面成像及分区矩阵研究 |
+| 三代机菜单与生态 | [PCIEARIA/A6400-Extra-Menu](https://github.com/PCIEARIA/A6400-Extra-Menu) | A6400（BIONZ X）原生主菜单第 7 标签扩展与 UI 注入参考 |
+| 三代机菜单与生态 | [nolan2628/ZVE10-Astra-Public](https://github.com/nolan2628/ZVE10-Astra-Public) | ZV-E10 社区固件与自定义功能探索参考 |
+| 三代机菜单与生态 | [cokeenet/zve10-qemu](https://github.com/cokeenet/zve10-qemu) | ZV-E10 固件仿真与底层启动研究参考 |
+| 拟合目标数据 | [abpy/FujifilmCameraProfiles](https://github.com/abpy/FujifilmCameraProfiles) | 富士系列配方的拟合目标 |
+
+项目代码许可和第三方声明见 [LICENSE](LICENSE) 与 [licenses/](licenses/)。拟合目标来源见[默认滤镜清单](looks/README.md)。

@@ -1,0 +1,250 @@
+"""Offline regressions for the public installers and the preset bundle CLI."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from camera_install import (
+    BUNDLE, Camera, CameraError, DEVICE_DIR, DISABLED, FILES, LOCK, PRELOAD, PRELOAD_LINE,
+    ROOT, UnknownResult, md5, read_payloads,
+)
+from install import install
+from uninstall import disable
+from diagnose import collect_diagnostics
+
+
+class MemoryCamera:
+    def __init__(self):
+        self.bundled = read_payloads(ROOT / "prebuilt")
+        self.files = {
+            f"{DEVICE_DIR}/{name}": b"prior:" + name.encode() for name in FILES
+        }
+        self.files.update({
+            f"{DEVICE_DIR}/zvc.cfg": b"user adjustments",
+            PRELOAD: b"/etc/another.so\n",
+        })
+        self.commands = []
+        self.fail = None
+        self.promotions = []
+        self.locked = False
+
+    def check(self):
+        pass
+
+    def shell(self, cmd):
+        self.commands.append(cmd)
+        if cmd == f"busybox mkdir {LOCK}":
+            if self.locked:
+                raise CameraError("maintenance already active")
+            self.locked = True
+        elif cmd == f"busybox rmdir {LOCK}":
+            self.locked = False
+        if cmd.startswith("(set -C; : > "):
+            assert DISABLED not in self.files
+            self.files[DISABLED] = b""
+        return "yes" if cmd.startswith("if [ -x ") else ""
+
+    def digest(self, path):
+        value = self.files.get(path)
+        return md5(value) if value is not None else None
+
+    def verify(self, path, digest):
+        self.assert_digest(path, digest)
+
+    def assert_digest(self, path, digest):
+        if self.digest(path) != digest:
+            raise CameraError(f"readback mismatch: {path}")
+
+    def read(self, path, digest):
+        self.verify(path, digest)
+        return self.files[path]
+
+    def write_stage(self, data, path):
+        if self.fail == "stage":
+            raise CameraError("failed staging")
+        self.files[path] = data
+
+    def copy_verified(self, source, destination, checksum):
+        self.files[destination] = self.read(source, checksum)
+
+    def promote(self, source, destination, checksum):
+        self.files[destination] = self.files.pop(source)
+        self.promotions.append(destination)
+        if isinstance(self.fail, tuple) and self.fail[0] == destination:
+            _, error = self.fail
+            self.fail = None
+            raise error
+        self.verify(destination, checksum)
+
+    def remove(self, path):
+        self.files.pop(path, None)
+        self.verify(path, None)
+
+
+class PublicInstallTest(unittest.TestCase):
+    def setUp(self):
+        for redirect in (contextlib.redirect_stdout, contextlib.redirect_stderr):
+            manager = redirect(io.StringIO())
+            manager.__enter__()
+            self.addCleanup(manager.__exit__, None, None, None)
+
+    def test_version_and_session_gate(self):
+        args = SimpleNamespace(
+            toolkit_client=ROOT / "tools/install.py", session_dir=Path("unused"),
+        )
+        ready = '{"state":"ready","write_mode":true,"backend":"terminal","firmware":"2.02"}'
+        with patch.object(Path, "read_text", return_value=ready):
+            camera = Camera(args)
+            with patch.object(camera, "shell", side_effect=["30110_05.2025031501", "unknown"]) as shell:
+                with self.assertRaisesRegex(ValueError, "unexpected camera version"):
+                    install(camera, {})
+                self.assertEqual([x.args for x in shell.call_args_list], [("cat /version.txt",)] * 2)
+        with patch.object(Path, "read_text", return_value=ready.replace("true", "false")):
+            with patch.object(Camera, "shell") as shell:
+                with self.assertRaisesRegex(ValueError, "writable"):
+                    install(Camera(args), {})
+                shell.assert_not_called()
+
+        ready_203 = '{"state":"ready","write_mode":true,"backend":"jiritsu","firmware":"2.03"}'
+        with patch.object(Path, "read_text", return_value=ready_203):
+            camera = Camera(args)
+            with patch.object(camera, "shell", side_effect=["30110_06.2026060501", "30110_06.2026060501"]) as shell:
+                camera.check()
+                self.assertEqual([x.args for x in shell.call_args_list], [("cat /version.txt",)] * 2)
+            with patch.object(camera, "shell", side_effect=["30110_05.2025031501"]) as shell:
+                with self.assertRaisesRegex(ValueError, "unexpected camera version"):
+                    camera.check()
+
+        bad_pair = '{"state":"ready","write_mode":true,"backend":"terminal","firmware":"2.03"}'
+        with patch.object(Path, "read_text", return_value=bad_pair):
+            with patch.object(Camera, "shell") as shell:
+                with self.assertRaisesRegex(ValueError, "2.02.*2.03"):
+                    Camera(args).check()
+                shell.assert_not_called()
+
+    def test_upgrade_preserves_bundle_and_adjustments(self):
+        camera = MemoryCamera()
+        old = camera.files.copy()
+        install(camera, camera.bundled)
+        for name in FILES:
+            path = f"{DEVICE_DIR}/{name}"
+            self.assertEqual(camera.files[path], old[path] if name == BUNDLE else camera.bundled[name])
+        self.assertEqual(camera.files[f"{DEVICE_DIR}/zvc.cfg"], old[f"{DEVICE_DIR}/zvc.cfg"])
+        self.assertEqual(camera.files[PRELOAD], old[PRELOAD] + PRELOAD_LINE + b"\n")
+        self.assertNotIn(DISABLED, camera.files)
+        self.assertTrue(any(path.startswith(f"{DEVICE_DIR}/backup-") for path in camera.files))
+
+    def test_first_install_and_explicit_bundle_replacement(self):
+        camera = MemoryCamera()
+        camera.files.clear()
+        install(camera, camera.bundled)
+        self.assertEqual(camera.files[f"{DEVICE_DIR}/{BUNDLE}"], camera.bundled[BUNDLE])
+        camera.files[f"{DEVICE_DIR}/{BUNDLE}"] = b"user bundle"
+        camera.files[DISABLED] = b""
+        install(camera, camera.bundled, replace_bundle=True, skip_preload=True)
+        self.assertEqual(camera.files[f"{DEVICE_DIR}/{BUNDLE}"], camera.bundled[BUNDLE])
+        self.assertIn(DISABLED, camera.files)
+
+    def test_staging_error_leaves_live_files_intact(self):
+        camera = MemoryCamera()
+        old = camera.files.copy()
+        camera.fail = "stage"
+        with self.assertRaises(CameraError):
+            install(camera, camera.bundled)
+        self.assertEqual({p: camera.files[p] for p in old}, old)
+        self.assertNotIn(DISABLED, camera.files)
+        self.assertFalse(camera.promotions)
+
+    def test_failed_readback_restores_even_the_last_renamed_file(self):
+        camera = MemoryCamera()
+        old = camera.files.copy()
+        camera.fail = (PRELOAD, CameraError("readback failed"))
+        with self.assertRaises(CameraError):
+            install(camera, camera.bundled)
+        self.assertEqual({p: camera.files[p] for p in old}, old)
+        self.assertNotIn(DISABLED, camera.files)
+
+    def test_unknown_write_result_keeps_disable_flag_and_backups(self):
+        camera = MemoryCamera()
+        camera.fail = (f"{DEVICE_DIR}/style_menu.bin", UnknownResult("lost reply"))
+        with self.assertRaises(UnknownResult):
+            install(camera, camera.bundled)
+        self.assertIn(DISABLED, camera.files)
+        self.assertTrue(camera.locked)
+        self.assertTrue(any(path.startswith(f"{DEVICE_DIR}/backup-") for path in camera.files))
+
+    def test_second_maintenance_process_cannot_write(self):
+        camera = MemoryCamera()
+        camera.locked = True
+        before = camera.files.copy()
+        for action in (lambda: install(camera, camera.bundled), lambda: disable(camera)):
+            with self.assertRaisesRegex(CameraError, "maintenance already active"):
+                action()
+        self.assertEqual(camera.files, before)
+        self.assertTrue(camera.locked)
+
+    def test_disable_and_remove_preserve_user_data_and_unrelated_preload(self):
+        camera = MemoryCamera()
+        original = b"# comment\r\n/setting/zvc/libzvc_preload.so\n\n /other.so  "
+        camera.files[PRELOAD] = original
+        disable(camera)
+        self.assertEqual(camera.files[PRELOAD], original)
+        disable(camera, remove_preload=True)
+        self.assertEqual(camera.files[PRELOAD], b"# comment\r\n\n /other.so  ")
+        self.assertTrue(any(p.endswith(".bak") and v == original for p, v in camera.files.items()))
+        self.assertIn(f"{DEVICE_DIR}/zvc.cfg", camera.files)
+        self.assertIn(f"{DEVICE_DIR}/{BUNDLE}", camera.files)
+        self.assertFalse(any("rm -rf" in cmd for cmd in camera.commands))
+
+    def test_preset_command_runs_from_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "test.bin"
+            recipe = {
+                "schema": "zve10-look/1",
+                "id": "fixture",
+                "name": "Fixture",
+                "matrix": [1024, 0, 0, 0, 1024, 0, 0, 0, 1024],
+                "coef": [0, 0, 0, 0, 128, 128, 128, 128],
+                "gamma96": [i * 1023 // 95 for i in range(96)],
+            }
+            recipe_path = Path(tmp) / "fixture.zvelook"
+            recipe_path.write_text(json.dumps(recipe), encoding="utf-8")
+            subprocess.run(
+                [sys.executable, "-B", "tools/pack_bundle.py", "-o", str(output),
+                 str(recipe_path)],
+                cwd=ROOT, capture_output=True, check=True,
+            )
+            data = output.read_bytes()
+            self.assertEqual(data[:8], b"ZVLOOK01")
+            self.assertEqual(int.from_bytes(data[12:16], "little"), 1)
+
+    def test_diagnose_runs_read_only_on_202_and_203(self):
+        args = SimpleNamespace(
+            toolkit_client=ROOT / "tools/install.py", session_dir=Path("unused"),
+        )
+        ro_203 = '{"state":"ready","write_mode":false,"backend":"jiritsu","firmware":"2.03"}'
+        with patch.object(Path, "read_text", return_value=ro_203):
+            camera = Camera(args)
+            def fake_shell(cmd):
+                if cmd == "cat /version.txt":
+                    return "30110_06.2026060501"
+                if cmd.startswith("cat /tmp/zvc_boot.log"):
+                    return "release active"
+                return "ok"
+            with patch.object(camera, "shell", side_effect=fake_shell):
+                report = collect_diagnostics(camera)
+            self.assertTrue(report["version_match"])
+            self.assertEqual(report["session"]["backend"], "jiritsu")
+            self.assertEqual(report["boot_log"]["output"], "release active")
+            self.assertIn("zvc_boot.elf", report["md5"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
+

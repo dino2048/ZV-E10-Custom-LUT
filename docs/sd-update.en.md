@@ -1,0 +1,26 @@
+# SD Card Import and Bundle Packing
+
+[中文](sd-update.md) | English
+
+## Import on the camera
+
+1. Create a `ZVC/` folder at the root of your SD card and copy the [default bundle](../looks/README.en.md) or your own packed `.bin` files into it. The camera lists up to 12 valid candidate bundles.
+2. Insert the card, power on, open the seventh menu tab (`自定义`), and select `从SD卡导入LUT`.
+3. Highlight a bundle and press `OK` to import, or press `MENU` to exit. When only one bundle is present, the list adds a Cancel (`取消`) item.
+4. After a successful import, the camera switches to Off (`关闭 LUT`), resets Contrast, Highlights, Shadows, Fade, Saturation, and Sharpness to zero for all looks, and sets Strength to 100%. Return to the look selector to enable the new looks; the imported bundle persists across reboots.
+
+Canceling or failing validation leaves the current bundle untouched. FAT32 cards are read via a read-only file access path, and unmounted exFAT cards are read by the plugin's read-only exFAT parser. 128 GB exFAT layouts and file offsets beyond 4 GiB are covered in ARM emulation tests.
+
+## Pack your own bundle from `.zvelook` recipes
+
+Downloaded `.bin` bundles can be imported directly. To build a custom bundle from individual `.zvelook` recipes, run the packer from the repository root. Arguments determine the display order in the camera (1–18 looks per bundle):
+
+```powershell
+python -B tools/pack_bundle.py --output my-daily-looks.bin `
+  .\my-looks\look-a.zvelook `
+  .\my-looks\look-b.zvelook
+```
+
+Copy `my-daily-looks.bin` into `ZVC/` on your SD card. Every `look_id` inside a bundle must be unique. The packer seals both individual entries and the full bundle with CRC32 checksums, which the camera verifies before applying.
+
+The `.zvelook` schema (`zve10-look/1`) and field bounds are defined in [tools/zve10_look_schema.py](../tools/zve10_look_schema.py). The 18 default looks shipped with this repository are pre-packed in [looks/bundles/default-18.bin](../looks/bundles/default-18.bin).
