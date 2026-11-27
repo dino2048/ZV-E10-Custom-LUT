@@ -9,7 +9,7 @@ Two ready-to-import bundles are included. Copy either file to `ZVC/` at the root
 
 ## 1. Default 18-in-1 bundle (`default-18.bin`)
 
-The ΔE00 numbers for slots 09–16 are **offline forward-model test mean / P95 errors** over 17,343 held-out patches against RFCEX reference targets. Due to Gen-3 hardware pipeline and sensor differences, straight-out-of-camera JPEGs will still differ from real Fujifilm/Ricoh cameras and target LUTs. See [Color Science, 4-Pipeline ISP, and Architecture](../docs/technical.en.md) for methodology details.
+The Fujifilm color grids were refitted using the [nonlinear chroma response reported in issue #4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4). The table gives offline mean and P95 ΔE00 values from this model on 17,343 patches from the same synthetic chart, with RFCEX output as the reference. Initial camera testing found a weaker cyan cast in Classic Neg. On-camera results for the other looks remain pending. [Refit method](../training/README.en.md#reproduce-the-fujifilm-preset-grid-refit)
 
 | Slot | Look | Style / target source | Offline test (mean / P95 ΔE00) |
 | --- | --- | --- | ---: |
@@ -21,14 +21,14 @@ The ΔE00 numbers for slots 09–16 are **offline forward-model test mean / P95 
 | 06 | `FL3` | Sony-style recipe | — |
 | 07 | `IN` | Sony-style recipe | — |
 | 08 | `SH` | Sony-style recipe | — |
-| 09 | `ClassicChrome` | Fujifilm (RFCEX target) | 1.12 / 2.79 |
-| 10 | `ClassicNeg` | Fujifilm (RFCEX target) | 1.87 / 5.06 |
-| 11 | `NostalgicNeg` | Fujifilm (RFCEX target) | 1.52 / 3.35 |
-| 12 | `Astia` | Fujifilm (RFCEX target) | 1.78 / 5.49 |
-| 13 | `Velvia` | Fujifilm (RFCEX target) | 2.16 / 6.47 |
-| 14 | `ProNegHi` | Fujifilm (RFCEX target) | 1.65 / 5.15 |
-| 15 | `ProNegStd` | Fujifilm (RFCEX target) | 1.55 / 4.97 |
-| 16 | `Provia` | Fujifilm (RFCEX target) | 1.82 / 5.69 |
+| 09 | `ClassicChrome` | Fujifilm (RFCEX target) | 1.22 / 3.50 |
+| 10 | `ClassicNeg` | Fujifilm (RFCEX target) | 1.94 / 6.20 |
+| 11 | `NostalgicNeg` | Fujifilm (RFCEX target) | 1.56 / 3.76 |
+| 12 | `Astia` | Fujifilm (RFCEX target) | 1.88 / 7.03 |
+| 13 | `Velvia` | Fujifilm (RFCEX target) | 2.35 / 7.01 |
+| 14 | `ProNegHi` | Fujifilm (RFCEX target) | 1.75 / 6.18 |
+| 15 | `ProNegStd` | Fujifilm (RFCEX target) | 1.61 / 5.38 |
+| 16 | `Provia` | Fujifilm (RFCEX target) | 1.90 / 6.69 |
 | 17 | `GR_Positive` | Ricoh GR (Adobe DCP target) | — |
 | 18 | `GR_Negative` | Ricoh GR (Adobe DCP target) | — |
 
@@ -39,9 +39,9 @@ Slots 01–08 match slots 09–16 of the default bundle; slots 09–12 add:
 | Slot | Look | Notes | Offline test (mean / P95 ΔE00) |
 | --- | --- | --- | ---: |
 | 01–08 | `ClassicChrome` … `Provia` | Same as default bundle slots 09–16 | See above |
-| 09 | `RealaAce` | Fujifilm (RFCEX target) | 1.82 / 4.40 |
-| 10 | `Eterna` | Fujifilm (RFCEX target) | 1.19 / 3.26 |
-| 11 | `BleachBypass` | Fujifilm (RFCEX target) | 1.55 / 4.34 |
-| 12 | `Acros` | Pure monochrome (rank-1 equal-row matrix, zero chroma; dark 0.74 / neutral 0.49) | 2.21 / 6.14 |
+| 09 | `RealaAce` | Fujifilm (RFCEX target) | 1.73 / 4.48 |
+| 10 | `Eterna` | Fujifilm (RFCEX target) | 1.28 / 3.71 |
+| 11 | `BleachBypass` | Fujifilm (RFCEX target) | 1.42 / 3.94 |
+| 12 | `Acros` | Existing monochrome recipe (equal-row matrix, zero chroma) | — |
 
 Brand names such as Sony, Fujifilm, and Ricoh are used solely to describe style references; the fitted recipes are provided by this project. Project code is licensed under [MIT](../LICENSE); third-party look data remains subject to its respective terms.

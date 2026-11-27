@@ -48,6 +48,14 @@ python -B training/calibrate_model.py --raw frame.ARW --st-tiff ST.tif -o my_cal
 
 Includes a built-in pure-Python 14-bit Sony ARW2 decoder (`--raw-backend arw2`, no `rawpy` required; `--raw-backend rawpy` is also supported).
 
+## Reproduce the Fujifilm preset grid refit
+
+Download the [RFCEX training asset](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/download/A7M4-ToolKit-v0.1.2/M4-LUT-training-assets.zip) and put `default-18.bin` and `fuji-rfcex-12.bin` from [v0.2.0](https://github.com/dino2048/ZV-E10-Custom-LUT/releases/tag/v0.2.0) in one directory. The script refits the Fujifilm color grids using the nonlinear chroma response reported in [Issue #4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4), with the existing matrices, chroma coefficients, and gamma curves held fixed. It writes both SD import bundles and reports offline errors under the linear and nonlinear response models.
+
+```powershell
+python -B training/refit_fuji_bundles.py --training-zip M4-LUT-training-assets.zip --baseline-dir baseline-v0.2.0 --output-dir refitted
+```
+
 ## Files
 
 | File | Role |

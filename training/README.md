@@ -48,11 +48,20 @@ python -B training/calibrate_model.py --raw frame.ARW --st-tiff ST.tif -o my_cal
 
 内建纯 Python 14-bit ARW2 解码器（默认 `--raw-backend arw2`，无需安装 `rawpy`；也支持 `--raw-backend rawpy`）。
 
+## 复现富士预置包的色度网格重训
+
+下载 [RFCEX 训练附件](https://github.com/Erlla/sony-a7m4-custom-firmware/releases/download/A7M4-ToolKit-v0.1.2/M4-LUT-training-assets.zip)，并把 [v0.2.0](https://github.com/dino2048/ZV-E10-Custom-LUT/releases/tag/v0.2.0) 的 `default-18.bin` 和 `fuji-rfcex-12.bin` 放在同一目录。脚本固定现有矩阵、色度系数和 Gamma，按 [Issue #4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4) 报告的非线性色度响应重新拟合彩色富士配方。输出两份 SD 卡导入包以及按现有线性模型和非线性模型计算的离线色差。
+
+```powershell
+python -B training/refit_fuji_bundles.py --training-zip M4-LUT-training-assets.zip --baseline-dir baseline-v0.2.0 --output-dir refitted
+```
+
 ## 目录内容
 
 | 文件 | 作用 |
 | --- | --- |
 | `fit_look.py` | **主训练入口**：支持 `.cube` / `.dcp` / 配对 TIFF，四管道联合优化与精修，直接输出 `.zvelook` 与 `.fit.json` |
+| `refit_fuji_bundles.py` | 用 RFCEX 目标和非线性色度响应重训两份富士预置包 |
 | `calibrate_model.py` | **自标定入口**：从用户自己的 ZV-E10 `.ARW` + ST 16-bit TIFF 对齐采样并拟合前段 3×3 底座矩阵 |
 | `pipeline_model.py` | ZV-E10 四管道前向色彩模型（矩阵 → 96 点 Gamma → 8 项色度 → 5×9×9 网格）与 `grid_1620` 编解码 |
 | `dcp_reader.py` | 自包含标准 `.dcp` 解析与渲染器（HueSatMap / LookTable / ProfileToneCurve） |
