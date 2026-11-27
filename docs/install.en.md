@@ -71,7 +71,7 @@ python -B tools/install.py `
   --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
 ```
 
-The installer checks firmware, session state, and local SHA-256 hashes, backs up any on-camera files that will be replaced, stages and verifies each new file before atomic promotion, and re-verifies after promotion. Any existing entries in `/etc/ld.so.preload` are preserved. An existing `zve10_looks.bin` is only overwritten if you explicitly pass `--replace-bundle`.
+The installer checks firmware, session state, and local SHA-256 hashes, backs up any on-camera files that will be replaced, stages and verifies each new file before atomic promotion, and re-verifies after promotion. When the session's `state.json` advertises the toolkit's `upload` action (newer toolkit builds on 2.02 and 2.03), files use a single transfer (FileControl on 2.02, SET_FILE2 on 2.03) and finish in seconds; older toolkit builds fall back to chunked upload with the same checks. Any existing entries in `/etc/ld.so.preload` are preserved. An existing `zve10_looks.bin` is only overwritten if you explicitly pass `--replace-bundle`.
 
 After installation, run in the toolkit client prompt:
 

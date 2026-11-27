@@ -71,7 +71,7 @@ python -B tools/install.py `
   --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
 ```
 
-脚本先检查固件、会话和整套文件的 SHA-256，再在相机上备份将被替换的文件。新版通过暂存回读后才替换正式文件，并再次回读。安装时需要新增的预加载行会保留配置中已有的内容。已有安装只有明确加 `--replace-bundle` 才会更换机内滤镜包。安装后，在 toolkit 客户端的相机提示符执行：
+脚本先检查固件、会话和整套文件的 SHA-256，再在相机上备份将被替换的文件。新版通过暂存回读后才替换正式文件，并再次回读。如果会话的 `state.json` 声明了 toolkit 的 `upload` 动作（2.02 与 2.03 的新版 toolkit 都提供），文件改用单次传输（2.02 FileControl、2.03 SET_FILE2），通常不到一秒到几秒；旧版 toolkit 自动回退到分块上传，安装逻辑与校验不变。安装时需要新增的预加载行会保留配置中已有的内容。已有安装只有明确加 `--replace-bundle` 才会更换机内滤镜包。安装后，在 toolkit 客户端的相机提示符执行：
 
 ```sh
 cd /setting/zvc && busybox md5sum zvc_fl4.ko style_menu.bin lut_view.bin zve10_looks.bin zvc_boot.elf libzvc_preload.so

@@ -29,8 +29,8 @@ def main():
     blob = OUT / "lut_view.bin"
     ld_s = OUT / "link.ld"
 
-    run([CC, "-mthumb", "-march=armv7-a", "-mfpu=vfpv3", "-mfloat-abi=softfp", "-Os", "-ffreestanding", "-fno-builtin",
-         "-fno-pic", "-fno-stack-protector", "-fno-exceptions",
+    run([CC, "-mthumb", "-march=armv7-a", "-mfpu=vfpv3", "-mfloat-abi=softfp", "-Os", "-fno-reorder-blocks",
+         "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-stack-protector", "-fno-exceptions",
          "-c", HERE / "lut_view.c", "-o", obj_c])
     run([AS, "-march=armv7-a", "-o", obj_s, HERE / "lut_view_hooks.S"])
 

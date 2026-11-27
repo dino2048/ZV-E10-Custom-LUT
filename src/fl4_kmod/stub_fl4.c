@@ -68,8 +68,9 @@ __attribute__((naked, noinline)) void stub_entry(void) {
 }
 
 
-/* The recipe curve requires the stock 96-ordinate basis. Manual tone
- * adjustments can also operate on valid native output ordinates. */
+/* The recipe curve is stored on the FL_SEG 96-point basis. For any other valid
+ * 96-point 9-segment axis (e.g. Standard 2,2,4,3,4,4,3,3,4), resample onto the
+ * caller's actual axis; only pass through if segment metadata is invalid. */
 static int known_segments(const uint32_t *segment)
 {
     if (!segment)
@@ -80,6 +81,78 @@ static int known_segments(const uint32_t *segment)
     return 1;
 }
 
+static int build_gamma_axis(const uint32_t *segment, uint16_t x[96])
+{
+    static const uint8_t order[9] = { 0, 1, 3, 2, 5, 4, 7, 6, 8 };
+    static const uint16_t start[9] = { 0, 32, 64, 128, 256, 512, 1024, 2048, 4096 };
+    static const uint16_t width[9] = { 32, 32, 64, 128, 256, 512, 1024, 2048, 4096 };
+    if (!segment)
+        return 0;
+    unsigned int pos = 0;
+    for (unsigned int k = 0; k < 9; k++) {
+        uint32_t e = segment[order[k]];
+        if (e > 5u)
+            return 0;
+        unsigned int n = 1u << e;
+        if (pos + n > 96u)
+            return 0;
+        unsigned int step = width[k] >> e;
+        for (unsigned int j = 0; j < n; j++) {
+            unsigned int v = start[k] + step * (j + 1u);
+            x[pos++] = (uint16_t)(v > 8191u ? 8191u : v);
+        }
+    }
+    return pos == 96u;
+}
+
+static uint32_t udiv32(uint32_t num, uint32_t den)
+{
+    uint32_t q = 0, r = 0;
+    for (int i = 31; i >= 0; i--) {
+        r = (r << 1) | ((num >> i) & 1u);
+        if (r >= den) {
+            r -= den;
+            q |= 1u << i;
+        }
+    }
+    return q;
+}
+
+static int resample_gamma(uint32_t dst_y[96], const uint32_t src_y[96],
+                          const uint32_t *dst_seg)
+{
+    uint16_t src_x[96], dst_x[96];
+    if (!build_gamma_axis(FL_SEG, src_x) || !build_gamma_axis(dst_seg, dst_x))
+        return 0;
+    unsigned int j = 0;
+    uint32_t prev = 0;
+    for (unsigned int i = 0; i < 96u; i++) {
+        uint32_t x = dst_x[i];
+        uint32_t y;
+        while (j + 1u < 96u && src_x[j] < x)
+            j++;
+        if (x <= src_x[0]) {
+            y = src_y[0];
+        } else if (x >= src_x[95]) {
+            y = src_y[95];
+        } else if (src_x[j] == x) {
+            y = src_y[j];
+        } else {
+            uint32_t x0 = src_x[j - 1u], x1 = src_x[j];
+            uint32_t y0 = src_y[j - 1u], y1 = src_y[j];
+            uint32_t dx = x1 - x0;
+            y = dx ? (y0 + udiv32((y1 - y0) * (x - x0) + (dx >> 1), dx)) : y1;
+        }
+        if (y < prev)
+            y = prev;
+        if (y > 1023u)
+            y = 1023u;
+        dst_y[i] = y;
+        prev = y;
+    }
+    return 1;
+}
+
 static const uint32_t *gamma_source(ZvcLiveSnapshot *live, const uint32_t *native,
                                     const uint32_t *segment)
 {
@@ -87,30 +160,13 @@ static const uint32_t *gamma_source(ZvcLiveSnapshot *live, const uint32_t *nativ
         return native;
     if (known_segments(segment))
         return live->gamma;
-    if (!native || (!live->tone_low && !live->tone_high && !live->fade_floor))
-        return native;
-
-    /* The native curve may use a different input axis. Preserve that axis
-     * and reject any data that does not look like 96 ordered 10-bit samples. */
-    uint32_t previous = 0;
-    for (unsigned int i = 0; i < 96; i++) {
-        if (native[i] < previous || native[i] > 1023)
-            return native;
-        previous = native[i];
+    uint32_t tmp[96];
+    if (resample_gamma(tmp, live->gamma, segment)) {
+        for (unsigned int i = 0; i < 96u; i++)
+            live->gamma[i] = tmp[i];
+        return live->gamma;
     }
-    if (native[0] == native[95])
-        return native;
-
-    previous = 0;
-    for (unsigned int i = 0; i < 96; i++) {
-        uint32_t y = zvc_tone_ordinate((int)native[i], live->tone_low,
-                                      live->tone_high, live->fade_floor);
-        if (y < previous)
-            y = previous;
-        live->gamma[i] = y;
-        previous = y;
-    }
-    return live->gamma;
+    return native;
 }
 
 void photo_gamma_submit(const uint32_t *ordinates, const uint32_t *segment,

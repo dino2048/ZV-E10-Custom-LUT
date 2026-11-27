@@ -68,13 +68,15 @@ typedef struct Node {
 #define MAGIC 0x534c5431u   /* "SLT1" */
 #define VERSION 2u
 
-/* Language resource ids. 0x0204EB3E/E959 are reused placeholders until the
- * proper names are written into the UXC files. */
-#define NAME_TAB 0x0204E959u   /* 自定义 / Custom        slot 2393 */
-#define NAME_ROW 0x0204E95Bu   /* 自定义 LUT / Custom LUT slot 2395 */
-#define NAME_OFF 0x0204E970u   /* factory: 关闭 / Close                    */
-#define NAME_A   0x0204E9DEu   /* 示范A / Demo A          slot 2526 */
-#define NAME_B   0x0204E9E0u   /* 示范B / Demo B          slot 2528 */
+/* Language resource ids. Stock 2.02/2.03 UXC leaves slots 2393/2395 (0x0204E959/E95B)
+ * empty, so visible labels use stock 0x0204E0DE ("自定义"/"Custom") or setTextDirect
+ * in lut_view.c, while 0x0204E959/E95B serve only as unique value-renderer markers. */
+#define STOCK_CUSTOM 0x0204E0DEu /* factory: 自定义 / Custom  slot 222  */
+#define NAME_TAB 0x0204E959u   /* marker / legacy UXC slot 2393       */
+#define NAME_ROW 0x0204E95Bu   /* marker / legacy UXC slot 2395       */
+#define NAME_OFF 0x0204E970u   /* factory: 关闭 / Close                */
+#define NAME_A   0x0204E9DEu   /* 示范A / Demo A          slot 2526   */
+#define NAME_B   0x0204E9E0u   /* 示范B / Demo B          slot 2528   */
 
 typedef struct {
     u32 magic, version;
@@ -244,11 +246,11 @@ __attribute__((used)) static int f_resid_prop(Node *n, i32 prop, u32 *out) {
     CNT(c, 5); c->last_prop = (u32)prop; c->last_node = (u32)n;
     c->prop_hist[(u32)prop & 31u]++;
     if (n == &c->tab) {
-        if (prop == 0) { *out = NAME_TAB; return 1; }
+        if (prop == 0) { *out = STOCK_CUSTOM; return 1; }
 #ifndef PATCH_B
         /* PATCH_B drops this branch: property 2 must stay unanswered so the
          * caller keeps its default cell image 0x0205C6BD. */
-        if (prop == 2) { *out = NAME_TAB; return 1; }
+        if (prop == 2) { *out = STOCK_CUSTOM; return 1; }
 #endif
         if ((prop == 29 || prop == 30 || prop == 31) && c->orig_tab5) {
             Node *t5 = (Node *)c->orig_tab5;
@@ -260,16 +262,16 @@ __attribute__((used)) static int f_resid_prop(Node *n, i32 prop, u32 *out) {
 #ifdef PATCH_A
     /* PATCH_A: the tab heading label (menu+0x5470) is set from the page node;
      * answering property 0 gives it a real string resource. */
-    if (n == &c->page && prop == 0) { *out = NAME_TAB; return 1; }
+    if (n == &c->page && prop == 0) { *out = STOCK_CUSTOM; return 1; }
 #endif
 #ifdef ZVC_CATALOG_UI
-    if (n == &c->sd_row && (prop == 0 || prop == 2)) { *out = NAME_TAB; return 1; }
+    if (n == &c->sd_row && (prop == 0 || prop == 2)) { *out = STOCK_CUSTOM; return 1; }
     if (n == &c->sd_option && (prop == 0 || prop == 2)) { *out = ZVC_SD_VALUE_RESID; return 1; }
 #endif
-    if (n == &c->row && (prop == 0 || prop == 2)) { *out = NAME_ROW; return 1; }
+    if (n == &c->row && (prop == 0 || prop == 2)) { *out = STOCK_CUSTOM; return 1; }
     if (is_option(c, n) && (prop == 0 || prop == 2)) {
 #ifdef ZVC_CATALOG_UI
-        *out = !c->sel ? NAME_OFF : ZVC_DYNAMIC_VALUE_RESID;
+        *out = ZVC_DYNAMIC_VALUE_RESID;
 #else
         static const u32 look_res[11] = {
             0x0204E970u, /*  0: 关闭 */

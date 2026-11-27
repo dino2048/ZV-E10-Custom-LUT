@@ -9,7 +9,7 @@
 #include "lv_state.h"
 #include "../zvc_boot/zvc_guard.h"
 
-#define NAME_TITLE    0x0204E95Bu  /* 自定义 LUT */
+#define NAME_TITLE    0x0204E0DEu  /* 原厂: 自定义 / Custom (原 0x0204E95B 为空槽) */
 #define STOCK_TITLE   0x0204E0E7u  /* 创意风格 */
 #define NAME_OFF      0x0204E970u  /* 关闭 */
 #define NAME_A        0x0204E9DEu  /* 示范A (FL ZV-1M2) */
@@ -263,12 +263,11 @@ static void render_adjustments(u32 view_obj, u32 focus_slot) {
     };
 
     /* Hide unused style-box icon & narrow 3-box border frames */
-    u32 bicon = getw(view_obj, WID_BOX_ICON);
-    u32 bg1   = getw(view_obj, WID_BG_FRAME1);
-    u32 bg2   = getw(view_obj, WID_BG_FRAME2);
-    if (bicon && set_disp) set_disp(bicon, 0);
-    if (bg1   && set_disp) set_disp(bg1,   0);
-    if (bg2   && set_disp) set_disp(bg2,   0);
+    static const u32 hide_wids[3] = { WID_BOX_ICON, WID_BG_FRAME1, WID_BG_FRAME2 };
+    for (u32 i = 0; i < 3u; i++) {
+        u32 hw = getw(view_obj, hide_wids[i]);
+        if (hw && set_disp) set_disp(hw, 0);
+    }
 
     u32 sel = g_lv.preview_sel;
     if (sel >= NUM_SLOTS) sel = 0u;
@@ -303,9 +302,9 @@ static void render_adjustments(u32 view_obj, u32 focus_slot) {
         u32 w = cast_btn(getw(view_obj, wids[i]));
         if (!w) continue;
         u32 is_norm = (i == 0u || i == 4u || i == 5u);
-        if (set_disp) set_disp(w, 1);
-        if (set_scl) set_scl(w, row_scale);
-        if (set_pos) {
+        set_disp(w, 1);
+        set_scl(w, row_scale);
+        {
             u32 pos[2] = { row_x[i], y_bot };
             set_pos(w, pos);
         }
@@ -371,6 +370,7 @@ static void render_adjustments(u32 view_obj, u32 focus_slot) {
 static const uint8_t row_fields[] = {0, 3, 4, 6, 8};
 
 static void patch_names_custom(void) {
+    if (g_lv.names_saved) return;
     u32 vb = *(volatile u32 *)&lv_view_base;
     u32 nslots = g_lv.num_slots;
     g_lv.names_saved = nslots;
@@ -383,34 +383,22 @@ static void patch_names_custom(void) {
         /* A leaf must have neither children nor a child count. */
         *child_count = 0;
         row[0] = 0;
+        u32 r3 = 0x0204E9B7u, r4 = 0x0205C8BEu, r6 = 0x20Bu, r8 = 0x0205C863u;
         if (i == 0u) {
-            row[3] = 0x0204E970u; /* 关闭 */
-            row[4] = 0x0205C8BEu;
-            row[6] = 0x20Bu;
-            row[8] = 0x0205C863u;
+            r3 = 0x0204E970u; /* 关闭 */
         } else if (zvc_id_equal(g_lv.look_ids[i], "zv1m2-pt")) {
-            row[3] = 0x0204E0EAu; /* PT (肖像) */
-            row[4] = 0x0205C8C4u;
-            row[6] = 0x211u;
-            row[8] = 0x0205C869u;
+            r3 = 0x0204E0EAu; r4 = 0x0205C8C4u; r6 = 0x211u; r8 = 0x0205C869u;
         } else if (zvc_id_equal(g_lv.look_ids[i], "zv1m2-nt")) {
-            row[3] = 0x0204E087u; /* NT (中性) */
-            row[4] = 0x0205C8C0u;
-            row[6] = 0x20Du;
-            row[8] = 0x0205C865u;
-        } else {
-            row[3] = 0x0204E9B7u; /* Std icon for ST + all custom looks */
-            row[4] = 0x0205C8BEu;
-            row[6] = 0x20Bu;
-            row[8] = 0x0205C863u;
+            r3 = 0x0204E087u; r4 = 0x0205C8C0u; r6 = 0x20Du; r8 = 0x0205C865u;
         }
+        row[3] = r3; row[4] = r4; row[6] = r6; row[8] = r8;
     }
     /* Replace LayoutST_SETTING title resid "创意风格" (0x8CAFB0) -> "自定义 LUT" */
     volatile u32 *title_lit = (volatile u32 *)(vb + 0x8CAFB0u);
     *title_lit = NAME_TITLE;
 }
 
-static void restore_names_stock(void) {
+__attribute__((noinline)) static void restore_names_stock(void) {
     u32 vb = *(volatile u32 *)&lv_view_base;
     if (!g_lv.names_saved) return;
     volatile u32 *row = (volatile u32 *)(vb + 0xDA62DCu);
@@ -533,15 +521,19 @@ __attribute__((noinline, used)) static int save_config_atomic(u32 sel, const LvS
 void lv_settings_value(u32 button, u32 resid, void (*native)(u32, u32))
 {
     u32 sel = g_lv.saved_sel;
-    native(button, resid);
+    void (*set_dir)(u32, const char *) = (void (*)(u32, const char *))lv_fn_label_set_text_direct;
+    native(button, (resid == ZVC_DYNAMIC_VALUE_RESID && (!sel || sel >= g_lv.num_slots)) ? NAME_OFF : resid);
     const char *text = 0;
     if (resid == ZVC_SD_VALUE_RESID) {
-        ((void (*)(u32, const char *))lv_fn_label_set_text_direct)(button + 0x7C8u, "\xe4\xbb\x8eSD\xe5\x8d\xa1\xe5\xaf\xbc\xe5\x85\xa5LUT");
+        set_dir(button + 0x7C8u, "\xe4\xbb\x8eSD\xe5\x8d\xa1\xe5\xaf\xbc\xe5\x85\xa5LUT");
         text = "";
-    } else if (resid == ZVC_DYNAMIC_VALUE_RESID && sel && sel < g_lv.num_slots)
-        text = g_lv.look_names[sel];
+    } else if (resid == ZVC_DYNAMIC_VALUE_RESID) {
+        set_dir(button + 0x7C8u, "\xe8\x87\xaa\xe5\xae\x9a\xe4\xb9\x89 LUT");
+        if (sel && sel < g_lv.num_slots)
+            text = g_lv.look_names[sel];
+    }
     if (text)
-        ((void (*)(u32, const char *))lv_fn_label_set_text_direct)(button + 0xB60u, text);
+        set_dir(button + 0xB60u, text);
 }
 
 static void sync_da_menu_sel(u32 sel) {
@@ -636,7 +628,10 @@ int lv_before_enter(u32 menu, u32 leaf_addr, u32 da_ctx) {
 /* Called from ViewCreativeStyle::Action hook (0x8CE9A4).
  * Returns 1 if handled (skip stock Action), 0 to run stock Action. */
 int lv_on_action(u32 view_obj, u32 action_id) {
-    if (!g_lv.active) return 0;
+    if (!g_lv.active) {
+        if (g_lv.names_saved) restore_names_stock();
+        return 0;
+    }
     u32 vb = *(volatile u32 *)&lv_view_base;
 
     if (action_id == 0u) {
@@ -759,7 +754,10 @@ int lv_on_action(u32 view_obj, u32 action_id) {
  * Returns >= 0 (visible menu ID) when active to decouple initial cursor from
  * stock Creative Style; returns -1 when inactive so stock runs untouched. */
 i32 lv_on_cursor(u32 view_obj) {
-    if (!g_lv.active) return -1;
+    if (!g_lv.active) {
+        if (g_lv.names_saved) restore_names_stock();
+        return -1;
+    }
     u32 vb = *(volatile u32 *)&lv_view_base;
     u32 util = *(volatile u32 *)(view_obj + 0x15Cu);
     if (util) {

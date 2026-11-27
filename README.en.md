@@ -2,7 +2,11 @@
 
 [中文](README.md) | English
 
-Use custom looks on the **first-generation Sony ZV-E10 running firmware 2.02 or 2.03**. Select and preview looks in the camera and apply them to straight-out-of-camera JPEGs. Custom looks live in a dedicated seventh menu tab, labeled `自定义`. The factory Creative Style menu remains intact, but its effect is overridden while a custom look is active; select Off (`关闭 LUT`) to return to factory Creative Style rendering.
+Use in-camera custom looks on the **first-generation Sony ZV-E10 (firmware 2.02 / 2.03)** with live-view preview and straight-out-of-camera JPEGs.
+
+- **Menu entry**: Dedicated 7th menu tab (`自定义`); the factory Creative Style menu remains intact.
+- **Creative Style**: Overridden while a custom look is active—**keep it on one of the first four styles (Standard / Vivid / Portrait / Landscape) and avoid Sunset / B&W / Sepia**; select Off (`关闭 LUT`) to restore factory rendering.
+- **Mutual exclusion with PP**: Set **Picture Profile (PP) to Off** when using custom looks, and switch back to **Off (`关闭 LUT`)** when shooting with PP (do not enable both at once).
 
 > **Before installing**
 > This unofficial plugin is for first-generation ZV-E10 cameras running firmware 2.02 or 2.03 and is unaffiliated with Sony. Install it only on a camera you own or have the owner's permission to modify. Installation changes the startup configuration. Errors can cause restarts or prevent the camera from starting normally. Follow the [installation guide](docs/install.en.md) to make a backup and review the [recovery guide](docs/recovery.en.md).
@@ -54,9 +58,9 @@ Pause and ask me whenever physical camera actions or USB unplug/replug are requi
 ## In-camera controls
 
 - **Open custom looks**: Press `MENU` → switch to the seventh tab (`自定义`) → select the look selector or SD import (`从SD卡导入LUT`).
-- **Select or pause**: Entry 1 is Off (`关闭 LUT`), followed by up to 18 custom looks. While any custom look is active, factory Creative Style is overridden and does not take effect; switching back to Off (`关闭 LUT`) restores factory Creative Style rendering while keeping your saved per-look adjustments intact.
+- **Select or pause**: Entry 1 is Off (`关闭 LUT`), followed by up to 18 custom looks. While any custom look is active, factory Creative Style is overridden (**keep Creative Style on one of the first four regular styles—Standard / Vivid / Portrait / Landscape—and avoid Sunset / B&W / Sepia**); switching back to Off (`关闭 LUT`) restores factory Creative Style rendering while keeping your saved per-look adjustments intact.
 - **Seven per-look adjustments**: Each look stores its own Contrast, Highlights, Shadows, Fade, Saturation, Sharpness, and Strength. Navigate and adjust with the directional keys, press `OK` or **half-press the shutter** to save, or press `MENU` to cancel.
-- **Picture Profile (PP) precedence**: Set **Picture Profile (PP) to Off** when using custom looks. When PP (e.g., S-Log / HLG) is enabled, Sony's PP pipeline takes precedence over Creative Style and the plugin's Gamma segment-axis gate intentionally passes the native PP curve through, overriding the custom look.
+- **Picture Profile (PP) mutual exclusion**: Do not enable custom looks and **Picture Profile (PP)** at the same time—set PP to **Off** when using custom looks, and switch custom looks back to **Off (`关闭 LUT`)** when shooting with PP (e.g., S-Log / HLG); your saved per-look adjustments remain intact.
 - **After SD import**: A successful import selects Off (`关闭 LUT`), resets the six tonal/color adjustments to zero, sets strength to 100%, and persists across reboots.
 
 ## How it works & look accuracy expectations

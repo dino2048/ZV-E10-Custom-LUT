@@ -245,6 +245,42 @@ class PublicInstallTest(unittest.TestCase):
             self.assertIn("zvc_boot.elf", report["md5"])
 
 
+class FastUploadTest(unittest.TestCase):
+    def make_camera(self, state):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        session = Path(folder.name)
+        (session / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        args = SimpleNamespace(toolkit_client=Path("client.py"),
+                               session_dir=session, python="py")
+        return Camera(args)
+
+    def test_uses_fast_upload_when_advertised(self):
+        camera = self.make_camera({"state": "ready", "write_mode": True,
+                                   "upload": {"action": "upload-file", "max_bytes": 65536}})
+        with patch.object(camera, "verify") as verify, \
+             patch.object(subprocess, "run") as run:
+            run.return_value = SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps({"action": "upload-file", "readback": True}))
+            camera.write_stage(b"data", f"{DEVICE_DIR}/stage-ab12/0")
+        verify.assert_called_once_with(f"{DEVICE_DIR}/stage-ab12/0", md5(b"data"))
+        cmd = run.call_args.args[0]
+        self.assertIn("--upload-file", cmd)
+        self.assertIn("--upload-dest", cmd)
+        self.assertIn(f"{DEVICE_DIR}/stage-ab12/0", cmd)
+
+    def test_falls_back_without_advertisement(self):
+        camera = self.make_camera({"state": "ready", "write_mode": True})
+        with patch.object(camera, "shell") as shell, \
+             patch.object(subprocess, "run") as run, \
+             patch.object(camera, "verify"):
+            camera.write_stage(b"data", f"{DEVICE_DIR}/stage-ab12/0")
+        run.assert_not_called()
+        self.assertTrue(any("printf %s" in call.args[0]
+                            for call in shell.call_args_list))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

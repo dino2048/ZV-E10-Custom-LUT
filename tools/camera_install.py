@@ -10,6 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 DEVICE_DIR = "/setting/zvc"
@@ -146,7 +147,55 @@ class Camera:
             raise CameraError(f"readback mismatch: {path}")
         return data
 
+    def upload_available(self):
+        """True when the toolkit session advertises the verified fast upload."""
+        try:
+            state = json.loads(
+                (self.args.session_dir / "state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        upload = state.get("upload")
+        return (state.get("write_mode") is True and isinstance(upload, dict)
+                and upload.get("action") == "upload-file"
+                and isinstance(upload.get("max_bytes"), int)
+                and upload["max_bytes"] >= 65536)
+
+    def upload_file(self, data, path):
+        """Store one file through the toolkit's single-transfer action."""
+        with tempfile.NamedTemporaryFile(prefix="zvc-upload-", suffix=".bin",
+                                         delete=False) as stream:
+            stream.write(data)
+            local = Path(stream.name)
+        try:
+            proc = subprocess.run(
+                [self.args.python, "-B", str(self.args.toolkit_client),
+                 "--session-dir", str(self.args.session_dir),
+                 "--upload-file", str(local), "--upload-dest", path,
+                 "--upload-mode", "600", "--timeout", "90"],
+                capture_output=True, text=True, encoding="utf-8", timeout=150,
+            )
+            reply = json.loads(proc.stdout)
+        except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+            raise UnknownResult(f"no structured reply for upload {path}") from exc
+        finally:
+            try:
+                local.unlink()
+            except OSError:
+                pass
+        if not isinstance(reply, dict):
+            raise UnknownResult("malformed toolkit upload response")
+        if "refused" in reply:
+            raise CameraError(str(reply["refused"]))
+        if "error" in reply:
+            raise CameraError(str(reply["error"]))
+        if proc.returncode or reply.get("readback") is not True:
+            raise UnknownResult("upload was not confirmed on the camera")
+
     def write_stage(self, data, path):
+        if path.startswith(DEVICE_DIR + "/") and self.upload_available():
+            self.upload_file(data, path)
+            self.verify(path, md5(data))
+            return
         temporary = path + ".b64"
         encoded = base64.b64encode(gzip.compress(data, mtime=0)).decode("ascii")
         self.shell(f": > {quote(temporary)}")
