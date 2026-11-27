@@ -1,38 +1,75 @@
-# 前向模型与网格拟合参考代码
+# 四管道滤镜训练与前向标定流水线
 
 中文 | [English](README.en.md)
 
-> **仅供参考（不含照片素材）**
-> 本目录提供 ZV-E10 5×9×9 色彩网格的**候选前向模型**、响应标定接口与最小二乘拟合参考代码，**不包含任何实拍照片、标定 RAW、色卡图或第三方 `.cube` / `.dcp` 文件**。模型输出仅作离线研究与自行训练起点，不保证与实际机内直出完全一致；有更高精度需求的用户可自行拍摄标定样本重新标定和训练。
+> **不含第三方版权素材与实拍原片**
+> 本目录提供 ZV-E10 **完整四管道**（3×3 色彩矩阵 + 8 项色度系数 + 96 点 Gamma + 5×9×9 色彩网格）的离线前向模型、相机标定工具与 `.zvelook` 训练流水线，**不包含任何实拍照片、标定 RAW、色卡图或第三方 `.cube` / `.dcp` 文件**。默认附带的 `data/reference_calibration.json` 仅包含纯数值前向标定参数，供开箱拟合起点使用；追求更高还原度时，可用自己的 ZV-E10 标定 RAW 重新标定。
+
+## 一键训练流程（从 `.cube` / `.dcp` / 调色图 → SD 卡 `.bin`）
+
+只需要 Python 3.10+、NumPy 和 SciPy（无需 PyTorch）；读取 TIFF/PNG 时需要 Pillow：
+
+### 1. 直接训练 `.zvelook` 配方
+
+支持三种输入方式，自动执行：**前三段联合拟合（矩阵 + 色度 + 96 点 Gamma）→ 5×9×9 网格 IRLS 粗拟合 → L-BFGS-B CIEDE2000 感知精修 → 可选交替联合精修**，直接产出通过 `zve10-look/1` 校验的 `.zvelook` 和误差报告 `.fit.json`：
+
+```powershell
+# 方式 A：从 3D .cube LUT 训练（支持 --cube-space srgb 或 display-p3）
+python -B training/fit_look.py --cube my_film.cube --id my-film --name "My Film" -o my_film.zvelook
+
+# 方式 B：从 Adobe / 自定义 .dcp 配置文件训练
+python -B training/fit_look.py --dcp profile.dcp --id my-dcp --name "My DCP" -o my_dcp.zvelook
+
+# 方式 C：从同一张图的标准原图 (ST) 与调色导出图训练（16-bit/8-bit sRGB TIFF 或 PNG）
+python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id my-grade --name "My Grade" -o my_grade.zvelook
+```
+
+常用进阶参数：
+- `--joint-polish 1`（或 `2`）：对反差/色相变化大的风格开启交替联合精修（固定网格回头再优化前三段，再重算网格）。
+- `--warm-start existing.zvelook`：以已有配方为起点继续精修。
+- `--calibration my_calibration.json`：使用自己用 `calibrate_model.py` 标定的前向模型。
+- `--fast`：快速预览模式（减少采样点数和迭代上限，适合快速试错）。
+
+### 2. 打包为相机可读的 `.bin` 并通过 SD 卡热导入
+
+```powershell
+python -B tools/pack_bundle.py my_film.zvelook -o my_looks.bin
+```
+
+将生成的 `my_looks.bin` 复制到 SD 卡根目录的 `ZVC/`，在相机主菜单第 7 标签「自定义」→「从SD卡导入LUT」即可热导入（详见 [SD 卡导入指南](../docs/sd-update.md)）。
+
+### 3. （可选）用自己的 ZV-E10 RAW 重新标定前向底座
+
+如果你希望基于自己机身的实拍标定图重新拟合 3×3 前段底座矩阵，可拍一张含丰富色块/色卡的 ZV-E10 `.ARW`，用索尼 Imaging Edge Desktop 以标准风格（ST）导出 16-bit sRGB TIFF，然后运行：
+
+```powershell
+python -B training/calibrate_model.py --raw frame.ARW --st-tiff ST.tif -o my_calibration.json
+```
+
+内建纯 Python 14-bit ARW2 解码器（默认 `--raw-backend arw2`，无需安装 `rawpy`；也支持 `--raw-backend rawpy`）。
 
 ## 目录内容
 
 | 文件 | 作用 |
 | --- | --- |
-| `zve10_grid_forward.py` | 1,280 B 源表与 1,620 B 打包表的编解码、5×9×9 网格坐标、三线性定位及前向应用 |
-| `zve10_response_model.py` | 响应模型、设计矩阵与 3×3 响应矩阵接口 |
-| `train_response.py` | 基于已知网格扰动与自备实拍样本标定相机响应的接口 |
-| `fit_native_grid.py` | 交替最小二乘拟合 + 平滑正则 + 7-bit 量化 + 整数精修（基于 NumPy/SciPy，无需 PyTorch） |
+| `fit_look.py` | **主训练入口**：支持 `.cube` / `.dcp` / 配对 TIFF，四管道联合优化与精修，直接输出 `.zvelook` 与 `.fit.json` |
+| `calibrate_model.py` | **自标定入口**：从用户自己的 ZV-E10 `.ARW` + ST 16-bit TIFF 对齐采样并拟合前段 3×3 底座矩阵 |
+| `pipeline_model.py` | ZV-E10 四管道前向色彩模型（矩阵 → 96 点 Gamma → 8 项色度 → 5×9×9 网格）与 `grid_1620` 编解码 |
+| `dcp_reader.py` | 自包含标准 `.dcp` 解析与渲染器（HueSatMap / LookTable / ProfileToneCurve） |
 | `cube_parser.py` | 3D `.cube` 文件解析、采样与写回 |
 | `evaluate_fit.py` | RGB MAE / P95、CIEDE2000（ΔE00）、暗部与中性灰误差统计 |
-| `export_native_recipe.py` | 导出 1,280 B / 1,620 B 网格及 JSON 配方（带往返校验） |
+| `data/reference_calibration.json` | 参考桌面标定前向参数（纯数值，不含照片或固件表） |
 | `data/grid_tables.json` | 405 节点物理置换与坐标轴表 |
-| `test_grid_forward.py` | 网格前向模型与编解码单元测试 |
-| `test_fit_pipeline.py` | 合成目标端到端拟合测试 |
-| `test_model_consistency.py` | 数学一致性测试（矩阵方向、anchor、DOMAIN 等） |
+| `zve10_grid_forward.py` | 1,280 B 源表与 1,620 B 打包表的底层编解码与单网格前向模型 |
+| `zve10_response_model.py` / `train_response.py` / `fit_native_grid.py` / `export_native_recipe.py` | 单 5×9×9 网格线性最小二乘与响应标定参考组件 |
+| `test_four_stage_pipeline.py` | **四管道端到端测试**：合成 `.cube` → `fit_look.py` → `.zvelook` → `pack_bundle.py` → `ZVLOOK01` `.bin` |
+| `test_grid_forward.py` / `test_model_consistency.py` / `test_fit_pipeline.py` | 网格编解码、数学一致性与单网格拟合单元测试 |
 
-## 依赖与运行测试
-
-需要 Python 3.10+、NumPy 和 SciPy：
+## 运行离线测试
 
 ```powershell
+python -B training/test_four_stage_pipeline.py
 python -B training/test_grid_forward.py
 python -B training/test_model_consistency.py
 python -B training/test_fit_pipeline.py
 ```
-
-## 自行训练与打包思路
-
-1. 准备自己的 ZV-E10 标定 RAW，在常用调色软件中应用你的目标全局配方、`.dcp` 或 `.cube` 导出目标渲染图（如 16 位 sRGB TIFF）。
-2. 参考 `train_response.py` 与 `fit_native_grid.py` 在离线环境中标定/拟合参数，并结合 3×3 矩阵、8 项色度系数和 96 点 Gamma 按 [tools/zve10_look_schema.py](../tools/zve10_look_schema.py) 的 `zve10-look/1` 规范导出 `.zvelook`。
-3. 使用 `tools/pack_bundle.py` 将 1–18 款 `.zvelook` 打包成 `.bin`，放入 SD 卡 `ZVC/` 目录热导入（详见 [SD 卡导入指南](../docs/sd-update.md)）。

@@ -1,38 +1,75 @@
-# Forward Model & Grid Fitting Reference
+# 4-Pipeline Look Training & Forward Calibration
 
 [中文](README.md) | English
 
-> **Reference only (no photo assets included)**
-> This directory provides a **candidate forward model** for the ZV-E10 5×9×9 color grid, response-calibration interfaces, and least-squares fitting reference code. **It contains no camera photos, calibration RAWs, color-chart images, or third-party `.cube` / `.dcp` files.** Model outputs are provided strictly as a reference starting point for offline research and self-training; users seeking higher accuracy are encouraged to capture their own calibration data and re-calibrate or re-train.
+> **No third-party copyrighted assets or raw photos included**
+> This directory provides the complete offline **4-stage ZV-E10 training pipeline** (3×3 color matrix + 8 chroma coefficients + 96-point Gamma + 5×9×9 color grid), camera front-end calibration tool, and `.zvelook` exporter. **It contains no camera photos, calibration RAWs, color-chart images, or third-party `.cube` / `.dcp` files.** The bundled `data/reference_calibration.json` stores pure numeric front-end calibration parameters as a ready-to-use starting point; for maximum accuracy, re-calibrate with your own ZV-E10 RAW frame.
+
+## Quick start (`.cube` / `.dcp` / graded TIFF → SD-card `.bin`)
+
+Requires Python 3.10+, NumPy, and SciPy (no PyTorch required); Pillow is needed when reading TIFF/PNG images:
+
+### 1. Train a `.zvelook` recipe
+
+Supports three target inputs and automatically runs: **Stages 1–3 joint CIEDE2000 optimization (Matrix + Chroma + 96-pt Gamma) → Stage 4 IRLS 5×9×9 grid fit → L-BFGS-B perceptual ΔE00 grid refinement → optional alternating joint polish**, emitting a validated `zve10-look/1` `.zvelook` file plus a `.fit.json` metrics report:
+
+```powershell
+# Option A: Train from a 3D .cube LUT (supports --cube-space srgb or display-p3)
+python -B training/fit_look.py --cube my_film.cube --id my-film --name "My Film" -o my_film.zvelook
+
+# Option B: Train from a standard Adobe / custom .dcp profile
+python -B training/fit_look.py --dcp profile.dcp --id my-dcp --name "My DCP" -o my_dcp.zvelook
+
+# Option C: Train from an aligned Standard (ST) + graded image pair (16-bit/8-bit sRGB TIFF or PNG)
+python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id my-grade --name "My Grade" -o my_grade.zvelook
+```
+
+Useful options:
+- `--joint-polish 1` (or `2`): run alternating joint polish (re-optimize Stages 1–3 with the fitted grid fixed, then re-fit the grid) for high-contrast or heavy hue-shift looks.
+- `--warm-start existing.zvelook`: continue refining from an existing `.zvelook` recipe.
+- `--calibration my_calibration.json`: use your own calibration output from `calibrate_model.py`.
+- `--fast`: faster preview preset with fewer samples and iterations.
+
+### 2. Pack into a camera `.bin` bundle for SD hot import
+
+```powershell
+python -B tools/pack_bundle.py my_film.zvelook -o my_looks.bin
+```
+
+Copy `my_looks.bin` to `ZVC/` on your SD card and import it from Tab 7 (`Custom`) → `Import LUT from SD` (see the [SD import guide](../docs/sd-update.en.md)).
+
+### 3. (Optional) Re-calibrate the front-end model from your own ZV-E10 RAW
+
+Capture a well-lit ZV-E10 `.ARW` frame with diverse colors, export a Standard (ST) 16-bit sRGB TIFF via Sony Imaging Edge Desktop, and run:
+
+```powershell
+python -B training/calibrate_model.py --raw frame.ARW --st-tiff ST.tif -o my_calibration.json
+```
+
+Includes a built-in pure-Python 14-bit Sony ARW2 decoder (`--raw-backend arw2`, no `rawpy` required; `--raw-backend rawpy` is also supported).
 
 ## Files
 
 | File | Role |
 | --- | --- |
-| `zve10_grid_forward.py` | 1,280 B source / 1,620 B packed grid encode/decode, 5×9×9 coordinates, trilinear lookup, and forward application |
-| `zve10_response_model.py` | Response model, design matrix, and 3×3 response interface |
-| `train_response.py` | Interface for calibrating camera response from known grid perturbations and your own captured photos |
-| `fit_native_grid.py` | Alternating least-squares fitting + smoothness regularization + 7-bit quantization + integer refinement (NumPy/SciPy, no PyTorch required) |
+| `fit_look.py` | **Main trainer CLI**: supports `.cube` / `.dcp` / paired TIFFs, runs full 4-stage optimization and exports `.zvelook` + `.fit.json` |
+| `calibrate_model.py` | **Calibration CLI**: aligns your ZV-E10 `.ARW` + ST 16-bit TIFF and fits the 3×3 front-end matrix |
+| `pipeline_model.py` | Full 4-stage ZV-E10 forward model (Matrix → 96-pt Gamma → 8-term Chroma → 5×9×9 Grid) and `grid_1620` codec |
+| `dcp_reader.py` | Self-contained standard `.dcp` parser and renderer (HueSatMap / LookTable / ProfileToneCurve) |
 | `cube_parser.py` | 3D `.cube` parser, sampler, and writer |
 | `evaluate_fit.py` | RGB MAE / P95, CIEDE2000 (ΔE00), shadow, and neutral-gray error metrics |
-| `export_native_recipe.py` | Export 1,280 B / 1,620 B grids and recipe JSON with round-trip verification |
+| `data/reference_calibration.json` | Reference desktop-calibrated numeric front-end parameters (no photos or firmware dumps) |
 | `data/grid_tables.json` | 405-node permutation and axis lookup tables |
-| `test_grid_forward.py` | Unit tests for grid forward model and encode/decode |
-| `test_fit_pipeline.py` | End-to-end synthetic-target fitting tests |
-| `test_model_consistency.py` | Mathematical consistency checks (matrix orientation, anchor, DOMAIN, etc.) |
+| `zve10_grid_forward.py` | Low-level 1,280 B source / 1,620 B packed grid codec and single-grid forward model |
+| `zve10_response_model.py` / `train_response.py` / `fit_native_grid.py` / `export_native_recipe.py` | Single-grid linear least-squares and response-calibration reference modules |
+| `test_four_stage_pipeline.py` | **End-to-end 4-stage test**: synthetic `.cube` → `fit_look.py` → `.zvelook` → `pack_bundle.py` → `ZVLOOK01` `.bin` |
+| `test_grid_forward.py` / `test_model_consistency.py` / `test_fit_pipeline.py` | Grid codec, mathematical consistency, and single-grid unit tests |
 
-## Requirements and tests
-
-Requires Python 3.10+, NumPy, and SciPy:
+## Run offline tests
 
 ```powershell
+python -B training/test_four_stage_pipeline.py
 python -B training/test_grid_forward.py
 python -B training/test_model_consistency.py
 python -B training/test_fit_pipeline.py
 ```
-
-## Self-training and packing workflow
-
-1. Capture your own ZV-E10 calibration RAWs and apply your target global recipe, `.dcp`, or `.cube` in your color-grading / RAW-editing software to export target renders (e.g., 16-bit sRGB TIFF).
-2. Use `train_response.py` and `fit_native_grid.py` as a reference to calibrate/fit parameters offline, and emit `.zvelook` recipes conforming to the `zve10-look/1` schema in [tools/zve10_look_schema.py](../tools/zve10_look_schema.py).
-3. Pack 1–18 `.zvelook` files into a `.bin` bundle with `tools/pack_bundle.py` and copy it to `ZVC/` on your SD card (see the [SD import guide](../docs/sd-update.en.md)).

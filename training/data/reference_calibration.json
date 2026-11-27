@@ -1,0 +1,17 @@
+{
+  "schema": "zve10-forward-calibration/1",
+  "description": "Reference desktop-calibrated ZV-E10 front-end matrices (pure numeric calibration parameters; no raw photos or firmware dumps).",
+  "domain": "same-scene 16-bit Imaging Edge sRGB",
+  "camera_2_02_forward_validated": false,
+  "combined_sensor_to_pre_style": [
+    [1.310109369061646, 0.008191943039859461, -0.009797760696172369],
+    [-0.005689223217969564, 0.46226051706039556, 0.03624001290934739],
+    [-0.0012106232553268151, 0.012535905128810235, 0.7876437040392065]
+  ],
+  "exposure_gain": 0.48209445831961734,
+  "st_seed_matrix_q10": [1241, -205, -12, 62, 1116, -154, 30, -251, 1245],
+  "st_seed_coef": [-42, -86, -42, -86, 64, 64, 64, 64],
+  "chroma_luma_weights": [19, 38, 7],
+  "gamma_axis_exponents": [2, 2, 3, 4, 4, 4, 4, 3, 3],
+  "notes": "For .cube fitting in sRGB/Display-P3 space, the linear sRGB input maps directly through the 4-stage model. For camera-RAW/DCP fitting, calibrate with your own ZV-E10 RAW + ST TIFF via calibrate_model.py for best accuracy."
+}

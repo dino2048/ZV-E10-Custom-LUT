@@ -67,7 +67,7 @@ Please keep the following limits in mind regarding look accuracy:
 
 - **Gen-3 hardware limits**: The tunable color pipeline on Gen-3 (BIONZ X) has fewer degrees of freedom than Gen-4 (BIONZ XR), particularly in the color matrix: a single static 3×3 matrix versus Gen-4's `0x780f` hue-sector matrix (3 endpoints × 16 hue nodes, expanded into a `1024×18` lookup table).
 - **Model-fitting approximation & hardware differences**: The 18 default looks are forward-model approximations. Because sensor color filters, metering, white balance, and ISP pipelines differ fundamentally across camera brands, straight-out-of-camera results will naturally differ from real Fujifilm or Ricoh cameras as well as the target LUTs, and cannot be a 100% identical match.
-- **Train your own looks**: If you need closer matching for specific styles or personal preferences, apply your own global recipe, `.dcp`, or `.cube` to calibration RAWs in your color-grading / RAW-editing software to export target renders (e.g., 16-bit sRGB TIFF), fit your own `.zvelook` recipes with a forward model as outlined in [Color Science, 4-Pipeline ISP, and Architecture](docs/technical.en.md), and pack them with `tools/pack_bundle.py` for SD import.
+- **Train your own looks**: If you need closer matching for specific styles or personal preferences, use the bundled 4-stage training pipeline ([training/README.en.md](training/README.en.md)) to fit your own 3D `.cube`, `.dcp`, or paired 16-bit sRGB TIFF renders directly into `.zvelook` recipes, then pack them with `tools/pack_bundle.py` for SD import.
 
 For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. Gen-4 comparison, and ΔE00 fitting metrics, see [Color Science, 4-Pipeline ISP, and Architecture](docs/technical.en.md). For low-level implementation and porting notes aimed at other BIONZ X cameras, see [BIONZ X imaging and menu notes](docs/bionz-x-dev-notes.en.md).
 
@@ -97,7 +97,7 @@ For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. G
 | Document | Description |
 | --- | --- |
 | [Color Science, 4-Pipeline ISP, and Architecture](docs/technical.en.md) | Recommended if you are interested in color science, BIONZ X 4-pipeline internals, Gen-3 vs. Gen-4 differences, and LUT fitting metrics |
-| [Forward model & fitting reference](training/README.en.md) | Candidate ZV-E10 grid forward model and fitting scripts (**reference only, no photo assets**), for users who want to calibrate and fit their own looks |
+| [4-Pipeline look training & calibration](training/README.en.md) | Complete ZV-E10 4-stage calibration and `.cube` / `.dcp` / graded-TIFF → `.zvelook` training CLI (NumPy/SciPy, no photo assets) |
 | [BIONZ X imaging and menu notes](docs/bionz-x-dev-notes.en.md) | Low-level implementation and hooking notes for developers exploring or porting to other BIONZ X cameras (A6400, A7 III, etc.) |
 | [Build and offline verification](CONTRIBUTING.en.md) | Build all six payloads from source and run offline unit and ARM emulation tests |
 
