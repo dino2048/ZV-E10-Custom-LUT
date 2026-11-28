@@ -2,7 +2,9 @@
 
 [中文](install.md) | English
 
-For **first-generation Sony ZV-E10 (ILCE-ZVE10)** running firmware **2.02** (verified on-device) or **2.03** (offline binary/kernel compatibility verified; on-device full-chain verification pending). The commands below use Windows PowerShell (macOS / Linux users can follow [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to start the matching firmware session, then run `tools/install.py` with the same arguments). Before upgrading an existing installation, back up the current components and custom looks. Upgrades preserve the on-camera look bundle and adjustments by default; first-time installs deploy the bundled default 18 looks.
+For **first-generation Sony ZV-E10 (ILCE-ZVE10)** running firmware **2.02** or **2.03**. A user on 2.03 installed the plugin, verified the files by readback, and reported successful activation of the Custom menu after following the WBI guide. [On-camera report](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
+
+The commands below use Windows PowerShell (macOS / Linux users can follow [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to start the matching firmware session, then run `tools/install.py` with the same arguments). Before upgrading an existing installation, back up the current components and custom looks. Upgrades preserve the on-camera look bundle and adjustments by default. First-time installs deploy the bundled default 18 looks.
 
 The installer modifies the camera's startup preload configuration. Plugin errors can cause menu crashes, reboot loops, or failure to boot normally. Verify your backup before starting and read the [recovery guide](recovery.en.md).
 
@@ -88,4 +90,4 @@ Once verified, type `exit` in the toolkit client and confirm in `state.json` tha
 >
 > If installation verified cleanly but the camera still shows only the 6 stock menu tabs after removing the battery, the factory **WBI (Warm Boot Image)** in `nflasha5` is likely still valid, causing `im.elf` to resume from hibernation without reading `/etc/ld.so.preload`.
 > - **Cameras that already ran 5 GHz Wi-Fi Unlock** normally already have WBI invalidated and do not need this step.
-> - **Stock LUT-only cameras** can run the standalone WBI invalidation once following [docs/wbi.en.md](wbi.en.md) (uses `tools/wbi.py` in this repo with no Wi-Fi patches required), then battery-pull cold boot again.
+> - **Stock LUT-only cameras** should first check the WBI status using the [WBI guide](wbi.en.md). If WBI is still valid, follow the guide, then remove and reinsert the battery, reboot, and check for the Custom tab. This workflow runs without a Wi-Fi patch.

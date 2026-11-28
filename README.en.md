@@ -79,11 +79,11 @@ For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. G
 
 - Supported camera and firmware: **first-generation Sony ZV-E10 running firmware 2.02 or 2.03**:
   - **2.02 (`30110_05.2025031501`)**: fully verified on-device (diagnostics, uninstall, install, and cold-boot activation verified over both `terminal` and `jiritsu` backends).
-  - **2.03 (`30110_06.2026060501`)**: supported by the installer via the `jiritsu` backend (the same `jiritsu` deployment path has been live-tested on 2.02) and verified offline for binary/offset/kernel-symbol compatibility (`av-cam.bin`, `viewUnified2.so`, all six `libObj.so` entry points, and kernel vermagic/exported symbols match 2.02, requiring no payload rebuild); **on-device full-chain verification on 2.03 is still pending**, so make a full eMMC backup first.
+  - **2.03 (`30110_06.2026060501`)**: a user installed via `jiritsu`, verified all six files by readback, and reported successful activation of the Custom menu after following the WBI guide. [On-camera report](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
 - **Fully compatible with [ZV-E10-5GHz-WiFi-Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock)**: 5 GHz Wi-Fi Unlock only modifies `/usr/lib/CautionConfig.so` and three Backup properties, whereas this plugin only writes `/setting/zvc/` and `/etc/ld.so.preload` and hooks in RAM. Both can coexist cleanly; cameras with 5 GHz unlocked do not need to redo it, and `tools/uninstall.py --remove-preload` removes only this plugin's preload line without disturbing other entries.
 - Dedicated Fn-menu and custom-button shortcuts for the look selector are not yet available.
 - Adjustment tiles reuse native placeholder icons and display the parameter name when focused.
-- Always perform a **power-off and battery-pull cold boot** after installing, upgrading, or disabling so the preload entry activates or clears cleanly. If the 7th tab (`自定义`) still does not appear after reboot, the factory **WBI (Warm Boot Image)** is usually still valid—run the standalone invalidation once via [docs/wbi.en.md](docs/wbi.en.md) (cameras that already ran 5 GHz Wi-Fi Unlock normally do not need this). Current validation covers live view and still JPEGs; frame rate, autofocus, burst throughput, and video require separate measurements.
+- After installing, upgrading, or disabling the plugin, **power off, remove and reinsert the battery, then restart** as described in the guide. If the 7th tab (`自定义`) does not appear after reboot, follow the [WBI guide](docs/wbi.en.md) to check the Warm Boot Image. If it is still valid, follow the guide and cold boot again.
 
 ## Documentation
 

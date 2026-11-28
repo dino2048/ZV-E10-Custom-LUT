@@ -2,7 +2,9 @@
 
 中文 | [English](install.en.md)
 
-适用于 Sony ZV-E10 一代（ILCE-ZVE10），机身固件 **2.02**（已实机验证）或 **2.03**（已完成离线兼容核对，待实机全链路验证）。下面以 Windows PowerShell 为例（macOS / Linux 用户可按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 说明启动对应固件的会话，再用相同参数运行 `tools/install.py`）。更新已有安装前，先备份现有组件和自定义滤镜。默认保留机内滤镜包和微调，首次安装使用随附的默认包。
+适用于 Sony ZV-E10 一代（ILCE-ZVE10），机身固件 **2.02** 或 **2.03**。2.03 已有用户完成实机安装和文件回读，并报告按 WBI 指引处理后成功激活「自定义」菜单。 [实机反馈](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
+
+下面以 Windows PowerShell 为例（macOS / Linux 用户可按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 说明启动对应固件的会话，再用相同参数运行 `tools/install.py`）。更新已有安装前，先备份现有组件和自定义滤镜。默认保留机内滤镜包和微调，首次安装使用随附的默认包。
 
 安装器会修改相机的开机加载配置。插件运行异常可能导致菜单崩溃、反复重启或无法正常启动。开始前请确认备份可用，并查看[停用与恢复步骤](recovery.md)。
 
@@ -86,4 +88,4 @@ cat /etc/ld.so.preload
 >
 > 如果安装校验全部通过，但拔电池重启后主菜单仍只有原厂 6 个标签，通常是因为相机 `nflasha5` 分区中的原厂 **WBI（暖启动休眠镜像）** 仍为有效状态，导致开机未重新启动 `im.elf`（不会读取 `/etc/ld.so.preload`）。
 > - **以前做过 5GHz Wi-Fi 解锁的相机**一般 WBI 已经失效，无需处理。
-> - **纯原厂相机**只需按[暖启动镜像（WBI）检查与失效处理](wbi.md)执行一次（使用本仓库内置的 `tools/wbi.py`，不需要修改 Wi-Fi 补丁或属性），再拔电池冷启动即可出现「自定义」标签。
+> - **纯原厂相机**先按 [WBI 指引](wbi.md)检查状态。若 WBI 仍有效，按指引处理后再次拔电池冷启动，检查「自定义」标签是否出现。这个流程不需要安装 Wi-Fi 补丁。
