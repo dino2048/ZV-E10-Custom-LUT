@@ -22,12 +22,25 @@ static ZvcLookSlotPacket catalog[MAX_DYN_LOOKS];
 static uint32_t catalog_count, catalog_digest, staging_count, staging_slots;
 static ZvcLookAdjust adjust = {0, 0, 0, 0, 0, 10};
 
-/* Tasks can retain exported pointers. Keep every published grid bank until
- * reboot. Reserve new storage before accepting a transaction. */
+/* Tasks can retain exported pointers and the hardware adapter never reports
+ * that it dropped one, so a published grid bank can never be released. Spending
+ * a fresh bank per transaction drains the eight-bank reserve during an ordinary
+ * editing session, after which the loader answers -ENOSPC.
+ *
+ * A palette transaction only rewrites matrix and gamma: grid1620 is copied
+ * through from the live slot, so the grid it stages is byte-identical to what
+ * the working bank already holds. Such a transaction points at that bank
+ * instead of allocating, so editing costs nothing. Content that really changed
+ * still gets a fresh bank - the reserve is spent only on genuinely new looks. */
 #define MAX_HOT_GRID_BANKS 8u
 typedef uint32_t GridRow[10][405];
 static GridRow boot_grids[MAX_DYN_LOOKS] __attribute__((aligned(16)));
 static GridRow *scaled_grids = boot_grids, *staged_grids;
+/* Leading rows of scaled_grids that hold grid built from catalog[]. */
+static uint32_t pool_rows;
+/* Set when staged_grids was allocated for this transaction. A re-used bank is
+ * never freed - the hardware may still be reading through it. */
+static uint32_t staged_grids_owned;
 static uint32_t hot_grid_banks, hot_staging, hot_selection, hot_prepared;
 static ZvcLookAdjust hot_adjust;
 static ZvcLookSlotPacket staged_catalog[ZVC_VISIBLE_LOOKS];
@@ -214,9 +227,14 @@ static void build_color(volatile ZvcLiveSnapshot *out, const ZvcLookSlotPacket *
             out->matrix[row * 3 + col] = (int16_t)((acc + 512) >> 10);
         }
 
+    /* A packet carrying all-zero chroma gains has no colour intent: zero gain
+       would wipe Cr/Cb and render a grey frame. Treat it as neutral instead so
+       the stock passthrough packet stays coloured. */
+    int zero_gain = !(look->coef[4] | look->coef[5] | look->coef[6] | look->coef[7]);
     for (unsigned int i = 0; i < 8; i++) {
         int neutral = i < 4 ? 0 : 128;
-        int value = neutral + (((look->coef[i] - neutral) * blend + 512) >> 10);
+        int src = (i >= 4 && zero_gain) ? 128 : look->coef[i];
+        int value = neutral + (((src - neutral) * blend + 512) >> 10);
         if (i >= 4)
             value = (value * (1024 + saturation * 48) + 512) >> 10;
         out->coef[i] = (int16_t)(value > 255 ? 255 : value);
@@ -307,11 +325,34 @@ static long stage_look(const void *buf, unsigned long count)
     return 0;
 }
 
+/* True when the working bank already holds the grid this transaction would
+ * build. Only the leading `rows` slots are checked, which is what lets a
+ * one-slot palette transaction match the eighteen-slot bank a bundle install
+ * published - staging_count shrinks to one, but catalog[] keeps every row. The
+ * blend must agree too: another strength rescales the grid to different values,
+ * and rewriting rows the adapter may still be reading would tear the image. */
+static int pool_matches(uint32_t rows, unsigned int strength)
+{
+    if (rows > pool_rows || adjust.strength10 != strength)
+        return 0;
+    for (uint32_t i = 0; i < rows; i++) {
+        if (staged_catalog[i].grid_enabled != catalog[i].grid_enabled)
+            return 0;
+        if (!catalog[i].grid_enabled)
+            continue;
+        for (unsigned int j = 0; j < 405; j++)
+            if (staged_catalog[i].grid1620[j] != catalog[i].grid1620[j])
+                return 0;
+    }
+    return 1;
+}
+
 static void clear_staging(void)
 {
-    if (staged_grids)
+    if (staged_grids && staged_grids_owned)
         fn_vfree(staged_grids);
     staged_grids = 0;
+    staged_grids_owned = 0;
     staging_count = staging_slots = hot_staging = hot_prepared = 0;
 }
 
@@ -340,15 +381,19 @@ static long hot_catalog_control(unsigned long command, uint32_t arg)
         if (hot_prepared || staging_slots != (1u << staging_count) - 1u ||
             arg >> 28 || !zvc_adjust_valid(zvc_unpack_adjust(arg)))
             return -22;
-        for (unsigned int i = 0; i < staging_count; i++) {
-            if (!staged_catalog[i].grid_enabled)
-                continue;
+        uint32_t rows = 0;
+        staged_grids = 0;
+        staged_grids_owned = 0;
+        for (unsigned int i = 0; i < staging_count; i++)
+            if (staged_catalog[i].grid_enabled)
+                rows = staging_count;
+        if (rows && !pool_matches(rows, zvc_unpack_adjust(arg).strength10)) {
             if (hot_grid_banks >= MAX_HOT_GRID_BANKS || !fn_vmalloc || !fn_vfree)
                 return -28;
-            staged_grids = fn_vmalloc(staging_count * sizeof(GridRow));
+            staged_grids = fn_vmalloc(rows * sizeof(GridRow));
             if (!staged_grids)
                 return -12;
-            break;
+            staged_grids_owned = 1;
         }
         hot_selection = command - ZVC_CATALOG_HOT_SELECT;
         hot_adjust = zvc_unpack_adjust(arg);
@@ -359,11 +404,18 @@ static long hot_catalog_control(unsigned long command, uint32_t arg)
         return -22;
     for (unsigned int i = 0; i < staging_count; i++) {
         catalog[i] = staged_catalog[i];
-        grid_ready[i] = 0;
+        /* A re-used bank already holds these rows scaled at this strength;
+         * dropping the bits would rewrite them in place under the adapter. */
+        if (staged_grids_owned)
+            grid_ready[i] = 0;
     }
-    scaled_grids = staged_grids;
-    if (staged_grids)
-        hot_grid_banks++;
+    if (staged_grids) {
+        scaled_grids = staged_grids;
+        if (staged_grids_owned) {
+            hot_grid_banks++;
+            pool_rows = staging_count;
+        }
+    }
     staged_grids = 0;
     catalog_count = staging_count;
     catalog_digest = arg;
@@ -391,6 +443,8 @@ static long catalog_control(unsigned long command, uint32_t digest)
             return -22;
         catalog_count = staging_count;
         catalog_digest = digest;
+        /* boot_grids is the working bank from here on. */
+        pool_rows = staging_count;
         staging_count = staging_slots = 0;
         return 0;
     }
