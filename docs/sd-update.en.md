@@ -23,4 +23,6 @@ python -B tools/pack_bundle.py --output my-daily-looks.bin `
 
 Copy `my-daily-looks.bin` into `ZVC/` on your SD card. Every `look_id` inside a bundle must be unique. The packer seals both individual entries and the full bundle with CRC32 checksums, which the camera verifies before applying.
 
-The `.zvelook` schema (`zve10-look/1`) and field bounds are defined in [tools/zve10_look_schema.py](../tools/zve10_look_schema.py). The 18 default looks shipped with this repository are pre-packed in [looks/bundles/default-18.bin](../looks/bundles/default-18.bin).
+The list shows v2 bundles with `coef24` in every entry. The camera rereads and verifies the file after confirmation. The next time you open the list, a file matching the last successfully imported filename appears first. Press OK to import. See the [build instructions](../CONTRIBUTING.en.md) for converting an existing fixed bundle on your computer. [Field requirements](../tools/zve10_look_schema.py)
+
+Imports are not limited per boot. The plugin keeps only the current and the previous 5×9×9 grid buffer and releases older ones after a later successful import. Switching looks inside the current bundle works as before. In the rare environment where memory cannot be released, it falls back to 12 successful imports per cold boot and reports "grid buffer full" when that limit is reached.

@@ -4,7 +4,7 @@
 
 适用于 Sony ZV-E10 一代（ILCE-ZVE10），机身固件 **2.02** 或 **2.03**。2.03 已有用户完成实机安装和文件回读，并报告按 WBI 指引处理后成功激活「自定义」菜单。 [实机反馈](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
 
-下面以 Windows PowerShell 为例（macOS / Linux 用户可按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 说明启动对应固件的会话，再用相同参数运行 `tools/install.py`）。更新已有安装前，先备份现有组件和自定义滤镜。默认保留机内滤镜包和微调，首次安装使用随附的默认包。
+下面以 Windows PowerShell 为例（macOS / Linux 用户可按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 说明启动对应固件的会话，再用相同参数运行 `tools/install.py`）。更新已有安装前，先备份现有组件和自定义滤镜。安装和升级都会装入随附的默认 18 款，升级前会备份当前滤镜包。
 
 安装器会修改相机的开机加载配置。插件运行异常可能导致菜单崩溃、反复重启或无法正常启动。开始前请确认备份可用，并查看[停用与恢复步骤](recovery.md)。
 
@@ -73,14 +73,14 @@ python -B tools/install.py `
   --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
 ```
 
-脚本先检查固件、会话和整套文件的 SHA-256，再在相机上备份将被替换的文件。新版通过暂存回读后才替换正式文件，并再次回读。如果会话的 `state.json` 声明了 toolkit 的 `upload` 动作（2.02 与 2.03 的新版 toolkit 都提供），文件改用单次传输（2.02 FileControl、2.03 SET_FILE2），通常不到一秒到几秒；旧版 toolkit 自动回退到分块上传，安装逻辑与校验不变。安装时需要新增的预加载行会保留配置中已有的内容。已有安装只有明确加 `--replace-bundle` 才会更换机内滤镜包。安装后，在 toolkit 客户端的相机提示符执行：
+脚本先检查固件、会话和整套文件的 SHA-256，再在相机上备份将被替换的文件。新版通过暂存回读后才替换正式文件，并再次回读。如果会话的 `state.json` 声明了 toolkit 的 `upload` 动作（2.02 与 2.03 的新版 toolkit 都提供），文件改用单次传输（2.02 FileControl、2.03 SET_FILE2），通常不到一秒到几秒；旧版 toolkit 自动回退到分块上传，安装逻辑与校验不变。安装时需要新增的预加载行会保留配置中已有的内容。升级纯 24 项套件时，随附的滤镜包会替换当前目录，安装器会备份旧包。安装后，在 toolkit 客户端的相机提示符执行：
 
 ```sh
 cd /setting/zvc && busybox md5sum zvc_fl4.ko style_menu.bin lut_view.bin zve10_looks.bin zvc_boot.elf libzvc_preload.so
 cat /etc/ld.so.preload
 ```
 
-已写入的正式文件的 MD5 应与本地 `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` 一致。升级时保留的机内滤镜包应与升级前一致。预加载文件中应出现 `/setting/zvc/libzvc_preload.so`。遇到断连、未收到结果或哈希不符，先停止写入。会话仍可用时保持连接，核对正式文件与脚本输出的备份目录，再决定是否重试。中断可能保留 `zvc.disable` 和 `.maintenance-lock`。确认旧版或新版文件齐全后，再按[恢复指南](recovery.md)处理。
+已写入的正式文件的 MD5 应与本地 `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` 一致。机内滤镜包应与六件套中的默认包一致。预加载文件中应出现 `/setting/zvc/libzvc_preload.so`。遇到断连、未收到结果或哈希不符，先停止写入。会话仍可用时保持连接，核对正式文件与脚本输出的备份目录，再决定是否重试。中断可能保留 `zvc.disable` 和 `.maintenance-lock`。确认旧版或新版文件齐全后，再按[恢复指南](recovery.md)处理。
 
 校验通过后，在 toolkit 客户端提示符输入 `exit`，确认 `state.json` 显示会话正常关闭（使用 `jiritsu` 后端时，确认 `loader_files_removed` 和 `service_returned` 均为 `true`）。拔掉 USB，关机，取下电池约 30 秒再装回后开机。在主菜单第 7 个「自定义」标签中找到滤镜选择和「从SD卡导入LUT」。选一款滤镜，查看实时取景并拍一张 JPEG，确认回放中可见对应效果。用方向键选择微调项，试改一项后按 MENU 取消。再修改并半按快门保存，重新打开滤镜确认值。需要停用时，参阅[恢复指南](recovery.md)。
 

@@ -25,4 +25,6 @@ python -B tools/pack_bundle.py --output my-daily-looks.bin `
 
 生成后把 `my-daily-looks.bin` 复制到 SD 卡的 `ZVC/`。包内的 `look_id` 必须唯一。打包器会写入 CRC32 校验，相机会在应用前校验文件。
 
-`.zvelook` 配方格式（`zve10-look/1`）和字段范围定义见 [tools/zve10_look_schema.py](../tools/zve10_look_schema.py)。仓库随附的默认 18 款滤镜已直接打包为 [looks/bundles/default-18.bin](../looks/bundles/default-18.bin)。
+列表只显示所有条目都含有 `coef24` 的 v2 包。确认导入时，相机会重新读取并校验文件。下次打开列表时，上次成功导入的同名文件会排到第一项，仍需按 OK 确认。既有固定 8 项包可先在电脑上按[构建说明](../CONTRIBUTING.md)转换。 [字段与范围](../tools/zve10_look_schema.py)
+
+导入次数不受限制。插件只保留当前和上一份含 5×9×9 网格的缓冲，更早的会在下一次成功导入后自动释放。在当前包内切换滤镜可照常使用。极少数无法释放内存的环境会退回每次冷启动 12 次的上限，并在达到上限时提示「网格缓冲已满」。

@@ -1,8 +1,20 @@
-# ZV-E10 Custom LUT
+<h1 align="center">📸 ZV-E10 Custom LUT</h1>
 
-中文 | [English](README.en.md)
+<p align="center">中文 · <a href="README.en.md">English</a></p>
 
-在 **Sony ZV-E10 一代（固件 2.02 / 2.03）** 上使用机内自定义滤镜，支持实时取景预览与直出 JPEG。
+<p align="center">
+  <strong>为第一代 Sony ZV-E10（固件 2.02 / 2.03）提供机内自定义滤镜</strong><br>
+  实时取景预览 · JPEG 直出 · SD 卡切换滤镜包
+</p>
+
+<p align="center">
+  <img alt="支持机型" src="https://img.shields.io/badge/Camera-ZV--E10-2563eb?style=flat-square">
+  <a href="LICENSE"><img alt="GPLv3" src="https://img.shields.io/badge/License-GPLv3-16a34a?style=flat-square"></a>
+  <a href="https://github.com/dino2048/ZV-E10-Custom-LUT/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/dino2048/ZV-E10-Custom-LUT?style=flat-square"></a>
+  <a href="https://github.com/dino2048/ZV-E10-Custom-LUT/issues"><img alt="GitHub Issues" src="https://img.shields.io/github/issues/dino2048/ZV-E10-Custom-LUT?style=flat-square"></a>
+</p>
+
+<p align="center"><a href="docs/install.md">安装指南</a> · <a href="looks/README.md">滤镜包</a></p>
 
 - **入口位置**：主菜单第 7 个标签「自定义」；原厂「创意风格」入口保留。
 - **创意风格**：开启自定义滤镜时会覆盖原厂创意风格，**请保持在标准 / 鲜艳 / 肖像 / 风景等前四项，不要设为黄昏 / 黑白 / 棕褐色**；切回「关闭 LUT」后原厂创意风格恢复生效。
@@ -13,15 +25,16 @@
 >
 > **本项目免费开源，作者不提供有偿代刷服务，也未授权任何个人或商家以作者或索尼官方名义收费、宣传或担保。**
 
-## 核心特性
+## ✨ 核心特性
 
-- **四类硬件参数共同作用**：3×3 矩阵、8 项色度系数、96 点预览／照片 Gamma 和 5×9×9 色彩网格共同表达滤镜效果，应用于实时取景和直出 JPEG。
-- **原生菜单与七项独立微调**：列表容纳 18 款滤镜与第一项「关闭 LUT」，支持 UTF-8 名称和稳定的 `look_id`，每款滤镜独立保存微调值。
-- **SD 卡多包热切换**：SD 卡根目录 `ZVC/` 可放多个主题包，在原生弹窗中选择并导入，支持只读 FAT32 访问与 exFAT 解析。[SD 导入指南](docs/sd-update.md)
-- **内置 18 款默认滤镜**：包含索尼风格、富士风格和理光 GR 正负片，也可单独下载或自行拼包通过 SD 卡导入。[默认滤镜清单](looks/README.md)
+- 🎨 **四类硬件参数共同作用**：3×3 矩阵、24 项色度配方、96 点预览／照片 Gamma 和 5×9×9 色彩网格。机身按拍摄状态计算当次生效的 8 项色度。
+- 🎛️ **原生菜单与七项独立微调**：列表容纳 18 款滤镜与第一项「关闭 LUT」，支持 UTF-8 名称和稳定的 `look_id`，每款滤镜独立保存微调值。
+- 💾 **SD 卡多包热切换**：SD 卡根目录 `ZVC/` 可放多个主题包，在原生弹窗中选择并导入，支持只读 FAT32 访问与 exFAT 解析。[SD 导入指南](docs/sd-update.md)
+- 📦 **三个预置包**：随附默认 18 款，另有索尼 10 款和富士 12 款可通过 SD 卡导入。[预置滤镜清单](looks/README.md)
 
-## 近期更新
+## 🆕 近期更新
 
+- **`v0.3.0`**：滤镜包统一为 24 项色度格式，调整强度和饱和度时仍使用动态色度。升级装入新版默认 18 款，另提供索尼 10 款和富士 12 款。SD 导入隐藏旧包和混装包，下次打开时将上次成功导入的文件排在首位。
 - **`v0.2.2`**：修复自动 HDR 机内合成重启（[#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)），预览 Gamma 改为开/关双 `+0 B` 零净栈跳板，拍照 Gamma 迁至全零对齐空洞 `0x63E2E474` 并改为关闭 `0 B` 尾跳，矩阵/网格快照瘦身，冷启动轮询提速；升级只需重跑 `tools/install.py`（自动保留机内现有滤镜包与微调）。
 - **`v0.2.1`**：按 [#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4) 实测的 `Cb/Cr` 非线性色度压扩模型重训富士配方，新增 12 款纯富士包。
 - **`v0.2.0`**：修复静态拍照 Gamma 重采样、原厂菜单标签，支持单次快速上传。
@@ -42,7 +55,7 @@
 
 运行停用工具或移除插件的预加载行后，冷启动可恢复原厂菜单和成像行为。若插件连续两次进入启用阶段但未完成，`boot.guard` 会在后续启动时跳过插件启用。[停用与恢复](docs/recovery.md)
 
-## 快速开始
+## 🚀 快速开始
 
 > **安装前备份建议**
 > 首次修改相机前，建议先用 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 对本机 eMMC 用户区和 B0/B1 各读取两遍并校验哈希，留作最终恢复兜底。
@@ -61,7 +74,7 @@
 需要我插拔 USB 或操作相机时请先停下来提示我。沿用当前 USB 驱动。
 ```
 
-## 机内操作速查
+## 🎛️ 机内操作速查
 
 - **打开自定义滤镜**：按 `MENU` → 切换到第 7 个标签「自定义」→ 选择滤镜入口或「从SD卡导入LUT」。
 - **选择与临时关闭**：列表第 1 项为「关闭 LUT」，其后为最多 18 款滤镜。启用任意自定义滤镜时，原厂「创意风格」会被覆盖（**请保持在标准 / 鲜艳 / 肖像 / 风景等前四项常规风格，不要设为黄昏 / 黑白 / 棕褐色等后三项**）；需要用回原厂「创意风格」时，切回「关闭 LUT」即可恢复，且各款自定义滤镜已保存的微调会继续保留。
@@ -91,7 +104,7 @@
 - 微调页面复用原生占位图标，聚焦时会显示参数名称。
 - 首次启用、升级或停用后，按指南**关机、拔电池再开机**。如果重启后没有出现第 7 个「自定义」标签，先按[WBI 指引](docs/wbi.md)检查暖启动镜像状态。若 WBI 仍有效，按指引处理后再次冷启动。
 
-## 文档导览
+## 📚 文档导览
 
 ### 给相机用户（安装、使用与恢复）
 

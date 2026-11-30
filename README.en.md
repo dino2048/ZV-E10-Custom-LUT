@@ -1,8 +1,20 @@
-# ZV-E10 Custom LUT
+<h1 align="center">📸 ZV-E10 Custom LUT</h1>
 
-[中文](README.md) | English
+<p align="center"><a href="README.md">中文</a> · English</p>
 
-Use in-camera custom looks on the **first-generation Sony ZV-E10 (firmware 2.02 / 2.03)** with live-view preview and straight-out-of-camera JPEGs.
+<p align="center">
+  <strong>In-camera custom looks for the first-generation Sony ZV-E10 (firmware 2.02 / 2.03)</strong><br>
+  Live-view preview · Straight-out-of-camera JPEGs · SD card import
+</p>
+
+<p align="center">
+  <img alt="Supported camera" src="https://img.shields.io/badge/Camera-ZV--E10-2563eb?style=flat-square">
+  <a href="LICENSE"><img alt="GPLv3" src="https://img.shields.io/badge/License-GPLv3-16a34a?style=flat-square"></a>
+  <a href="https://github.com/dino2048/ZV-E10-Custom-LUT/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/dino2048/ZV-E10-Custom-LUT?style=flat-square"></a>
+  <a href="https://github.com/dino2048/ZV-E10-Custom-LUT/issues"><img alt="GitHub Issues" src="https://img.shields.io/github/issues/dino2048/ZV-E10-Custom-LUT?style=flat-square"></a>
+</p>
+
+<p align="center"><a href="docs/install.en.md">Installation guide</a> · <a href="looks/README.en.md">Filter bundles</a></p>
 
 - **Menu entry**: Dedicated 7th menu tab (`自定义`); the factory Creative Style menu remains intact.
 - **Creative Style**: Overridden while a custom look is active—**keep it on one of the first four styles (Standard / Vivid / Portrait / Landscape) and avoid Sunset / B&W / Sepia**; select Off (`关闭 LUT`) to restore factory rendering.
@@ -13,15 +25,16 @@ Use in-camera custom looks on the **first-generation Sony ZV-E10 (firmware 2.02 
 >
 > **This project is free and open-source. The author does not offer paid installation services and has not authorized anyone to charge fees, advertise, or provide warranties on behalf of the author or Sony.**
 
-## Key features
+## ✨ Key features
 
-- **Four hardware imaging parameter groups**: The 3×3 matrix, eight chroma coefficients, 96-node preview/still Gamma curves, and 5×9×9 color grid work together in live view and still JPEGs.
-- **Native controls and seven per-look adjustments**: The list holds up to 18 looks plus Off (`关闭 LUT`), supports UTF-8 names and stable `look_id` values, and saves adjustments independently for each look.
-- **SD card hot import**: Place multiple bundles in `ZVC/` on an SD card and choose one from the native popup. Supports read-only FAT32 access and exFAT parsing. [SD import guide](docs/sd-update.en.md)
-- **18 default looks**: Includes Sony-style, Fujifilm-style, and Ricoh GR Positive/Negative Film looks, also available as a standalone bundle for SD import. [Default bundle](looks/README.en.md)
+- 🎨 **Four hardware imaging parameter groups**: A 3×3 matrix, a 24-coefficient chroma recipe, 96-node preview/still Gamma curves, and a 5×9×9 color grid. The camera computes the eight effective chroma values from the shooting state.
+- 🎛️ **Native controls and seven per-look adjustments**: The list holds up to 18 looks plus Off (`关闭 LUT`), supports UTF-8 names and stable `look_id` values, and saves adjustments independently for each look.
+- 💾 **SD card hot import**: Place multiple bundles in `ZVC/` on an SD card and choose one from the native popup. Supports read-only FAT32 access and exFAT parsing. [SD import guide](docs/sd-update.en.md)
+- 📦 **Three preset bundles**: The installer includes the default 18 looks. The 10-look Sony and 12-look Fujifilm bundles are available for SD import. [Preset bundles](looks/README.en.md)
 
-## Recent updates
+## 🆕 Recent updates
 
+- **`v0.3.0`**: All filter bundles use the 24-coefficient format. Dynamic chroma stays active as you adjust strength and saturation. Upgrades install the refreshed default 18-look bundle, with 10-look Sony and 12-look Fujifilm bundles available separately. SD import hides legacy and mixed-format bundles and puts the last successfully imported file first when you reopen the list.
 - **`v0.2.2`**: Fixed Auto HDR in-camera compositing reboot ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)) by switching preview Gamma to a zero-net-stack (`+0 B`) trampoline for both LUT-off and LUT-on paths, relocating the photo Gamma cave to the zero-filled padding `0x63E2E474` with a `0 B` bypass tail-jump, slimming matrix/grid snapshots, and speeding up boot polling. Upgrade by re-running `tools/install.py` (existing look bundles and adjustments are preserved).
 - **`v0.2.1`**: Retrained Fujifilm recipes using the measured `Cb/Cr` nonlinear chroma companding response from [#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4) and added the 12-look Fujifilm bundle.
 - **`v0.2.0`**: Fixed still-JPEG Standard Gamma resampling and stock menu labels, and added fast single-shot upload.
@@ -42,7 +55,7 @@ Use in-camera custom looks on the **first-generation Sony ZV-E10 (firmware 2.02 
 
 Use the disable tool or remove the plugin's preload entry, then cold-boot to restore factory menus and imaging behavior. After two consecutive attempts that enter plugin activation and fail to complete, `boot.guard` skips activation on subsequent boots. [Recovery guide](docs/recovery.en.md)
 
-## Getting started
+## 🚀 Getting started
 
 > **Full backup recommended before first modification**
 > Before modifying the camera for the first time, use [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to perform a two-pass raw eMMC backup of the user area and B0/B1 and verify the hashes as your ultimate recovery safety net.
@@ -61,7 +74,7 @@ Verify the firmware and session, back up /etc/ld.so.preload and any existing loo
 Pause and ask me whenever physical camera actions or USB unplug/replug are required. Keep my existing USB driver.
 ```
 
-## In-camera controls
+## 🎛️ In-camera controls
 
 - **Open custom looks**: Press `MENU` → switch to the seventh tab (`自定义`) → select the look selector or SD import (`从SD卡导入LUT`).
 - **Select or pause**: Entry 1 is Off (`关闭 LUT`), followed by up to 18 custom looks. While any custom look is active, factory Creative Style is overridden (**keep Creative Style on one of the first four regular styles—Standard / Vivid / Portrait / Landscape—and avoid Sunset / B&W / Sepia**); switching back to Off (`关闭 LUT`) restores factory Creative Style rendering while keeping your saved per-look adjustments intact.
@@ -91,7 +104,7 @@ For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. G
 - Adjustment tiles reuse native placeholder icons and display the parameter name when focused.
 - After installing, upgrading, or disabling the plugin, **power off, remove and reinsert the battery, then restart** as described in the guide. If the 7th tab (`自定义`) does not appear after reboot, follow the [WBI guide](docs/wbi.en.md) to check the Warm Boot Image. If it is still valid, follow the guide and cold boot again.
 
-## Documentation
+## 📚 Documentation
 
 ### For camera users (install, daily use, and recovery)
 

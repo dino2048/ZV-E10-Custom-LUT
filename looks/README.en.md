@@ -2,9 +2,10 @@
 
 [中文](README.md) | English
 
-Two ready-to-import bundles are included. Copy either file to `ZVC/` at the root of your SD card and follow the [SD import guide](../docs/sd-update.en.md) to switch bundles in-camera:
+All three bundles use the 24-coefficient chroma format. Copy the BIN files you want to `ZVC/` at the root of your SD card and select one in the camera menu. [SD import guide](../docs/sd-update.en.md)
 
-- **[default-18.bin](bundles/default-18.bin)** (Default 18-in-1 bundle): 8 Sony-style + 8 Fujifilm (RFCEX-fitted) + 2 Ricoh GR looks. First-time installations deploy this bundle automatically (upgrades preserve any existing on-camera bundle by default).
+- **[default-18.bin](bundles/default-18.bin)** (Default 18-in-1 bundle): 8 dynamic Sony looks, 8 Fujifilm looks fitted to RFCEX, and 2 Ricoh GR looks. Installation and upgrades deploy this bundle.
+- **[sony-complete-10.bin](bundles/sony-complete-10.bin)** (10-look Sony bundle): ZV-1 II ST, PT, NT, VV, VV2, FL, IN, and SH, plus FX2-derived FL2 and FL3.
 - **[fuji-rfcex-12.bin](bundles/fuji-rfcex-12.bin)** (12-look Fujifilm bundle): Includes the 8 Fujifilm looks above plus `RealaAce`, `Eterna`, `BleachBypass`, and pure-monochrome `Acros`.
 
 ## 1. Default 18-in-1 bundle (`default-18.bin`)
@@ -13,7 +14,7 @@ The Fujifilm color grids were refitted using the [nonlinear chroma response repo
 
 | Slot | Look | Style / target source | Offline test (mean / P95 ΔE00) |
 | --- | --- | --- | ---: |
-| 01 | `ST` | Sony-style recipe | — |
+| 01 | `ZV-1 II ST` | Sony ZV-1 II Standard | — |
 | 02 | `PT` | Sony-style recipe | — |
 | 03 | `NT` | Sony-style recipe | — |
 | 04 | `FL` | Sony-style recipe | — |

@@ -4,7 +4,7 @@
 
 For **first-generation Sony ZV-E10 (ILCE-ZVE10)** running firmware **2.02** or **2.03**. A user on 2.03 installed the plugin, verified the files by readback, and reported successful activation of the Custom menu after following the WBI guide. [On-camera report](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
 
-The commands below use Windows PowerShell (macOS / Linux users can follow [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to start the matching firmware session, then run `tools/install.py` with the same arguments). Before upgrading an existing installation, back up the current components and custom looks. Upgrades preserve the on-camera look bundle and adjustments by default. First-time installs deploy the bundled default 18 looks.
+The commands below use Windows PowerShell (macOS / Linux users can follow [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to start the matching firmware session, then run `tools/install.py` with the same arguments). Before upgrading an existing installation, back up the current components and custom looks. Installation and upgrades deploy the bundled 18 looks. The installer backs up the current bundle before replacing it.
 
 The installer modifies the camera's startup preload configuration. Plugin errors can cause menu crashes, reboot loops, or failure to boot normally. Verify your backup before starting and read the [recovery guide](recovery.en.md).
 
@@ -73,7 +73,7 @@ python -B tools/install.py `
   --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
 ```
 
-The installer checks firmware, session state, and local SHA-256 hashes, backs up any on-camera files that will be replaced, stages and verifies each new file before atomic promotion, and re-verifies after promotion. When the session's `state.json` advertises the toolkit's `upload` action (newer toolkit builds on 2.02 and 2.03), files use a single transfer (FileControl on 2.02, SET_FILE2 on 2.03) and finish in seconds; older toolkit builds fall back to chunked upload with the same checks. Any existing entries in `/etc/ld.so.preload` are preserved. An existing `zve10_looks.bin` is only overwritten if you explicitly pass `--replace-bundle`.
+The installer checks firmware, session state, and local SHA-256 hashes, backs up any on-camera files that will be replaced, stages and verifies each new file before atomic promotion, and re-verifies after promotion. When the session's `state.json` advertises the toolkit's `upload` action (newer toolkit builds on 2.02 and 2.03), files use a single transfer (FileControl on 2.02, SET_FILE2 on 2.03) and finish in seconds; older toolkit builds fall back to chunked upload with the same checks. Any existing entries in `/etc/ld.so.preload` are preserved. Upgrading to the 24-coefficient build installs the bundled catalog and backs up the previous one.
 
 After installation, run in the toolkit client prompt:
 
@@ -82,7 +82,7 @@ cd /setting/zvc && busybox md5sum zvc_fl4.ko style_menu.bin lut_view.bin zve10_l
 cat /etc/ld.so.preload
 ```
 
-The MD5 hashes of the newly written files should match `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` locally (on upgrades, a preserved `zve10_looks.bin` should match its pre-upgrade hash). `/etc/ld.so.preload` should contain `/setting/zvc/libzvc_preload.so`. If a disconnect, missing reply, or hash mismatch occurs, stop writing immediately. Keep the session open if still alive, inspect the live files and backup directory printed by the script, and follow the [recovery guide](recovery.en.md) if `zvc.disable` or `.maintenance-lock` remains.
+The MD5 hashes of the newly written files should match `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` locally. `/etc/ld.so.preload` should contain `/setting/zvc/libzvc_preload.so`. If a disconnect, missing reply, or hash mismatch occurs, stop writing immediately. Keep the session open if still alive, inspect the live files and backup directory printed by the script, and follow the [recovery guide](recovery.en.md) if `zvc.disable` or `.maintenance-lock` remains.
 
 Once verified, type `exit` in the toolkit client and confirm in `state.json` that the service session closed cleanly (when using the `jiritsu` backend, confirm both `loader_files_removed` and `service_returned` are `true`). Unplug USB, power off the camera, remove the battery for ~30 seconds, reinsert it, and power back on. Open the seventh tab (`自定义`) in the main menu to find the look selector and `从SD卡导入LUT`. Select a look, confirm live-view changes, take a JPEG and verify playback. Test modifying an adjustment and canceling with `MENU`, then modify and save with a half-press of the shutter and reopen to confirm persistence. See the [recovery guide](recovery.en.md) to disable or remove the plugin.
 

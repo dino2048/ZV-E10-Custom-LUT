@@ -2,9 +2,10 @@
 
 中文 | [English](README.en.md)
 
-仓库提供两份可直接导入的预置滤镜包，复制到 SD 卡根目录 `ZVC/` 后即可按 [SD 卡导入指南](../docs/sd-update.md) 机内热切换：
+三个预置包均采用 24 项色度格式。将所需的 BIN 复制到 SD 卡根目录的 `ZVC/`，即可在相机菜单中选择。[SD 卡导入指南](../docs/sd-update.md)
 
-- **[default-18.bin](bundles/default-18.bin)**（18 合 1 默认包）：8 款索尼 + 8 款富士（RFCEX 重训）+ 2 款理光 GR；首次安装自动随附此包（升级安装默认保留机内现有滤镜）。
+- **[default-18.bin](bundles/default-18.bin)**（18 合 1 默认包）：8 款索尼动态色度 + 8 款富士（RFCEX 重训）+ 2 款理光 GR。安装和升级都会装入此包。
+- **[sony-complete-10.bin](bundles/sony-complete-10.bin)**（10 款索尼包）：ZV-1 II ST、PT、NT、VV、VV2、FL、IN、SH，以及 FX2 来源的 FL2、FL3。
 - **[fuji-rfcex-12.bin](bundles/fuji-rfcex-12.bin)**（12 款纯富士包）：在默认包 8 款富士基础上，新增 `RealaAce`、`Eterna`、`BleachBypass` 和纯黑白 `Acros`。
 
 ## 1. 默认 18 合 1 包（`default-18.bin`）
@@ -13,7 +14,7 @@
 
 | 槽位 | 滤镜 | 类型 / 目标来源 | 离线测试（均值 / P95 ΔE00） |
 | --- | --- | --- | ---: |
-| 01 | `ST` | 索尼风格参数 | — |
+| 01 | `ZV-1 II ST` | 索尼 ZV-1 II 的 Standard | — |
 | 02 | `PT` | 索尼风格参数 | — |
 | 03 | `NT` | 索尼风格参数 | — |
 | 04 | `FL` | 索尼风格参数 | — |

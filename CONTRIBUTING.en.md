@@ -8,10 +8,14 @@ Run all commands from the repository root. Requires Python 3.10+ and the ARM GNU
 python -B src/fl4_kmod/build_fl4.py
 python -B src/style_menu/build.py --variant DA
 python -B src/lut_view/build_lut_view.py
-python -B src/zvc_boot/build_boot.py
+python -B src/zvc_boot/build_boot.py --bundle looks/bundles/default-18.bin
 ```
 
-The six release payloads and SHA-256 manifest are emitted to `src/zvc_boot/build/manual-install/`. The build packages `looks/bundles/default-18.bin` directly. When updating a release, copy all six payloads and `manifest.json` from the same build into `prebuilt/` together.
+The six release payloads and SHA-256 manifest are emitted to `src/zvc_boot/build/manual-install/`. To convert an archived fixed bundle, use `tools/pack_bundle.py --upgrade-v1-bundle <old> -o <new>`. This uses the ZV-E10 2.02 reference correction and zero deltas. When updating a release, copy all six payloads and `manifest.json` from the same build into `prebuilt/` together.
+
+Every entry uses `zve10-look/2`. The `coef24` field holds eight base values followed by two groups of eight deltas. The simplified capture path computes fallback chroma using the current camera correction. Camera import rejects legacy fixed and mixed bundles.
+
+Set `ZVC_TEST_INSTALL_SET` to `src/zvc_boot/build/manual-install` to verify a locally built install set.
 
 ## Offline tests
 

@@ -8,10 +8,14 @@
 python -B src/fl4_kmod/build_fl4.py
 python -B src/style_menu/build.py --variant DA
 python -B src/lut_view/build_lut_view.py
-python -B src/zvc_boot/build_boot.py
+python -B src/zvc_boot/build_boot.py --bundle looks/bundles/default-18.bin
 ```
 
-生成的六件套及 SHA-256 清单在 `src/zvc_boot/build/manual-install/`。构建直接使用 `looks/bundles/default-18.bin`，其中保存了默认包的原始参数和顺序。更新发布包时，将同一次构建生成的六件套和清单一起更新到 `prebuilt/`。
+生成的六件套及 SHA-256 清单在 `src/zvc_boot/build/manual-install/`。需要转换历史固定包时，使用 `tools/pack_bundle.py --upgrade-v1-bundle <旧包> -o <新包>`。转换采用 ZV-E10 2.02 的参考修正，两组差值补零。更新发布包时，将同一次构建生成的六件套和清单一起更新到 `prebuilt/`。
+
+所有条目使用 `zve10-look/2`。 `coef24` 依次保存基础、第一组差值和第二组差值，各 8 项。相机在简化分支按当次机身修正计算保底色度。旧固定包和混装包在机内导入时会被拒绝。
+
+验收本地生成的六件套时，将 `ZVC_TEST_INSTALL_SET` 指向 `src/zvc_boot/build/manual-install`，使测试读取同一次构建的文件。
 
 ## 离线测试
 
