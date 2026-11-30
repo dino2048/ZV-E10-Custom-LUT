@@ -11,7 +11,7 @@ Requires Python 3.10+, NumPy, and SciPy (no PyTorch required); Pillow is needed 
 
 ### 1. Train a `.zvelook` recipe
 
-Supports three target inputs and automatically runs: **Stages 1–3 joint CIEDE2000 optimization (Matrix + Chroma + 96-pt Gamma) → Stage 4 IRLS 5×9×9 grid fit → L-BFGS-B perceptual ΔE00 grid refinement → optional alternating joint polish**, emitting a validated `zve10-look/1` `.zvelook` file plus a `.fit.json` metrics report:
+The trainer accepts three target inputs. It runs **joint CIEDE2000 optimization of matrix, chroma, and 96-point Gamma → IRLS 5×9×9 grid fitting → L-BFGS-B perceptual ΔE00 refinement → optional joint polish**. It produces a validated `zve10-look/2` `.zvelook` and a `.fit.json` metrics report. Color looks store eight fitted base values in camera encoding and the two delta groups from the ZV-E10 factory Standard style. Monochrome looks use zero deltas. Fit scores use the base-chroma reference state.
 
 ```powershell
 # Option A: Train from a 3D .cube LUT (supports --cube-space srgb or display-p3)
@@ -26,7 +26,7 @@ python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id 
 
 Useful options:
 - `--joint-polish 1` (or `2`): run alternating joint polish (re-optimize Stages 1–3 with the fitted grid fixed, then re-fit the grid) for high-contrast or heavy hue-shift looks.
-- `--warm-start existing.zvelook`: continue refining from an existing `.zvelook` recipe.
+- `--warm-start existing.zvelook`: seed the fit with the matrix, Gamma, and eight effective chroma values at the reference state from a v1 or v2 recipe. The v2 dynamic deltas are outside this fit.
 - `--calibration my_calibration.json`: use your own calibration output from `calibrate_model.py`.
 - `--fast`: faster preview preset with fewer samples and iterations.
 

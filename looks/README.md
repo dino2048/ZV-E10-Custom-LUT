@@ -8,6 +8,8 @@
 - **[sony-complete-10.bin](bundles/sony-complete-10.bin)**（10 款索尼包）：ZV-1 II ST、PT、NT、VV、VV2、FL、IN、SH，以及 FX2 来源的 FL2、FL3。
 - **[fuji-rfcex-12.bin](bundles/fuji-rfcex-12.bin)**（12 款纯富士包）：在默认包 8 款富士基础上，新增 `RealaAce`、`Eterna`、`BleachBypass` 和纯黑白 `Acros`。
 
+富士和理光的彩色配方保留各自拟合的基础色度，并沿用 ZV-E10 原厂 Standard 的两组动态修正。Acros 沿用原来的黑白色度。下表的拟合评分对应原训练参考状态。
+
 ## 1. 默认 18 合 1 包（`default-18.bin`）
 
 彩色富士配方使用 [#4 报告的非线性色度响应](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)重新拟合网格。表中 ΔE00 是该模型对 17,343 个同源合成色块计算的离线均值 / P95，以 RFCEX 输出为参考。机内试拍反馈显示 Classic Neg. 的偏青有所减轻，其余配方的直出效果待验证。 [重训方法](../training/README.md#复现富士预置包的色度网格重训)

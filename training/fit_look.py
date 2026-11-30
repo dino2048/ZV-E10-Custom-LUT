@@ -37,6 +37,12 @@ import evaluate_fit as E
 import pipeline_model as P
 from zve10_look_schema import SCHEMA_V2, format_zvelook, static_coef24, validate_recipe
 
+# ZV-E10 factory Standard CC1, coefficient slot 4.
+ST_CHROMA_DELTAS = (
+    -3, 28, -43, 69, 6, -10, 11, 3,
+    -5, 17, -4, 13, 22, -23, 18, -22,
+)
+
 # 18 control knots on the 96-point Gamma axis; intermediate points are linearly interpolated.
 CONTROL_KNOTS = np.array([0, 3, 7, 11, 15, 20, 25, 31, 36, 42, 48, 55, 62, 68, 74, 81, 88, 95])
 
@@ -140,7 +146,8 @@ def fit_native_stages(base: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarr
 
     stock = np.asarray(seed_recipe["gamma96"], dtype=np.float64) / 1023.0
     init_mat = np.asarray(seed_recipe["matrix"], dtype=np.float64).reshape(3, 3) / 1024.0
-    init_gains = np.asarray(seed_recipe["coef"][4:], dtype=np.float64) / 128.0
+    seed_coef = P.reference_coef8(seed_recipe)
+    init_gains = seed_coef[4:] / 128.0
     eye = np.eye(3)
     axis_full = np.r_[0.0, axis]
 
@@ -182,7 +189,7 @@ def fit_native_stages(base: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarr
     diagnostics = []
     seeds = (init_mat, eye) if initial_matrices is None else initial_matrices
     for mat_seed in seeds:
-        shear_seed = np.asarray(seed_recipe["coef"][:4], dtype=np.float64) / 256.0 if seed_shear else np.zeros(4)
+        shear_seed = seed_coef[:4] / 256.0 if seed_shear else np.zeros(4)
         init = np.clip(
             np.r_[mat_seed.ravel(), shear_seed, init_gains, np.clip(stock[CONTROL_KNOTS], 1e-5, 0.99999)],
             lower, upper,
@@ -380,13 +387,16 @@ def fit_look(base_linear: np.ndarray, st_srgb: np.ndarray, target_srgb: np.ndarr
     final_valid = E.score(final_pred[valid], target_srgb[valid])
 
     grid_enabled = (not no_grid) and bool(np.any(grid != 0))
+    coef24 = static_coef24([int(v) for v in coef])
+    if not mono:
+        coef24[8:] = ST_CHROMA_DELTAS
     recipe = validate_recipe({
         "schema": SCHEMA_V2,
         "id": look_id,
         "name": name,
         "revision": 1,
         "matrix": [int(v) for v in mat],
-        "coef24": static_coef24([int(v) for v in coef]),
+        "coef24": coef24,
         "gamma96": [int(v) for v in gamma96],
         "grid_enabled": grid_enabled,
         "grid_1620": P.encode_grid_u32(grid) if grid_enabled else [],
@@ -423,7 +433,8 @@ def main() -> int:
     parser.add_argument("--ev", type=float, default=0.0, help="Pre-look exposure offset in EV for --dcp")
     parser.add_argument("--kelvin", type=float, default=5200.0, help="Illuminant color temperature for dual-illuminant --dcp")
     parser.add_argument("--calibration", type=Path, default=None, help="Optional calibration JSON from calibrate_model.py")
-    parser.add_argument("--warm-start", type=Path, default=None, help="Optional existing .zvelook to warm-start from")
+    parser.add_argument("--warm-start", type=Path, default=None,
+                        help="Seed the fit with reference values from a v1 or v2 .zvelook recipe")
     parser.add_argument("--id", required=True, help="Stable look_id (1..31 UTF-8 bytes, e.g. my-film)")
     parser.add_argument("--name", required=True, help="Display name shown on camera (1..63 UTF-8 bytes)")
     parser.add_argument("--fast", action="store_true", help="Faster preset (fewer samples/iterations)")

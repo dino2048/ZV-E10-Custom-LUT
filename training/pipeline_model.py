@@ -1,8 +1,7 @@
 """ZV-E10 4-stage forward color pipeline (Matrix -> 96-pt Gamma -> 8-term Chroma -> 5x9x9 Grid).
 
 Self-contained NumPy/SciPy implementation shared by calibrate_model.py and fit_look.py.
-Uses the same firmware logical->physical permutation as zve10_grid_forward.py and
-matches the zve10-look/1 binary schema in tools/zve10_look_schema.py.
+Uses the same firmware logical->physical permutation as zve10_grid_forward.py.
 """
 from __future__ import annotations
 
@@ -272,15 +271,18 @@ def forward_four_stage(base_rgb: np.ndarray, matrix_q10, coef8, gamma96,
     return rgb
 
 
+def reference_coef8(recipe: dict) -> np.ndarray:
+    """Return effective chroma at the model's zero-delta reference state."""
+    if "coef24" in recipe:
+        correction = [-32] * 4 + [128] * 4
+        return np.clip(np.asarray(recipe["coef24"][:8]) + correction, [-256] * 4 + [0] * 4, 255)
+    return np.asarray(recipe["coef"])
+
+
 def forward_recipe(base_rgb: np.ndarray, recipe: dict,
                    axis: np.ndarray = DEFAULT_GAMMA_AXIS,
                    luma: np.ndarray = DEFAULT_LUMA) -> np.ndarray:
-    """Evaluate a validated zve10-look/1 recipe dict on pre-style linear RGB."""
+    """Evaluate a v1 or v2 recipe on pre-style linear RGB at the reference state."""
     grid = decode_grid_u32(recipe["grid_1620"]) if recipe.get("grid_enabled") else None
-    if "coef24" in recipe:
-        coef = np.clip(np.asarray(recipe["coef24"][:8]) + [-32] * 4 + [128] * 4,
-                       [-256] * 4 + [0] * 4, 255)
-    else:
-        coef = recipe["coef"]
-    return forward_four_stage(base_rgb, recipe["matrix"], coef, recipe["gamma96"],
+    return forward_four_stage(base_rgb, recipe["matrix"], reference_coef8(recipe), recipe["gamma96"],
                               grid_405x3=grid, axis=axis, luma=luma)

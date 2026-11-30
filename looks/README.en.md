@@ -8,6 +8,8 @@ All three bundles use the 24-coefficient chroma format. Copy the BIN files you w
 - **[sony-complete-10.bin](bundles/sony-complete-10.bin)** (10-look Sony bundle): ZV-1 II ST, PT, NT, VV, VV2, FL, IN, and SH, plus FX2-derived FL2 and FL3.
 - **[fuji-rfcex-12.bin](bundles/fuji-rfcex-12.bin)** (12-look Fujifilm bundle): Includes the 8 Fujifilm looks above plus `RealaAce`, `Eterna`, `BleachBypass`, and pure-monochrome `Acros`.
 
+Fujifilm and Ricoh color looks use their fitted base chroma and the two dynamic correction groups from the ZV-E10 factory Standard style. Acros retains its monochrome chroma. The fit scores below refer to the original training reference state.
+
 ## 1. Default 18-in-1 bundle (`default-18.bin`)
 
 The Fujifilm color grids were refitted using the [nonlinear chroma response reported in issue #4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4). The table gives offline mean and P95 ΔE00 values from this model on 17,343 patches from the same synthetic chart, with RFCEX output as the reference. Initial camera testing found a weaker cyan cast in Classic Neg. On-camera results for the other looks remain pending. [Refit method](../training/README.en.md#reproduce-the-fujifilm-preset-grid-refit)

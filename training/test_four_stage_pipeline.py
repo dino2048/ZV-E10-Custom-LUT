@@ -123,6 +123,21 @@ def test_cube_to_zvelook_to_bundle():
         assert f4_de < base_de * 0.25, f"expected strong dE00 drop: {base_de:.2f} -> {f4_de:.2f}"
         assert f4_de <= s3_de + 0.05, f"4-stage should not degrade stages1-3: {s3_de:.2f} -> {f4_de:.2f}"
         assert recipe["id"] == "test-film"
+        assert recipe["schema"] == "zve10-look/2" and "coef" not in recipe
+        expected_deltas = [-3, 28, -43, 69, 6, -10, 11, 3, -5, 17, -4, 13, 22, -23, 18, -22]
+        assert recipe["coef24"][8:] == expected_deltas
+        effective = [value + correction for value, correction in
+                     zip(recipe["coef24"][:8], [-32] * 4 + [128] * 4)]
+        np.testing.assert_array_equal(P.reference_coef8({"coef": effective}),
+                                      P.reference_coef8({**recipe, "coef24": recipe["coef24"][:8] + [1] * 16}))
+
+        warm_path = tmp_dir / "warm.zvelook"
+        subprocess.run(cmd_fit[:-2] + ["--warm-start", str(look_path), "-o", str(warm_path)],
+                       capture_output=True, text=True, check=True)
+        warm_recipe = validate_recipe(json.loads(warm_path.read_text(encoding="utf-8")))
+        assert warm_recipe["schema"] == "zve10-look/2" and len(warm_recipe["coef24"]) == 24
+        assert warm_recipe["coef24"][8:] == expected_deltas
+        print("PASS new v2 recipe is accepted by --warm-start")
 
         cmd_pack = [
             sys.executable, "-B", str(TOOLS / "pack_bundle.py"),
@@ -133,6 +148,7 @@ def test_cube_to_zvelook_to_bundle():
 
         raw_bin = bundle_path.read_bytes()
         assert raw_bin[:8] == BUNDLE_MAGIC
+        assert struct.unpack_from("<24h", raw_bin, 20 + 2152) == tuple(recipe["coef24"])
         expected_crc = zlib.crc32(raw_bin[:-4]) & 0xFFFFFFFF
         stored_crc, = struct.unpack_from("<I", raw_bin, len(raw_bin) - 4)
         assert expected_crc == stored_crc

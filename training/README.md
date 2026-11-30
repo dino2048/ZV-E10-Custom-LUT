@@ -11,7 +11,7 @@
 
 ### 1. 直接训练 `.zvelook` 配方
 
-支持三种输入方式，自动执行：**前三段联合拟合（矩阵 + 色度 + 96 点 Gamma）→ 5×9×9 网格 IRLS 粗拟合 → L-BFGS-B CIEDE2000 感知精修 → 可选交替联合精修**，直接产出通过 `zve10-look/1` 校验的 `.zvelook` 和误差报告 `.fit.json`：
+支持三种输入方式，自动执行：**前三段联合拟合（矩阵 + 色度 + 96 点 Gamma）→ 5×9×9 网格 IRLS 粗拟合 → L-BFGS-B CIEDE2000 感知精修 → 可选交替联合精修**，直接产出通过 `zve10-look/2` 校验的 `.zvelook` 和误差报告 `.fit.json`。彩色配方的 `coef24` 保存拟合后换算的基础 8 项，以及 ZV-E10 原厂 Standard 的两组动态差值。黑白配方的两组差值填零。训练误差按基础色度对应的参考状态计算。
 
 ```powershell
 # 方式 A：从 3D .cube LUT 训练（支持 --cube-space srgb 或 display-p3）
@@ -26,7 +26,7 @@ python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id 
 
 常用进阶参数：
 - `--joint-polish 1`（或 `2`）：对反差/色相变化大的风格开启交替联合精修（固定网格回头再优化前三段，再重算网格）。
-- `--warm-start existing.zvelook`：以已有配方为起点继续精修。
+- `--warm-start existing.zvelook`：接受 v1 或 v2 配方，以矩阵、Gamma 和参考状态的有效 8 项为拟合起点。v2 的两组动态差值不参与本次拟合。
 - `--calibration my_calibration.json`：使用自己用 `calibrate_model.py` 标定的前向模型。
 - `--fast`：快速预览模式（减少采样点数和迭代上限，适合快速试错）。
 
