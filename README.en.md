@@ -22,7 +22,7 @@ Use in-camera custom looks on the **first-generation Sony ZV-E10 (firmware 2.02 
 
 ## Recent updates
 
-- **`v0.2.2`** (upcoming): Fixed Auto HDR in-camera compositing reboot ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)) by switching preview Gamma to a zero-net-stack (`+0 B`) trampoline for both LUT-off and LUT-on paths, relocating the photo Gamma cave to the zero-filled padding `0x63E2E474` with a `0 B` bypass tail-jump, slimming matrix/grid snapshots, and speeding up boot polling. Upgrade by re-running `tools/install.py` (existing look bundles and adjustments are preserved).
+- **`v0.2.2`**: Fixed Auto HDR in-camera compositing reboot ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)) by switching preview Gamma to a zero-net-stack (`+0 B`) trampoline for both LUT-off and LUT-on paths, relocating the photo Gamma cave to the zero-filled padding `0x63E2E474` with a `0 B` bypass tail-jump, slimming matrix/grid snapshots, and speeding up boot polling. Upgrade by re-running `tools/install.py` (existing look bundles and adjustments are preserved).
 - **`v0.2.1`**: Retrained Fujifilm recipes using the measured `Cb/Cr` nonlinear chroma companding response from [#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4) and added the 12-look Fujifilm bundle.
 - **`v0.2.0`**: Fixed still-JPEG Standard Gamma resampling and stock menu labels, and added fast single-shot upload.
 

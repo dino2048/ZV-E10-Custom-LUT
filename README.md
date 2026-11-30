@@ -22,7 +22,7 @@
 
 ## 近期更新
 
-- **`v0.2.2`**（待发布）：修复自动 HDR 机内合成重启（[#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)），预览 Gamma 改为开/关双 `+0 B` 零净栈跳板，拍照 Gamma 迁至全零对齐空洞 `0x63E2E474` 并改为关闭 `0 B` 尾跳，矩阵/网格快照瘦身，冷启动轮询提速；升级只需重跑 `tools/install.py`（自动保留机内现有滤镜包与微调）。
+- **`v0.2.2`**：修复自动 HDR 机内合成重启（[#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)），预览 Gamma 改为开/关双 `+0 B` 零净栈跳板，拍照 Gamma 迁至全零对齐空洞 `0x63E2E474` 并改为关闭 `0 B` 尾跳，矩阵/网格快照瘦身，冷启动轮询提速；升级只需重跑 `tools/install.py`（自动保留机内现有滤镜包与微调）。
 - **`v0.2.1`**：按 [#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4) 实测的 `Cb/Cr` 非线性色度压扩模型重训富士配方，新增 12 款纯富士包。
 - **`v0.2.0`**：修复静态拍照 Gamma 重采样、原厂菜单标签，支持单次快速上传。
 
