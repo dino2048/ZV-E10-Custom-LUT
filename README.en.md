@@ -118,6 +118,17 @@ For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. G
 | --- | --- |
 | [Agent instructions (Chinese)](AGENTS.md) | Safety rules and operational boundaries for Codex / Claude Code when assisting with installation or maintenance |
 
+## Third-party Integrations
+
+The custom LUT imaging pipeline developed in this repository has been integrated or ported by the following community projects:
+
+| Project | Target camera | Integrated / ported components |
+| --- | --- | --- |
+| [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) | ZV-E10 | LUT kernel imaging module, look control protocol, and preset look bundles |
+| [harrisonzhenghanyu-web/a7c-look-picker](https://github.com/harrisonzhenghanyu-web/a7c-look-picker) | α7C | Cross-camera port of the LUT kernel imaging module and look control system |
+
+Each project above is independently maintained by its respective author.
+
 ## Credits and license
 
 | Category | Project / Contributor | Reference and contribution |

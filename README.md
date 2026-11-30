@@ -118,6 +118,17 @@
 | --- | --- |
 | [Agent 协作指引](AGENTS.md) | 供 Codex / Claude Code 等 AI 助手在帮你安装或维护时遵守的安全规则与操作红线 |
 
+## 第三方集成与移植项目（Third-party Integrations）
+
+本仓库的自定义 LUT 成像方案已被以下第三方社区项目集成或移植：
+
+| 项目 | 目标机型 | 集成 / 移植内容 |
+| --- | --- | --- |
+| [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) | ZV-E10 | LUT 内核成像模块、滤镜控制协议及预置滤镜包 |
+| [harrisonzhenghanyu-web/a7c-look-picker](https://github.com/harrisonzhenghanyu-web/a7c-look-picker) | α7C | LUT 内核成像模块及滤镜控制体系的跨机型移植 |
+
+以上项目均由各自作者独立维护。
+
 ## 致谢与许可证
 
 | 类别 | 项目 / 贡献者 | 参考与贡献 |
