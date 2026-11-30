@@ -20,6 +20,12 @@
 - **SD 卡多包热切换**：SD 卡根目录 `ZVC/` 可放多个主题包，在原生弹窗中选择并导入，支持只读 FAT32 访问与 exFAT 解析。[SD 导入指南](docs/sd-update.md)
 - **内置 18 款默认滤镜**：包含索尼风格、富士风格和理光 GR 正负片，也可单独下载或自行拼包通过 SD 卡导入。[默认滤镜清单](looks/README.md)
 
+## 近期更新
+
+- **`v0.2.2`**（待发布）：修复自动 HDR 机内合成重启（[#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)），预览 Gamma 改为开/关双 `+0 B` 零净栈跳板，拍照 Gamma 迁至全零对齐空洞 `0x63E2E474` 并改为关闭 `0 B` 尾跳，矩阵/网格快照瘦身，冷启动轮询提速；升级只需重跑 `tools/install.py`（自动保留机内现有滤镜包与微调）。
+- **`v0.2.1`**：按 [#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4) 实测的 `Cb/Cr` 非线性色度压扩模型重训富士配方，新增 12 款纯富士包。
+- **`v0.2.0`**：修复静态拍照 Gamma 重采样、原厂菜单标签，支持单次快速上传。
+
 ## 免刷固件、不改原厂系统文件
 
 **不需要刷写魔改固件，也不会改动相机原本的任何固件文件。** 安装过程只做两件事：把插件放进独立的 `/setting/zvc/` 文件夹，再往 `/etc/ld.so.preload` 加一行开机入口。相机开机后，按这行配置加载插件，菜单和成像改动在运行内存（RAM）中生效。
@@ -114,7 +120,7 @@
 
 ## 致谢与许可证
 
-| 类别 | 项目 | 参考与贡献 |
+| 类别 | 项目 / 贡献者 | 参考与贡献 |
 | --- | --- | --- |
 | 基础通道与协议 | [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) | 2.02 / 2.03 USB 服务会话、备份与部署通道 |
 | 基础通道与协议 | [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) | 索尼固件和 USB 服务协议研究 |
@@ -126,8 +132,6 @@
 | 四代机机内 LUT | [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | A7R V 原生外观交互、原子配置存储及滤镜包结构参考 |
 | 桌面成像与矩阵 | [Jannchie/llr](https://github.com/Jannchie/llr) | A7 IV 桌面成像及分区矩阵研究 |
 | 三代机菜单与生态 | [PCIEARIA/A6400-Extra-Menu](https://github.com/PCIEARIA/A6400-Extra-Menu) | A6400（BIONZ X）原生主菜单第 7 标签扩展与 UI 注入参考 |
-| 三代机菜单与生态 | [nolan2628/ZVE10-Astra-Public](https://github.com/nolan2628/ZVE10-Astra-Public) | ZV-E10 社区固件与自定义功能探索参考 |
-| 三代机菜单与生态 | [cokeenet/zve10-qemu](https://github.com/cokeenet/zve10-qemu) | ZV-E10 固件仿真与底层启动研究参考 |
-| 拟合目标数据 | [abpy/FujifilmCameraProfiles](https://github.com/abpy/FujifilmCameraProfiles) | 富士系列配方的拟合目标 |
+| 社区实测与反馈 | [@hlpers9183-bit](https://github.com/hlpers9183-bit) | 实测标定 5×9×9 网格 `Cb/Cr` 非线性压扩模型用于滤镜重训（[#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)），并反馈自动 HDR 合成重启问题（[#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)） |
 
 项目代码许可和第三方声明见 [LICENSE](LICENSE) 与 [licenses/](licenses/)。拟合目标来源见[默认滤镜清单](looks/README.md)。

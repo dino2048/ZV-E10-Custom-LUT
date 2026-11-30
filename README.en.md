@@ -20,6 +20,12 @@ Use in-camera custom looks on the **first-generation Sony ZV-E10 (firmware 2.02 
 - **SD card hot import**: Place multiple bundles in `ZVC/` on an SD card and choose one from the native popup. Supports read-only FAT32 access and exFAT parsing. [SD import guide](docs/sd-update.en.md)
 - **18 default looks**: Includes Sony-style, Fujifilm-style, and Ricoh GR Positive/Negative Film looks, also available as a standalone bundle for SD import. [Default bundle](looks/README.en.md)
 
+## Recent updates
+
+- **`v0.2.2`** (upcoming): Fixed Auto HDR in-camera compositing reboot ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)) by switching preview Gamma to a zero-net-stack (`+0 B`) trampoline for both LUT-off and LUT-on paths, relocating the photo Gamma cave to the zero-filled padding `0x63E2E474` with a `0 B` bypass tail-jump, slimming matrix/grid snapshots, and speeding up boot polling. Upgrade by re-running `tools/install.py` (existing look bundles and adjustments are preserved).
+- **`v0.2.1`**: Retrained Fujifilm recipes using the measured `Cb/Cr` nonlinear chroma companding response from [#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4) and added the 12-look Fujifilm bundle.
+- **`v0.2.0`**: Fixed still-JPEG Standard Gamma resampling and stock menu labels, and added fast single-shot upload.
+
 ## Zero firmware flashing, stock system files untouched
 
 **No custom firmware flashing, and zero edits to Sony's factory firmware files.** Installation only does two things: places the plugin inside its own `/setting/zvc/` folder and adds one startup line to `/etc/ld.so.preload`. At startup, that entry loads the plugin, which applies its menu and imaging changes in RAM.
@@ -114,7 +120,7 @@ For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. G
 
 ## Credits and license
 
-| Category | Project | Reference and contribution |
+| Category | Project / Contributor | Reference and contribution |
 | --- | --- | --- |
 | Foundation & transport | [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) | 2.02 / 2.03 USB service session, backup, and deployment channel |
 | Foundation & transport | [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) | Sony firmware and USB service protocol research |
@@ -126,8 +132,6 @@ For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. G
 | Gen-4 in-camera LUT | [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | A7R V look controls, atomic config storage, and bundle design |
 | Desktop imaging & matrices | [Jannchie/llr](https://github.com/Jannchie/llr) | A7 IV desktop imaging and hue-sector matrices |
 | Gen-3 menu & ecosystem | [PCIEARIA/A6400-Extra-Menu](https://github.com/PCIEARIA/A6400-Extra-Menu) | A6400 (BIONZ X) native seventh main-menu tab extension and UI injection reference |
-| Gen-3 menu & ecosystem | [nolan2628/ZVE10-Astra-Public](https://github.com/nolan2628/ZVE10-Astra-Public) | ZV-E10 community firmware and custom-feature exploration reference |
-| Gen-3 menu & ecosystem | [cokeenet/zve10-qemu](https://github.com/cokeenet/zve10-qemu) | ZV-E10 firmware emulation and low-level boot research reference |
-| Fitting target data | [abpy/FujifilmCameraProfiles](https://github.com/abpy/FujifilmCameraProfiles) | Fitting targets for the Fujifilm recipes |
+| Community testing & feedback | [@hlpers9183-bit](https://github.com/hlpers9183-bit) | Hardware calibration of the 5×9×9 `Cb/Cr` nonlinear companding response used for look retraining ([#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)), and Auto HDR reboot report ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)) |
 
 See [LICENSE](LICENSE) and [third-party notices](licenses/). Fitting target sources are listed in the [default bundle catalog](looks/README.en.md).
