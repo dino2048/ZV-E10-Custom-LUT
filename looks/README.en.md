@@ -44,4 +44,4 @@ Slots 01–08 match slots 09–16 of the default bundle; slots 09–12 add:
 | 11 | `BleachBypass` | Fujifilm (RFCEX target) | 1.42 / 3.94 |
 | 12 | `Acros` | Existing monochrome recipe (equal-row matrix, zero chroma) | — |
 
-Brand names such as Sony, Fujifilm, and Ricoh are used solely to describe style references; the fitted recipes are provided by this project. Project code is licensed under [MIT](../LICENSE); third-party look data remains subject to its respective terms.
+Brand names such as Sony, Fujifilm, and Ricoh are used solely to describe style references; the fitted recipes are provided by this project. Project code is licensed under [GPL-3.0](../LICENSE); third-party look data remains subject to its respective terms.
