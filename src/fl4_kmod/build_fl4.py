@@ -1,4 +1,5 @@
 """Build zvc_fl4.ko (4-pipeline unified FL kernel module)."""
+import argparse
 import hashlib
 import json
 import subprocess
@@ -13,32 +14,56 @@ AS = arm_tool("as")
 LD = arm_tool("ld")
 NM = arm_tool("nm")
 RE = arm_tool("readelf")
+OD = arm_tool("objdump")
 OUT = HERE / "build"
 
 CFLAGS = ["-march=armv5te", "-marm", "-Os", "-ffreestanding", "-fno-builtin",
-          "-fno-pic", "-fno-stack-protector"]
+          "-fno-pic", "-fno-stack-protector", "-fstack-usage"]
+
+DIAG_VARIANTS = {
+    "baseline": [],
+    "photo_thin": ["-DZVC_DIAG_PHOTO_THIN=1"],
+    "preview_thin": ["-DZVC_DIAG_PREVIEW_THIN=1"],
+    "both_thin": ["-DZVC_DIAG_PHOTO_THIN=1", "-DZVC_DIAG_PREVIEW_THIN=1"],
+    "photo_tailcall": [
+        "-DZVC_DIAG_PHOTO_TAILCALL=1",
+        "-DZVC_DIAG_PREVIEW_THIN=1",
+    ],
+}
 
 
 def run(cmd):
     return subprocess.run([str(c) for c in cmd], check=True, capture_output=True, text=True)
 
 
-def main():
-    OUT.mkdir(exist_ok=True)
+def parse_su(su_path):
+    entries = {}
+    if not su_path.exists():
+        return entries
+    for line in su_path.read_text(encoding="utf-8").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3:
+            func = parts[0].split(":")[-1]
+            entries[func] = {"bytes": int(parts[1]), "kind": parts[2].strip()}
+    return entries
+
+
+def build_ko(out_dir, ko_name, extra_cflags):
+    out_dir.mkdir(parents=True, exist_ok=True)
     objs = []
+    stack_usage = {}
     for src in ["module_fl4.c", "stub_fl4.c"]:
-        o = OUT / (Path(src).stem + ".o")
-        run([CC, *CFLAGS, "-c", HERE / src, "-o", o])
+        stem = Path(src).stem
+        o = out_dir / f"{stem}.o"
+        run([CC, *CFLAGS, *extra_cflags, "-c", HERE / src, "-o", o])
         objs.append(o)
-    mo = OUT / "meta_fl4.o"
+        stack_usage[src] = parse_su(out_dir / f"{stem}.su")
+    mo = out_dir / "meta_fl4.o"
     run([AS, "-march=armv5te", "-o", mo, HERE / "meta_fl4.S"])
     objs.append(mo)
-    ko = OUT / "zvc_fl4.ko"
+    ko = out_dir / ko_name
     run([LD, "-r", "-o", ko, *objs])
 
-    loader = OUT / "load_looks.elf"
-    run([CC, *CFLAGS, "-nostdlib", "-static", "-Wl,--build-id=none", "-Wl,-e,_start",
-         HERE / "load_looks.c", "-o", loader])
     data = ko.read_bytes()
     rels = run([RE, "-rW", ko]).stdout
     types = sorted({line.split()[2] for line in rels.splitlines()
@@ -46,28 +71,56 @@ def main():
     allowed = {"R_ARM_ABS32", "R_ARM_CALL", "R_ARM_JUMP24"}
     bad = [t for t in types if t not in allowed]
     if bad:
-        raise SystemExit(f"UNSUPPORTED KERNEL RELOC TYPES: {bad}")
+        raise SystemExit(f"UNSUPPORTED KERNEL RELOC TYPES in {ko}: {bad}")
     syms = run([NM, ko]).stdout
-    info = {
+    disasm = run([OD, "-d", ko]).stdout
+    (out_dir / f"{ko.stem}.disasm.txt").write_text(disasm, encoding="utf-8")
+    return {
         "file": ko.name,
         "bytes": len(data),
         "md5": hashlib.md5(data).hexdigest(),
         "sha256": hashlib.sha256(data).hexdigest(),
         "reloc_types": types,
+        "extra_cflags": extra_cflags,
         "has_init": " T init_module" in syms,
         "has_cleanup": " T cleanup_module" in syms,
         "has_this_module": " D __this_module" in syms,
-        "hooks": {
-            "coord": "0x63de876e",
-            "grid_adapter": "0x63dec4a8",
-            "photo_gamma_site": "0x63e28338",
-            "photo_gamma_cave": "0x63b86e68",
-            "preview_gamma": "0x63e1a9b2",
-        },
-        "fds": {"sel": "0x7e57", "mask": "0x7e58", "stat": "0x7e59",
-                "adjust": "0x7e5a", "tone": "0x7e5b", "load": "0x7e5c",
-                "apply": "0x7e5d", "catalog": "0x7e5e"},
+        "stack_usage": stack_usage,
     }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--diag-variants", action="store_true",
+                        help="Build all Phase-1 HDR Gamma diagnostic variants")
+    args = parser.parse_args()
+
+    OUT.mkdir(exist_ok=True)
+    if args.diag_variants:
+        diag_root = OUT / "diag"
+        manifest = {"toolchain": run([CC, "--version"]).stdout.splitlines()[0], "variants": {}}
+        for name, flags in DIAG_VARIANTS.items():
+            vdir = diag_root / name
+            manifest["variants"][name] = build_ko(vdir, f"zvc_fl4_{name}.ko", flags)
+        (diag_root / "diag-manifest.json").write_text(
+            json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(manifest, indent=2))
+        return
+
+    info = build_ko(OUT, "zvc_fl4.ko", [])
+    loader = OUT / "load_looks.elf"
+    run([CC, *CFLAGS, "-nostdlib", "-static", "-Wl,--build-id=none", "-Wl,-e,_start",
+         HERE / "load_looks.c", "-o", loader])
+    info["hooks"] = {
+        "coord": "0x63de876e",
+        "grid_adapter": "0x63dec4a8",
+        "photo_gamma_site": "0x63e28338",
+        "photo_gamma_cave": "0x63e2e474",
+        "preview_gamma": "0x63e1a9b2",
+    }
+    info["fds"] = {"sel": "0x7e57", "mask": "0x7e58", "stat": "0x7e59",
+                   "adjust": "0x7e5a", "tone": "0x7e5b", "load": "0x7e5c",
+                   "apply": "0x7e5d", "catalog": "0x7e5e"}
     (OUT / "kmod-manifest.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(info, indent=2))
 

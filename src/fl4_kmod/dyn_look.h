@@ -87,8 +87,22 @@ static inline uint32_t zvc_tone_ordinate(int x, int low, int high, uint32_t floo
 enum ZvcHook {
     ZVC_COORD, ZVC_PHOTO_GAMMA, ZVC_PREVIEW_GAMMA, ZVC_GRID, ZVC_HOOK_COUNT
 };
+typedef struct {
+    uint32_t generation, sel, mask;
+    int16_t matrix[9], coef[8];
+    uint16_t pad;
+} ZvcCoordSnapshot;
+
+typedef struct {
+    uint32_t generation, sel, mask, restore_grid;
+    const uint32_t *grid;
+} ZvcGridSnapshot;
+
 extern volatile uint32_t zvc_last_sampled[ZVC_HOOK_COUNT];
 void zvc_read_snapshot(ZvcLiveSnapshot *snapshot);
+int zvc_read_gamma_gate(uint32_t *out_generation, uint32_t *out_sel, uint32_t *out_mask);
+int zvc_read_coord_snapshot(ZvcCoordSnapshot *out);
+int zvc_read_grid_snapshot(ZvcGridSnapshot *out);
 
 _Static_assert(sizeof(ZvcLookSlotPacket) == 2048, "slot packet size");
 _Static_assert(offsetof(ZvcLookSlotPacket, coef) == 26, "slot coef offset");

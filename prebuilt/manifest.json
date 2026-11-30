@@ -1,9 +1,9 @@
 {
-  "generation": "6c3a4a7c3a2ba0749d8b5862",
+  "generation": "0a785ce8fd280acabe692ac7",
   "files": {
     "zvc_fl4.ko": {
-      "bytes": 14252,
-      "sha256": "a74e5aecd9a1f07f3bacdc5a6dee9da984af43c6f43ce52bb2ca3f315c9c0e5f"
+      "bytes": 15504,
+      "sha256": "9df53321bec42676492a02aae8c533e38b010a31632ed5310c1d4d1e718d2df1"
     },
     "style_menu.bin": {
       "bytes": 3628,
@@ -18,12 +18,12 @@
       "sha256": "abf3ed6a4b7782c868f46ff52cedcae5fd1e7b3ec52614d0a990158c29f96c3a"
     },
     "zvc_boot.elf": {
-      "bytes": 18860,
-      "sha256": "b8578dc6a827a7d0e3d3736ee2e808fdd74c9fd983bfa265c86a4c086a30f6a0"
+      "bytes": 18624,
+      "sha256": "f763cedd0e42e8402aea3428b0cea4d53ece8e4bcf4ad7a667c4a541fb563b5b"
     },
     "libzvc_preload.so": {
-      "bytes": 13116,
-      "sha256": "d6786e98d0ba042da912bcaf0e95cfe5471e2a8a0250576cd2afb1f0c25db211"
+      "bytes": 12908,
+      "sha256": "838f9ed08fe4741ffcca2b4aee8faac859352676e325684e0467b173a476ca77"
     }
   }
 }

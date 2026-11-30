@@ -4,7 +4,7 @@
 #define COORD_VA      0x63de876eu
 #define GRID_VA       0x63dec4a8u
 #define GAMMA_SITE_VA 0x63e28338u
-#define GAMMA_CAVE_VA 0x63b86e68u
+#define GAMMA_CAVE_VA 0x63e2e474u
 #define PGAMMA_VA     0x63e1a9b2u
 
 #define NR_WRITE      4
@@ -35,8 +35,9 @@ static void *(*fn_vmalloc)(unsigned long);
 static void (*fn_vfree)(const void *);
 static uint16_t grid_ready[MAX_DYN_LOOKS];
 
-static volatile ZvcLiveSnapshot snapshots[2];
-static volatile uint32_t generation;
+volatile ZvcLiveSnapshot snapshots[2];
+volatile uint32_t generation;
+volatile uint32_t zvc_photo_gamma_active;
 static volatile uint32_t load_busy;
 volatile uint32_t zvc_last_sampled[ZVC_HOOK_COUNT];
 
@@ -122,6 +123,76 @@ void zvc_read_snapshot(ZvcLiveSnapshot *snapshot)
     } while (observed != generation);
 }
 
+int zvc_read_gamma_gate(uint32_t *out_generation, uint32_t *out_sel, uint32_t *out_mask)
+{
+    for (unsigned int tries = 0; tries < 8u; tries++) {
+        uint32_t observed = generation;
+        data_barrier();
+        const volatile ZvcLiveSnapshot *src = &snapshots[observed & 1u];
+        uint32_t sel = src->sel;
+        uint32_t mask = src->mask;
+        data_barrier();
+        if (observed == generation) {
+            *out_generation = observed;
+            *out_sel = sel;
+            *out_mask = mask;
+            return 1;
+        }
+    }
+    *out_generation = generation;
+    *out_sel = 0;
+    *out_mask = 0;
+    return 0;
+}
+
+int zvc_read_coord_snapshot(ZvcCoordSnapshot *out)
+{
+    for (unsigned int tries = 0; tries < 8u; tries++) {
+        uint32_t observed = generation;
+        data_barrier();
+        const volatile ZvcLiveSnapshot *src = &snapshots[observed & 1u];
+        out->generation = observed;
+        out->sel = src->sel;
+        out->mask = src->mask;
+        if (out->sel) {
+            for (unsigned int i = 0; i < 9u; i++)
+                out->matrix[i] = src->matrix[i];
+            for (unsigned int i = 0; i < 8u; i++)
+                out->coef[i] = src->coef[i];
+        }
+        data_barrier();
+        if (observed == generation)
+            return 1;
+    }
+    out->generation = generation;
+    out->sel = 0;
+    out->mask = 0;
+    return 0;
+}
+
+int zvc_read_grid_snapshot(ZvcGridSnapshot *out)
+{
+    for (unsigned int tries = 0; tries < 8u; tries++) {
+        uint32_t observed = generation;
+        data_barrier();
+        const volatile ZvcLiveSnapshot *src = &snapshots[observed & 1u];
+        out->generation = observed;
+        out->sel = src->sel;
+        out->mask = src->mask;
+        out->restore_grid = src->restore_grid;
+        out->grid = src->grid;
+        data_barrier();
+        if (observed == generation)
+            return 1;
+    }
+    out->generation = generation;
+    out->sel = 0;
+    out->mask = 0;
+    out->restore_grid = 0;
+    out->grid = ZERO_GRID_1620;
+    return 0;
+}
+
 static void build_color(volatile ZvcLiveSnapshot *out, const ZvcLookSlotPacket *look,
                         int blend, int saturation)
 {
@@ -200,6 +271,7 @@ static void publish(uint32_t sel, uint32_t mask)
         prev = y;
     }
     data_barrier();
+    zvc_photo_gamma_active = (sel && (mask & 4u)) ? 1u : 0u;
     generation = next;
 }
 
@@ -417,13 +489,13 @@ static const unsigned char grid_orig[12] = {
     0x38, 0xb5, 0x0c, 0x46, 0x05, 0x46, 0x50, 0xb1, 0x01, 0xf1, 0x99, 0x01
 };
 static const unsigned char cave_orig[12] = {
-    0x2d, 0xe9, 0xf0, 0x4f, 0x99, 0x46, 0x03, 0xf5, 0xe4, 0x53, 0x8b, 0xb0
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
 static const unsigned char pgamma_orig[14] = {
     0x21, 0x46, 0x4f, 0xf4, 0xc0, 0x72, 0xc7, 0xf8, 0x24, 0x04, 0x07, 0xf5, 0x1f, 0x70
 };
 static const uint32_t gamma_site_orig  = 0xbe78f606u; /* 06 f6 78 be = b.w 0x66902c */
-static const uint32_t gamma_site_patch = 0xbd96f55eu; /* 5e f5 96 bd = b.w 0x63b86e68 */
+static const uint32_t gamma_site_patch = 0xb89cf006u; /* 06 f0 9c b8 = b.w 0x63e2e474 */
 
 static unsigned char coord_patch[12];
 static unsigned char grid_patch[12];
@@ -470,11 +542,16 @@ static void build_all_patches(void) {
 }
 
 
+#ifndef ZVC_INSTALL_MASK
+#define ZVC_INSTALL_MASK 0xFu
+#endif
+
 typedef struct {
     uintptr_t address;
     const unsigned char *original;
     const unsigned char *patch;
     unsigned int length;
+    unsigned int bit;
 } PatchSite;
 
 static void flush_patch_data(void);
@@ -494,12 +571,12 @@ static int do_patch_all(void *arg)
 {
     (void)arg;
     const PatchSite sites[] = {
-        {GAMMA_CAVE_VA, cave_orig, cave_patch, sizeof(cave_orig)},
-        {COORD_VA, coord_orig, coord_patch, sizeof(coord_orig)},
-        {GRID_VA, grid_orig, grid_patch, sizeof(grid_orig)},
-        {PGAMMA_VA, pgamma_orig, pgamma_patch, sizeof(pgamma_orig)},
+        {GAMMA_CAVE_VA, cave_orig, cave_patch, sizeof(cave_orig), 4u},
+        {COORD_VA, coord_orig, coord_patch, sizeof(coord_orig), 1u},
+        {GRID_VA, grid_orig, grid_patch, sizeof(grid_orig), 2u},
+        {PGAMMA_VA, pgamma_orig, pgamma_patch, sizeof(pgamma_orig), 8u},
         {GAMMA_SITE_VA, (const unsigned char *)&gamma_site_orig,
-         (const unsigned char *)&gamma_site_patch, sizeof(gamma_site_orig)},
+         (const unsigned char *)&gamma_site_patch, sizeof(gamma_site_orig), 4u},
     };
     const unsigned int count = sizeof(sites) / sizeof(sites[0]);
     for (unsigned int i = 0; i < count; i++)
@@ -507,11 +584,14 @@ static int do_patch_all(void *arg)
             return -22;
 
     for (unsigned int i = 0; i < count; i++) {
+        if (!(ZVC_INSTALL_MASK & sites[i].bit))
+            continue;
         write_site(&sites[i], sites[i].patch);
         if (bytes_equal((const unsigned char *)sites[i].address, sites[i].patch, sites[i].length))
             continue;
         do {
-            write_site(&sites[i], sites[i].original);
+            if (ZVC_INSTALL_MASK & sites[i].bit)
+                write_site(&sites[i], sites[i].original);
         } while (i-- != 0);
         flush_patch_data();
         for (unsigned int j = 0; j < count; j++)

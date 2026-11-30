@@ -715,7 +715,7 @@ int main(void)
     static char maps[131072];
     int pid = -1;
     u32 view = 0, libobj = 0, preload = 0;
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < 400; i++) {
         pid = find_im_pid();
         if (pid > 0) {
             char path[32];
@@ -729,7 +729,7 @@ int main(void)
                     break;
             }
         }
-        msleep(500);
+        msleep(50);
     }
     if (!view || !libobj || pid <= 0 || stop_status(pid) != 0) {
         log_s("im.elf mappings unavailable or process unavailable\n");

@@ -13,11 +13,11 @@ static void copy_out(uint32_t dst, const int16_t *src, int n) {
 static void stub_coord_impl(uint32_t C, uint32_t B) {
     if (!B)
         return;
-    ZvcLiveSnapshot live;
-    zvc_read_snapshot(&live);
+    ZvcCoordSnapshot live;
+    int ok = zvc_read_coord_snapshot(&live);
     zvc_last_sampled[ZVC_COORD] = live.generation;
     uint32_t mask = live.mask;
-    if (!live.sel)
+    if (!ok || !live.sel)
         return;
     uint32_t b3 = *(volatile uint32_t *)(B + 0x0c);
     if (b3 == 0) return;
@@ -153,6 +153,35 @@ static int resample_gamma(uint32_t dst_y[96], const uint32_t src_y[96],
     return 1;
 }
 
+#ifndef ZVC_DIAG_PHOTO_THIN
+#define ZVC_DIAG_PHOTO_THIN 0
+#endif
+#ifndef ZVC_DIAG_PREVIEW_THIN
+#define ZVC_DIAG_PREVIEW_THIN 1
+#endif
+#ifndef ZVC_DIAG_PHOTO_TAILCALL
+#define ZVC_DIAG_PHOTO_TAILCALL 1
+#endif
+#ifndef ZVC_DIAG_PREVIEW_ZERO
+#define ZVC_DIAG_PREVIEW_ZERO 1
+#endif
+
+_Static_assert(sizeof(ZvcLiveSnapshot) == 456, "ZvcLiveSnapshot size for asm");
+_Static_assert(offsetof(ZvcLiveSnapshot, sel) == 4, "ZvcLiveSnapshot.sel offset");
+_Static_assert(offsetof(ZvcLiveSnapshot, mask) == 8, "ZvcLiveSnapshot.mask offset");
+_Static_assert(offsetof(ZvcLiveSnapshot, gamma) == 68, "ZvcLiveSnapshot.gamma offset");
+
+static __attribute__((noinline)) int resample_gamma_inplace(uint32_t gamma[96],
+                                                            const uint32_t *segment)
+{
+    uint32_t tmp[96];
+    if (!resample_gamma(tmp, gamma, segment))
+        return 0;
+    for (unsigned int i = 0; i < 96u; i++)
+        gamma[i] = tmp[i];
+    return 1;
+}
+
 static const uint32_t *gamma_source(ZvcLiveSnapshot *live, const uint32_t *native,
                                     const uint32_t *segment)
 {
@@ -160,15 +189,80 @@ static const uint32_t *gamma_source(ZvcLiveSnapshot *live, const uint32_t *nativ
         return native;
     if (known_segments(segment))
         return live->gamma;
-    uint32_t tmp[96];
-    if (resample_gamma(tmp, live->gamma, segment)) {
-        for (unsigned int i = 0; i < 96u; i++)
-            live->gamma[i] = tmp[i];
+    if (resample_gamma_inplace(live->gamma, segment))
         return live->gamma;
-    }
     return native;
 }
 
+#if ZVC_DIAG_PHOTO_THIN || ZVC_DIAG_PHOTO_TAILCALL
+static __attribute__((noinline)) void photo_gamma_submit_active(
+    const uint32_t *ordinates, const uint32_t *segment, void *context, uint32_t arg)
+{
+    ZvcLiveSnapshot live;
+    zvc_read_snapshot(&live);
+    zvc_last_sampled[ZVC_PHOTO_GAMMA] = live.generation;
+    ordinates = gamma_source(&live, ordinates, segment);
+    ((void (*)(const uint32_t *, const uint32_t *, void *, uint32_t))0x63c2f02d)(
+        ordinates, segment, context, arg);
+}
+#endif
+
+#if ZVC_DIAG_PHOTO_TAILCALL
+int photo_gamma_should_wrap(void)
+{
+    uint32_t gen = 0, sel = 0, mask = 0;
+    int ok = zvc_read_gamma_gate(&gen, &sel, &mask);
+    zvc_last_sampled[ZVC_PHOTO_GAMMA] = gen;
+    return ok && sel && (mask & 4u);
+}
+
+void photo_gamma_submit(const uint32_t *ordinates, const uint32_t *segment,
+                        void *context, uint32_t arg)
+{
+    photo_gamma_submit_active(ordinates, segment, context, arg);
+}
+
+__attribute__((naked, noinline)) void photo_gamma_entry(void)
+{
+    __asm__ volatile(
+        "ldr ip, =zvc_photo_gamma_active\n"
+        "ldr ip, [ip]\n"
+        "cmp ip, #0\n"
+        "bne 1f\n"
+        "ldr ip, =0x63c2f02d\n"
+        "bx ip\n"
+        "1:\n"
+        "push {r0, r1, r2, r3, r4, lr}\n"
+        "bl photo_gamma_submit_active\n"
+        "pop {r0, r1, r2, r3, r4, lr}\n"
+        "bx lr\n"
+    );
+}
+#elif ZVC_DIAG_PHOTO_THIN
+void photo_gamma_submit(const uint32_t *ordinates, const uint32_t *segment,
+                        void *context, uint32_t arg)
+{
+    uint32_t gen = 0, sel = 0, mask = 0;
+    int ok = zvc_read_gamma_gate(&gen, &sel, &mask);
+    if (!ok || !sel || !(mask & 4u)) {
+        zvc_last_sampled[ZVC_PHOTO_GAMMA] = gen;
+        ((void (*)(const uint32_t *, const uint32_t *, void *, uint32_t))0x63c2f02d)(
+            ordinates, segment, context, arg);
+        return;
+    }
+    photo_gamma_submit_active(ordinates, segment, context, arg);
+}
+
+__attribute__((naked, noinline)) void photo_gamma_entry(void)
+{
+    __asm__ volatile(
+        "push {r0, r1, r2, r3, r4, lr}\n"
+        "bl photo_gamma_submit\n"
+        "pop {r0, r1, r2, r3, r4, lr}\n"
+        "bx lr\n"
+    );
+}
+#else
 void photo_gamma_submit(const uint32_t *ordinates, const uint32_t *segment,
                         void *context, uint32_t arg)
 {
@@ -189,6 +283,7 @@ __attribute__((naked, noinline)) void photo_gamma_entry(void)
         "bx lr\n"
     );
 }
+#endif
 
 void grid_adapter_entry(uint8_t *dest, const uint8_t *compact)
 {
@@ -197,17 +292,17 @@ void grid_adapter_entry(uint8_t *dest, const uint8_t *compact)
     for (unsigned int i = 0; i < 18; i++)
         dest[i] = compact[0x99 + i];
 
-    ZvcLiveSnapshot live;
-    zvc_read_snapshot(&live);
+    ZvcGridSnapshot live;
+    int ok = zvc_read_grid_snapshot(&live);
     zvc_last_sampled[ZVC_GRID] = live.generation;
     uint32_t native = (uint32_t)compact[0xac] | (uint32_t)compact[0xad] << 8 |
                       (uint32_t)compact[0xae] << 16 | (uint32_t)compact[0xaf] << 24;
     uint32_t pointer = native;
     uint8_t enabled = compact[0xb0];
-    if (live.sel && (live.mask & 8u)) {
+    if (ok && live.sel && (live.mask & 8u)) {
         pointer = (uint32_t)(uintptr_t)live.grid;
         enabled = 1;
-    } else if (live.restore_grid) {
+    } else if (ok && live.restore_grid) {
         /* The adapter has no target acknowledgement. Replay the native
          * descriptor on each bypass rather than consuming a shared counter. */
         pointer = native ? native : (uint32_t)(uintptr_t)ZERO_GRID_1620;
@@ -217,7 +312,9 @@ void grid_adapter_entry(uint8_t *dest, const uint8_t *compact)
     dest[0x18] = enabled;
 }
 
-void preview_gamma_copy(uint32_t *dest, const uint32_t *native)
+#if ZVC_DIAG_PREVIEW_THIN
+static __attribute__((noinline)) void preview_gamma_copy_active(uint32_t *dest,
+                                                                const uint32_t *native)
 {
     ZvcLiveSnapshot live;
     zvc_read_snapshot(&live);
@@ -228,9 +325,82 @@ void preview_gamma_copy(uint32_t *dest, const uint32_t *native)
             dest[i] = src[i];
 }
 
+void preview_gamma_copy(uint32_t *dest, const uint32_t *native)
+{
+    uint32_t gen = 0, sel = 0, mask = 0;
+    int ok = zvc_read_gamma_gate(&gen, &sel, &mask);
+    if (!ok || !sel || !(mask & 4u)) {
+        zvc_last_sampled[ZVC_PREVIEW_GAMMA] = gen;
+        if (native)
+            for (unsigned int i = 0; i < 96; i++)
+                dest[i] = native[i];
+        return;
+    }
+    preview_gamma_copy_active(dest, native);
+}
+#else
+void preview_gamma_copy(uint32_t *dest, const uint32_t *native)
+{
+    ZvcLiveSnapshot live;
+    zvc_read_snapshot(&live);
+    zvc_last_sampled[ZVC_PREVIEW_GAMMA] = live.generation;
+    const uint32_t *src = gamma_source(&live, native, native ? native + 96 : 0);
+    if (src)
+        for (unsigned int i = 0; i < 96; i++)
+            dest[i] = src[i];
+}
+#endif
+
 /* Reproduce the store and ordinate copy; resume after the original memcpy.
  * The following native block still copies all nine segment entries.
+ * Zero net stack delta for both bypass (LUT off) and active (LUT on) paths.
  */
+#if ZVC_DIAG_PREVIEW_ZERO
+__attribute__((naked, noinline)) void preview_gamma_entry(void)
+{
+    __asm__ volatile(
+        "str r0, [r7, #0x424]\n"
+        "mov r0, #8\n"
+        "1:\n"
+        "ldr ip, =generation\n"
+        "ldr r1, [ip]\n"
+        ".inst 0xf57ff05b\n"
+        "and r2, r1, #1\n"
+        "ldr r3, =456\n"
+        "ldr ip, =snapshots\n"
+        "mla ip, r3, r2, ip\n"
+        "ldr r2, [ip, #4]\n"
+        "ldr r3, [ip, #8]\n"
+        ".inst 0xf57ff05b\n"
+        "ldr lr, =generation\n"
+        "ldr lr, [lr]\n"
+        "cmp lr, r1\n"
+        "beq 2f\n"
+        "subs r0, r0, #1\n"
+        "bne 1b\n"
+        "mov r1, r4\n"
+        "b 3f\n"
+        "2:\n"
+        "ldr lr, =zvc_last_sampled\n"
+        "str r1, [lr, #8]\n"
+        "cmp r2, #0\n"
+        "moveq r1, r4\n"
+        "beq 3f\n"
+        "tst r3, #4\n"
+        "moveq r1, r4\n"
+        "addne r1, ip, #68\n"
+        "3:\n"
+        "mov r2, #0x180\n"
+        "add r0, r7, #0x27c\n"
+        "ldr lr, =4f\n"
+        "ldr ip, =0x63ae83ec\n"
+        "bx ip\n"
+        "4:\n"
+        "ldr ip, =0x63e1a9c5\n"
+        "bx ip\n"
+    );
+}
+#else
 __attribute__((naked, noinline)) void preview_gamma_entry(void)
 {
     __asm__ volatile(
@@ -244,3 +414,4 @@ __attribute__((naked, noinline)) void preview_gamma_entry(void)
         "bx r12\n"
     );
 }
+#endif
