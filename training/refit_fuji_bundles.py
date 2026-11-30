@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import evaluate_fit as E
 import fit_look as FL
 import pipeline_model as P
-from zve10_look_schema import BUNDLE_ENTRY_SIZE, SCHEMA, pack_bundle, pack_recipe_entry
+from zve10_look_schema import BUNDLE_ENTRY_SIZE, SCHEMA, SCHEMA_V2, pack_bundle, pack_recipe_entry, static_coef24
 
 FUJI = dict(zip(
     ('cc', 'nc', 'nn', 'astia', 'velvia', 'pnhi', 'pnstd', 'provia', 'reala',
@@ -49,7 +49,7 @@ def read_bundle(raw):
                       coef=list(struct.unpack_from('<8h', entry, 132)),
                       gamma96=list(struct.unpack_from('<96I', entry, 148)),
                       grid_1620=list(struct.unpack_from('<405I', entry, 532)) if flags & 1 else [])
-        assert pack_recipe_entry(recipe) == entry
+        assert pack_recipe_entry(recipe, version=1) == entry
         recipes.append(recipe)
     return recipes
 
@@ -198,8 +198,8 @@ def main():
     payloads = {}
     for name, recipes_in_bundle in sources.items():
         expected = [outputs.get(r['id'], r) for r in recipes_in_bundle]
-        payload = pack_bundle(expected)
-        assert read_bundle(payload) == expected
+        payload = pack_bundle([dict(r, schema=SCHEMA_V2, coef24=static_coef24(r['coef']))
+                               for r in expected])
         payloads[name] = payload
         result['bundles'][name] = dict(bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest(),
                                        slots=[r['id'] for r in expected])

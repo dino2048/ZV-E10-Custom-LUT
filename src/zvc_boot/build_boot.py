@@ -1,4 +1,5 @@
 """Build freestanding zvc_boot.elf + libzvc_preload.so for direct eMMC boot persistence on ZV-E10 2.02/2.03."""
+import argparse
 import hashlib
 import json
 import struct
@@ -96,6 +97,9 @@ def write_install_set(files):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bundle", type=Path, required=True, help="24-coefficient v2 filter bundle")
+    args = parser.parse_args()
     OUT.mkdir(exist_ok=True)
     da_dir = BASE / "style_menu" / "build_DA"
     lv_dir = BASE / "lut_view" / "build"
@@ -109,11 +113,29 @@ def main():
 
 
     da_m = json.loads((da_dir / "manifest.json").read_text(encoding="utf-8"))
+    module_dir = BASE / "fl4_kmod/build"
+    module = (module_dir / "zvc_fl4.ko").read_bytes()
+    bundle = args.bundle.read_bytes()
+    if len(bundle) < 24 or bundle[:8] != b"ZVLOOK01":
+        parser.error("invalid filter bundle header")
+    version, count, stride = struct.unpack_from("<III", bundle, 8)
+    if ((version, stride) != (2, 2204) or not 1 <= count <= 18 or
+            len(bundle) != 24 + count * stride or
+            zlib.crc32(bundle[:-4]) != struct.unpack_from("<I", bundle, len(bundle) - 4)[0]):
+        parser.error("a valid 24-coefficient v2 bundle is required")
+    if any(struct.unpack_from("<I", bundle, 20 + slot * stride + 100)[0] not in (2, 3)
+           for slot in range(count)):
+        parser.error("all filters must include 24 coefficients; mixed bundles are unsupported")
+    if version == 2:
+        manifest = json.loads((module_dir / "kmod-manifest.json").read_text(encoding="utf-8"))
+        if ("-DZVC_ENABLE_DYNAMIC_CHROMA=1" not in manifest["extra_cflags"] or
+                hashlib.sha256(module).hexdigest() != manifest["sha256"]):
+            parser.error("version 2 bundles require a matching --dynamic-chroma module build")
     files = {
-        "zvc_fl4.ko": (BASE / "fl4_kmod" / "build" / "zvc_fl4.ko").read_bytes(),
+        "zvc_fl4.ko": module,
         "style_menu.bin": da_bin.read_bytes(),
         "lut_view.bin": lv_bin.read_bytes(),
-        "zve10_looks.bin": (BASE.parent / "looks" / "bundles" / "default-18.bin").read_bytes(),
+        "zve10_looks.bin": bundle,
     }
     da_data, lv_data = files["style_menu.bin"], files["lut_view.bin"]
     if not 0 < len(lv_data) <= 6880 or not 0 < len(da_data) <= 0x1000:

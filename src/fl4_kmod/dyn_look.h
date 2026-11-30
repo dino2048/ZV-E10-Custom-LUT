@@ -5,6 +5,15 @@
 #include <stdint.h>
 
 #define MAX_DYN_LOOKS 24
+#ifndef ZVC_ENABLE_FL24_TEST
+#define ZVC_ENABLE_FL24_TEST 0
+#endif
+#ifndef ZVC_ENABLE_DYNAMIC_CHROMA
+#define ZVC_ENABLE_DYNAMIC_CHROMA 0
+#endif
+#define ZVC_HAS_CHROMA_READER (ZVC_ENABLE_FL24_TEST || ZVC_ENABLE_DYNAMIC_CHROMA)
+#define ZVC_CHROMA_FIXED 1u
+#define ZVC_CHROMA_FULL 2u
 
 typedef struct {
     uint32_t slot_idx;      /* 0..23 (maps to sel 1..24) */
@@ -16,6 +25,13 @@ typedef struct {
     uint32_t grid1620[405];
 } ZvcLookSlotPacket;
 
+typedef struct {
+    ZvcLookSlotPacket fixed;
+    int16_t coef24[24];
+} ZvcLookSlotPacket24;
+
+_Static_assert(sizeof(ZvcLookSlotPacket24) == 2096, "dynamic slot packet size");
+
 #define ZVC_VISIBLE_LOOKS 18u
 #define ZVC_LOOK_ID_BYTES 32u
 #define ZVC_FD_LOAD 0x7E5Cu
@@ -24,6 +40,7 @@ typedef struct {
 #define ZVC_CATALOG_COMMIT 0x100u
 #define ZVC_CATALOG_ABORT 0x101u
 #define ZVC_CATALOG_MATCH 0x102u
+#define ZVC_CATALOG_EMPTY 0x103u
 #define ZVC_CATALOG_HOT_BEGIN 0x200u /* + entry count; argument is old digest */
 #define ZVC_CATALOG_HOT_SELECT 0x240u /* + new slot; argument is packed adjustment */
 #define ZVC_CATALOG_HOT_COMMIT 0x260u
@@ -68,7 +85,8 @@ typedef struct {
     int32_t tone_low, tone_high;
     uint32_t fade_floor;
     int16_t matrix[9], coef[8];
-    uint16_t pad;
+    uint8_t chroma_mode;
+    int8_t saturation;
     uint32_t gamma[96];
     const uint32_t *grid;
 } ZvcLiveSnapshot;
@@ -88,10 +106,14 @@ enum ZvcHook {
     ZVC_COORD, ZVC_PHOTO_GAMMA, ZVC_PREVIEW_GAMMA, ZVC_GRID, ZVC_HOOK_COUNT
 };
 typedef struct {
-    uint32_t generation, sel, mask;
+    uint32_t generation, sel, mask, chroma_mode;
     int16_t matrix[9], coef[8];
     uint16_t pad;
 } ZvcCoordSnapshot;
+
+#if ZVC_HAS_CHROMA_READER
+_Static_assert(offsetof(ZvcCoordSnapshot, chroma_mode) == 12, "FL24 assembly mode offset");
+#endif
 
 typedef struct {
     uint32_t generation, sel, mask, restore_grid;
@@ -102,6 +124,18 @@ extern volatile uint32_t zvc_last_sampled[ZVC_HOOK_COUNT];
 void zvc_read_snapshot(ZvcLiveSnapshot *snapshot);
 int zvc_read_gamma_gate(uint32_t *out_generation, uint32_t *out_sel, uint32_t *out_mask);
 int zvc_read_coord_snapshot(ZvcCoordSnapshot *out);
+#if ZVC_HAS_CHROMA_READER
+typedef struct {
+    ZvcCoordSnapshot coord;
+    int16_t coef24[24];
+    volatile uint32_t applied;
+    uint32_t strength10;
+    int32_t saturation;
+} ZvcChromaSnapshot;
+int zvc_read_chroma_snapshot(ZvcChromaSnapshot *out);
+_Static_assert(offsetof(ZvcChromaSnapshot, coef24) == 52, "assembly coefficient offset");
+_Static_assert(offsetof(ZvcChromaSnapshot, applied) == 100, "assembly applied offset");
+#endif
 int zvc_read_grid_snapshot(ZvcGridSnapshot *out);
 
 _Static_assert(sizeof(ZvcLookSlotPacket) == 2048, "slot packet size");

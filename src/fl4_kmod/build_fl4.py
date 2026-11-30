@@ -93,9 +93,21 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--diag-variants", action="store_true",
                         help="Build all Phase-1 HDR Gamma diagnostic variants")
+    parser.add_argument("--fl24-test", action="store_true",
+                        help="Build the isolated FL24 test module")
+    parser.add_argument("--dynamic-chroma", action="store_true",
+                        help="Build the normal 24-coefficient module (the default)")
     args = parser.parse_args()
+    if sum((args.diag_variants, args.fl24_test, args.dynamic_chroma)) > 1:
+        parser.error("choose one diagnostic build")
 
     OUT.mkdir(exist_ok=True)
+    if args.fl24_test:
+        vdir = OUT / "diag" / "fl24-latched"
+        info = build_ko(vdir, "zvc_fl4_fl24test.ko", ["-DZVC_ENABLE_FL24_TEST=1"])
+        (vdir / "manifest.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(info, indent=2))
+        return
     if args.diag_variants:
         diag_root = OUT / "diag"
         manifest = {"toolchain": run([CC, "--version"]).stdout.splitlines()[0], "variants": {}}
@@ -107,7 +119,8 @@ def main():
         print(json.dumps(manifest, indent=2))
         return
 
-    info = build_ko(OUT, "zvc_fl4.ko", [])
+    flags = ["-DZVC_ENABLE_DYNAMIC_CHROMA=1"]
+    info = build_ko(OUT, "zvc_fl4.ko", flags)
     loader = OUT / "load_looks.elf"
     run([CC, *CFLAGS, "-nostdlib", "-static", "-Wl,--build-id=none", "-Wl,-e,_start",
          HERE / "load_looks.c", "-o", loader])
@@ -118,6 +131,7 @@ def main():
         "photo_gamma_cave": "0x63e2e474",
         "preview_gamma": "0x63e1a9b2",
     }
+    info["hooks"].update(coord="0x63de8740", chroma_reader="0x63b0085e")
     info["fds"] = {"sel": "0x7e57", "mask": "0x7e58", "stat": "0x7e59",
                    "adjust": "0x7e5a", "tone": "0x7e5b", "load": "0x7e5c",
                    "apply": "0x7e5d", "catalog": "0x7e5e"}

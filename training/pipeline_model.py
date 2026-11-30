@@ -277,5 +277,10 @@ def forward_recipe(base_rgb: np.ndarray, recipe: dict,
                    luma: np.ndarray = DEFAULT_LUMA) -> np.ndarray:
     """Evaluate a validated zve10-look/1 recipe dict on pre-style linear RGB."""
     grid = decode_grid_u32(recipe["grid_1620"]) if recipe.get("grid_enabled") else None
-    return forward_four_stage(base_rgb, recipe["matrix"], recipe["coef"], recipe["gamma96"],
+    if "coef24" in recipe:
+        coef = np.clip(np.asarray(recipe["coef24"][:8]) + [-32] * 4 + [128] * 4,
+                       [-256] * 4 + [0] * 4, 255)
+    else:
+        coef = recipe["coef"]
+    return forward_four_stage(base_rgb, recipe["matrix"], coef, recipe["gamma96"],
                               grid_405x3=grid, axis=axis, luma=luma)

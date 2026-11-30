@@ -15,7 +15,7 @@ from camera_install import read_payloads
 class ReleaseTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.files = read_payloads(ROOT / "prebuilt")
+        cls.files = read_payloads(Path(os.environ.get("ZVC_TEST_INSTALL_SET", ROOT / "prebuilt")))
         fixtures = Path(os.environ.get("ZVC_ARM_BUILD", str(ROOT / "src")))
         cfg = fixtures / "zvc_boot/build/boot_cfg.h"
         cls.constants = cfg.read_text() if cfg.is_file() else None
@@ -57,14 +57,15 @@ class ReleaseTest(unittest.TestCase):
         self.assertLess(binding, writable[2] + writable[4])
 
     def test_factory_pack_crcs(self):
-        data = self.files["zve10_looks.bin"]
+        data = (ROOT / "prebuilt/zve10_looks.bin").read_bytes()
         self.assertEqual(data, (ROOT / "looks/bundles/default-18.bin").read_bytes())
         magic, version, count, stride = struct.unpack_from("<8sIII", data)
-        self.assertEqual((magic, version, count, stride), (b"ZVLOOK01", 1, 18, 2156))
+        self.assertEqual((magic, version, count, stride), (b"ZVLOOK01", 2, 18, 2204))
         self.assertEqual(len(data), 20 + count * stride + 4)
         self.assertEqual(zlib.crc32(data[:-4]), struct.unpack_from("<I", data, len(data) - 4)[0])
         for offset in range(20, len(data) - 4, stride):
             end = offset + stride - 4
+            self.assertIn(struct.unpack_from("<I", data, offset + 100)[0], (2, 3))
             self.assertEqual(zlib.crc32(data[offset:end]), struct.unpack_from("<I", data, end)[0])
 
 

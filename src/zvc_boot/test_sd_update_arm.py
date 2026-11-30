@@ -54,7 +54,7 @@ def shared_object(u, contents):
 
 
 class Camera(Boot):
-    def __init__(self, old, config, files=None, temporary_mount=False, raw=None):
+    def __init__(self, old, config, files=None, temporary_mount=False, raw=None, dynamic_chroma=True):
         super().__init__(old, config)
         preload = read_install_set()["libzvc_preload.so"]
         self.files[SO] = preload
@@ -80,7 +80,7 @@ class Camera(Boot):
         self.temporary_mount = temporary_mount
         self.mounted = False
         self.stale_mount_dir = temporary_mount
-        self.kernel = KernelReplay(self)
+        self.kernel = KernelReplay(self, dynamic_chroma=dynamic_chroma)
         kernel_dispatch = self.dispatch
 
         def record(call, a, b, c, e):
@@ -302,7 +302,7 @@ class Camera(Boot):
         assert self.call(VIEW + 0x86292D, OBJECT, self.row) == 1
         assert self.is_open
 
-    def label(self, index):
+    def label(self, index, *, needs_24=False):
         assert self.is_open
         # The native scan must see no child icon even when a label exists.
         assert self.call(VIEW + 0x88D54D, POPUP, index) == 0xFFFFFFFF
@@ -314,7 +314,8 @@ class Camera(Boot):
         marker = self.call(VIEW + 0x88D36D, POPUP, index)
         self.draw(marker)
         assert self.word(LABEL + 0x4C) == x
-        assert self.texts[POPUP + 0x60D8] == "\u4eceSD\u5361\u5bfc\u5165LUT"
+        expected = "LUT 格式过旧，需 24 项系数" if needs_24 else "\u4eceSD\u5361\u5bfc\u5165LUT"
+        assert self.texts[POPUP + 0x60D8] == expected
         return self.texts[LABEL]
 
     def draw(self, resid):
@@ -432,7 +433,7 @@ class SdUpdateTest(unittest.TestCase):
         cam = Camera(self.old, self.config, temporary_mount=True)
         cam.enter()
         self.assertEqual(cam.word(cam.row + 8), 2)
-        self.assertEqual(cam.label(0), "\u672a\u627e\u5230 ZVC/*.bin")
+        self.assertEqual(cam.label(0), "未找到可导入的 24 项滤镜包")
         self.assertEqual(cam.label(1), "\u53d6\u6d88")
         cam.select(1)
         self.verify_untouched(cam)
@@ -483,11 +484,11 @@ class SdUpdateTest(unittest.TestCase):
         crc = bytearray(self.new)
         crc[-1] ^= 1
         entry = bytearray(self.new)
-        start = 20 + 17 * 2156
+        start = 20 + 17 * 2204
         entry[start + 112] ^= 1
         invalid = bytearray(self.new)
         struct.pack_into("<h", invalid, start + 112, 4097)
-        invalid[start:start + 2156] = reseal(invalid[start:start + 2156])
+        invalid[start:start + 2204] = reseal(invalid[start:start + 2204])
         for bad in (bytes(crc), reseal(entry), reseal(invalid), self.new[:-1], b"", None):
             with self.subTest(length=len(bad) if bad is not None else -1):
                 cam = Camera(self.old, self.config, {"Update.bin": self.new})
@@ -513,7 +514,7 @@ class SdUpdateTest(unittest.TestCase):
         rename = cam.events.index(("rename", TMP, DEST))
         self.assertLess(cam.events.index(("fsync", TMP)), rename)
         sync = cam.events.index(("sync",))
-        load = cam.events.index(("bridge", 0x7E5C, 2048))
+        load = cam.events.index(("bridge", 0x7E5C, 2096))
         self.assertLess(rename, sync)
         self.assertLess(sync, load)
         self.assertLess(load, cam.events.index(("bridge", 0x7E5E, 0x260)))
@@ -530,7 +531,7 @@ class SdUpdateTest(unittest.TestCase):
         self.assertEqual(cam.text(cam.state + 1252 + 32 * 18), self.reordered[-1]["name"])
         self.assertEqual(bytes(cam.kernel.u.mem_read(grid_address, len(old_grid_bank))), old_grid_bank)
         restarted = Boot(cam.files[DEST], cfg)
-        replay = KernelReplay(restarted)
+        replay = KernelReplay(restarted, dynamic_chroma=True)
         self.assertEqual(restarted.run(), 0)
         self.assertEqual(replay.call("test_selected"), 0)
         state_offset = cam.state - VIEW
@@ -543,6 +544,49 @@ class SdUpdateTest(unittest.TestCase):
         neutral_adjust = (10 << 24) | sum(9 << shift for shift in (0, 5, 10, 15))
         self.assertEqual(replay.call("zvc_write_hook", 0x7E5D, neutral_adjust, 18), 0)
         self.assertEqual(replay.outputs()["matrix"], struct.pack("<9h", *self.reordered[-1]["matrix"]))
+
+    def test_full_hot_reload_and_restore(self):
+        first, second = self.recipes[:2]
+        coef24 = list(range(-12, 12))
+        bundle = pack_bundle([{**first, "coef24": coef24}, second])
+        cam = Camera(self.old, self.config, {"Full.bin": bundle})
+        cam.enter()
+        cam.select(0)
+        self.assertEqual(cam.files[DEST], bundle)
+        self.assertEqual(cam.events.count(("bridge", 0x7E5C, 2096)), 2)
+        cam.files[SD + "Full.bin"] = self.old
+        cam.enter()
+        cam.select(0)
+        self.assertEqual(cam.files[DEST], self.old)
+
+    def test_old_and_mixed_hidden_and_last_successful_file_remembered(self):
+        from zve10_look_schema import SCHEMA, pack_recipe_entry
+        legacy = dict(self.recipes[0], schema=SCHEMA, coef=[0] * 4 + [128] * 4)
+        del legacy["coef24"]
+        old_format = reseal(struct.pack("<8sIII", b"ZVLOOK01", 1, 1, 2156) +
+                            pack_recipe_entry(legacy, version=1) + bytes(4))
+        mixed = bytearray(self.old)
+        struct.pack_into("<I", mixed, 20 + 2204 + 100, 1)
+        mixed[20 + 2204:20 + 2 * 2204] = reseal(mixed[20 + 2204:20 + 2 * 2204])
+        mixed = reseal(mixed)
+        path = DATA + "last-sd-lut"
+        cam = Camera(self.old, self.config, {"Old.bin": old_format, "Mixed.bin": mixed,
+                                            "First.bin": self.old, "Second.bin": self.new})
+        cam.enter()
+        self.assertEqual([cam.label(i) for i in range(2)], ["First.bin", "Second.bin"])
+        cam.select(1)
+        self.assertEqual(cam.files[path], b"Second.bin")
+        cam.enter()
+        self.assertEqual([cam.label(i) for i in range(2)], ["Second.bin", "First.bin"])
+        del cam.files[SD + "First.bin"]
+        cam.select(1)
+        self.assertEqual(cam.files[path], b"Second.bin")
+        self.assertEqual(cam.files[DEST], self.new)
+        restarted = Camera(self.new, cam.files[DATA + "zvc.cfg"],
+                           {"First.bin": self.old, "Second.bin": self.new})
+        restarted.files[path] = cam.files[path]
+        restarted.enter()
+        self.assertEqual(restarted.label(0), "Second.bin")
 
     def test_failed_reset_keeps_previous_bundle_and_settings(self):
         for fault in ("fail_config_sync", "fail_hot_commit"):

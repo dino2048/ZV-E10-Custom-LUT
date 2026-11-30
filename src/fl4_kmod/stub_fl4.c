@@ -10,44 +10,48 @@ static void copy_out(uint32_t dst, const int16_t *src, int n) {
 }
 
 /* ---- Hook 1: Matrix + Coef at 0x63de876e ---- */
-static void stub_coord_impl(uint32_t C, uint32_t B) {
-    if (!B)
-        return;
-    ZvcCoordSnapshot live;
-    int ok = zvc_read_coord_snapshot(&live);
-    zvc_last_sampled[ZVC_COORD] = live.generation;
-    uint32_t mask = live.mask;
-    if (!ok || !live.sel)
+static inline __attribute__((always_inline))
+void apply_coord_snapshot(uint32_t C, uint32_t B, const ZvcCoordSnapshot *live) {
+    uint32_t mask = live->mask;
+    if (!B || !live->sel)
         return;
     uint32_t b3 = *(volatile uint32_t *)(B + 0x0c);
     if (b3 == 0) return;
 
     if (mask & 1u) {
-        copy_out(b3 + 0x50, live.matrix, 9);
+        copy_out(b3 + 0x50, live->matrix, 9);
         uint32_t b0 = *(volatile uint32_t *)B;
         uint32_t t = b0 ? *(volatile uint32_t *)b0 : 0;
         if (t != 0) {
             static const uint8_t tidx[9] = { 0, 3, 6, 1, 4, 7, 2, 5, 8 };
             for (int i = 0; i < 9; i++) {
-                st16(t + 0xae + (uint32_t)(2 * i), (uint16_t)live.matrix[tidx[i]]);
+                st16(t + 0xae + (uint32_t)(2 * i), (uint16_t)live->matrix[tidx[i]]);
             }
         }
     }
 
-    if (mask & 2u) {
+#if !ZVC_ENABLE_DYNAMIC_CHROMA
+    if ((mask & 2u) && live->chroma_mode != ZVC_CHROMA_FULL) {
         uint32_t S = (C != 0) ? *(volatile uint32_t *)C : 0;
         if (S != 0 && ld8(S + 0x4e) == 0 && ld8(S + 0xc4) == 0) {
-            copy_out(b3 + 0x36, live.coef, 8);
+            copy_out(b3 + 0x36, live->coef, 8);
             if (ld8(S + 3) != 0 && ld8(S + 1) != 0) {
                 uint32_t b2 = *(volatile uint32_t *)(B + 0x08);
-                if (b2 != 0) copy_out(b2 + 0x6a, live.coef, 8);
+                if (b2 != 0) copy_out(b2 + 0x6a, live->coef, 8);
             }
         }
     }
+#endif
 }
 
 void stub_coord_c(uint32_t C, uint32_t B) {
-    stub_coord_impl(C, B);
+    if (!B)
+        return;
+    ZvcCoordSnapshot live;
+    int ok = zvc_read_coord_snapshot(&live);
+    zvc_last_sampled[ZVC_COORD] = live.generation;
+    if (ok)
+        apply_coord_snapshot(C, B, &live);
 }
 
 __attribute__((naked, noinline)) void stub_entry(void) {
@@ -412,6 +416,165 @@ __attribute__((naked, noinline)) void preview_gamma_entry(void)
         "pop {r0, r1, r2, r3, r12, lr}\n"
         "ldr r12, =0x63e1a9c5\n"
         "bx r12\n"
+    );
+}
+#endif
+
+#if ZVC_HAS_CHROMA_READER
+#if ZVC_ENABLE_DYNAMIC_CHROMA
+static inline int limit_chroma(unsigned int i, int value)
+{
+    int low = i < 4 ? -256 : 0;
+    return value < low ? low : value > 255 ? 255 : value;
+}
+
+static __attribute__((noinline)) void submit_chroma(uint32_t C, uint32_t B,
+                                                     const ZvcChromaSnapshot *live)
+{
+    if (live->coord.chroma_mode != ZVC_CHROMA_FULL || !C || !B)
+        return;
+    uint32_t s = *(const uint32_t *)C;
+    uint32_t b3 = *(const uint32_t *)(B + 0x0c);
+    if (!s || !b3 || ld8(s + 0x4e) || ld8(s + 0xc4))
+        return;
+    if (live->applied && live->strength10 == 10 && !live->saturation)
+        return;
+
+    int16_t correction[8];
+    if (!live->applied)
+        ((void (*)(int16_t *, uint32_t))0x63b024b5u)(correction, C);
+    uint32_t b2 = ld8(s + 3) && ld8(s + 1) ? *(const uint32_t *)(B + 8) : 0;
+    int blend = (int)((live->strength10 * 52429u + 256u) >> 9);
+    int gain = 1024 + live->saturation * 48;
+    for (unsigned int i = 0; i < 8; i++) {
+        int neutral = i < 4 ? 0 : 128;
+        uint32_t at = 2u * i;
+        int value = live->applied ? *(volatile int16_t *)(b3 + 0x36 + at)
+                                  : limit_chroma(i, live->coef24[i] + correction[i]);
+        value = neutral + (((value - neutral) * blend + 512) >> 10);
+        if (i >= 4)
+            value = (value * gain + 512) >> 10;
+        uint16_t output = (uint16_t)limit_chroma(i, value);
+        st16(b3 + 0x36 + at, output);
+        if (b2)
+            st16(b2 + 0x6a + at, output);
+    }
+}
+#endif
+
+/* Match the original coordinator's call order and hold a private snapshot
+ * across the consumer and the existing post-processing boundary. */
+static void zvc_fl24_consumer(uint32_t C, uint32_t B, const ZvcChromaSnapshot *live)
+    __attribute__((naked, noinline));
+
+static void zvc_fl24_consumer(uint32_t C, uint32_t B, const ZvcChromaSnapshot *live)
+{
+    __asm__ volatile(
+        "push {r4, lr}\n"
+        "push {r2, r3}\n"
+        "ldr  r12, =0x63b00aa5\n"
+        "blx  r12\n"
+        ".global zvc_fl24_consumer_return\n"
+        "zvc_fl24_consumer_return:\n"
+        "add  sp, sp, #8\n"
+        "pop  {r4, pc}\n"
+    );
+}
+
+uint32_t zvc_fl24_coord_entry(uint32_t C, uint32_t B)
+{
+    typedef void (*Stage)(uint32_t, uint32_t);
+    ZvcChromaSnapshot live;
+    int ok = zvc_read_chroma_snapshot(&live);
+    live.applied = 0;
+    ((Stage)0x63b02f4du)(C, B);
+    zvc_fl24_consumer(C, B, &live);
+    ((Stage)0x63b01a05u)(C, B);
+    ((Stage)0x63aff919u)(C, B);
+    ((Stage)0x63affc99u)(C, B);
+    ((Stage)0x63de8ec7u)(C, B);
+    zvc_last_sampled[ZVC_COORD] = live.coord.generation;
+    if (ok) {
+        apply_coord_snapshot(C, B, &live.coord);
+#if ZVC_ENABLE_DYNAMIC_CHROMA
+        submit_chroma(C, B, &live);
+#endif
+    }
+    return ((uint32_t (*)(uint32_t, uint32_t))0x63b02269u)(C, B);
+}
+
+#if ZVC_ENABLE_FL24_TEST
+/* ZV-1 II v2.01 FL slot-34 raw 24 chroma coefficients: base[8], delta1[8], delta2[8]. */
+const int16_t zvc_fl24_table[24] = {
+    -18, -34, -19, -87, -48, -35, 1, -63,
+    -72,  56, -49,  77,   1, -31, 1,  -8,
+    -75,  38, -66,  67,  28, -24, 63,  -8
+};
+#endif
+
+__attribute__((naked, noinline)) void reader_detour(void)
+{
+    __asm__ volatile(
+        "push {r4-r6, lr}\n"
+        "cmp  r1, #30\n"
+        "bhi  1f\n"
+        /* Saved LRs in the interp (136 B) and consumer (304 B) frames.
+         * The wrapper's private snapshot pointer follows both frames.
+         * Include this detour's 16 B push in each offset. */
+        "ldr  r3, [sp, #148]\n"
+        "ldr  r12, =0x63b00c97\n"
+        "cmp  r3, r12\n"
+        "bne  1f\n"
+        "ldr  r3, [sp, #452]\n"
+        "ldr  r12, =zvc_fl24_consumer_return\n"
+        "cmp  r3, r12\n"
+        "bne  1f\n"
+        "ldr  r5, [sp, #456]\n"
+        "ldr  r3, [r5, #12]\n"
+        "cmp  r3, #2\n"
+        "bne  1f\n"
+        "mov  r4, r0\n"
+        "sub  sp, sp, #16\n"
+        "mov  r0, sp\n"
+        "mov  r1, r2\n"
+        "ldr  r12, =0x63b024b5\n"
+        "blx  r12\n"
+        "mov  r0, #1\n"
+        "str  r0, [r5, #100]\n"
+        "add  r5, r5, #52\n"
+        "mov  r6, #0\n"
+        "2:\n"
+        "ldrh r0, [r5, r6]\n"
+        "ldrh r1, [sp, r6]\n"
+        "add  r0, r0, r1\n"
+        "add  r3, r4, r6\n"
+        "strh r0, [r3]\n"
+        "add  r12, r5, r6\n"
+        "ldrh r1, [r12, #16]\n"
+        "add  r1, r0, r1\n"
+        "strh r1, [r3, #16]\n"
+        "ldrh r1, [r12, #32]\n"
+        "add  r1, r0, r1\n"
+        "strh r1, [r3, #32]\n"
+        "add  r6, r6, #2\n"
+        "cmp  r6, #16\n"
+        "bne  2b\n"
+        "add  sp, sp, #16\n"
+        "b    3f\n"
+        "1:\n"
+        "ldr  r12, =0x63b03fb9\n"
+        "blx  r12\n"
+        "3:\n"
+        "pop  {r4-r6, lr}\n"
+        "ldr  r12, =0x63b00aa0\n"
+        "ldr  r3, [r12]\n"
+        "ldr  r12, =0x63b00868\n"
+        "add  r4, r4, r12\n"
+        "ldr  r4, [r4, r3]\n"
+        "mov  r11, r4\n"
+        "ldr  lr, =0x63b00863\n"
+        "ldr  r12, =0x63b0086b\n"
+        "bx   r12\n"
     );
 }
 #endif

@@ -128,8 +128,9 @@ class PublicInstallTest(unittest.TestCase):
                     Camera(args).check()
                 shell.assert_not_called()
 
-    def test_upgrade_preserves_bundle_and_adjustments(self):
+    def test_legacy_upgrade_preserves_bundle_and_adjustments(self):
         camera = MemoryCamera()
+        camera.bundled[BUNDLE] = b"ZVLOOK01\x01\0\0\0" + b"legacy fixture"
         old = camera.files.copy()
         install(camera, camera.bundled)
         for name in FILES:
@@ -150,6 +151,16 @@ class PublicInstallTest(unittest.TestCase):
         install(camera, camera.bundled, replace_bundle=True, skip_preload=True)
         self.assertEqual(camera.files[f"{DEVICE_DIR}/{BUNDLE}"], camera.bundled[BUNDLE])
         self.assertIn(DISABLED, camera.files)
+
+    def test_v2_upgrade_installs_bundled_catalog_and_keeps_backup(self):
+        camera = MemoryCamera()
+        path = f"{DEVICE_DIR}/{BUNDLE}"
+        old = camera.files[path]
+        camera.bundled[BUNDLE] = b"ZVLOOK01\x02\0\0\0" + b"v2 bundle"
+        install(camera, camera.bundled, skip_preload=True)
+        self.assertEqual(camera.files[path], camera.bundled[BUNDLE])
+        self.assertTrue(any(p.startswith(f"{DEVICE_DIR}/backup-") and p.endswith("/" + BUNDLE)
+                            and data == old for p, data in camera.files.items()))
 
     def test_staging_error_leaves_live_files_intact(self):
         camera = MemoryCamera()
@@ -206,11 +217,11 @@ class PublicInstallTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "test.bin"
             recipe = {
-                "schema": "zve10-look/1",
+                "schema": "zve10-look/2",
                 "id": "fixture",
                 "name": "Fixture",
                 "matrix": [1024, 0, 0, 0, 1024, 0, 0, 0, 1024],
-                "coef": [0, 0, 0, 0, 128, 128, 128, 128],
+                "coef24": [32] * 4 + [0] * 20,
                 "gamma96": [i * 1023 // 95 for i in range(96)],
             }
             recipe_path = Path(tmp) / "fixture.zvelook"

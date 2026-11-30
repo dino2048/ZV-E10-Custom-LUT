@@ -1,6 +1,6 @@
 /* Freestanding ARM hot-loader for ZVLOOK01 bundle -> zvc_fl4.ko (FD_LOAD_LOOK 0x7E5C). */
 #include <stdint.h>
-#include "dyn_look.h"
+#include "../zvc_boot/look_bundle.h"
 
 #define SYS_EXIT  1
 #define SYS_READ  3
@@ -9,7 +9,6 @@
 #define SYS_CLOSE 6
 
 typedef uint8_t u8;
-typedef uint32_t u32;
 
 static inline long sc6(long n, long a, long b, long c, long d, long e, long f) {
     register long r7 __asm__("r7") = n;
@@ -37,19 +36,9 @@ static void out_hex(u32 v) {
     sc6(SYS_WRITE, 1, (long)b, 10, 0, 0, 0);
 }
 
-static void memcp(u8 *d, const u8 *s, u32 n) { for (u32 i = 0; i < n; i++) d[i] = s[i]; }
-static u32 get32(const u8 *p) { return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24); }
-static u32 crc32_calc(const u8 *buf, u32 len) {
-    u32 c = 0xFFFFFFFFu;
-    for (u32 i = 0; i < len; i++) {
-        c ^= buf[i];
-        for (int b = 0; b < 8; b++) c = (c >> 1) ^ ((c & 1u) ? 0xEDB88320u : 0u);
-    }
-    return c ^ 0xFFFFFFFFu;
-}
-
 void _start(void) {
-    static u8 bbuf[65536];
+    static u8 bbuf[BUNDLE_MAX + 1u];
+    static LvState view;
     long fd = sc6(SYS_OPEN, (long)"/setting/zvc/zve10_looks.bin", 0, 0, 0, 0, 0);
     if (fd < 0) { out_s("open fail\n"); sc6(SYS_EXIT, 1, 0, 0, 0, 0, 0); }
     long tot = 0;
@@ -62,16 +51,12 @@ void _start(void) {
     }
     sc6(SYS_CLOSE, fd, 0, 0, 0, 0, 0);
 
-    static const u8 magic[8] = {'Z','V','L','O','O','K','0','1'};
-    for (int i = 0; i < 8; i++) if (bbuf[i] != magic[i]) { out_s("bad magic\n"); sc6(SYS_EXIT, 2, 0, 0, 0, 0, 0); }
-    u32 ver = get32(bbuf + 8), cnt = get32(bbuf + 12), esz = get32(bbuf + 16);
-    if (ver != 1u || cnt == 0u || cnt > ZVC_VISIBLE_LOOKS || esz != 2156u || (u32)tot != 20u + cnt * esz + 4u) {
-        out_s("bad hdr\n"); sc6(SYS_EXIT, 3, 0, 0, 0, 0, 0);
+    u32 digest;
+    if (zvc_parse_bundle(bbuf, (int)tot, &view, &digest)) {
+        out_s("invalid look bundle\n");
+        sc6(SYS_EXIT, 3, 0, 0, 0, 0, 0);
     }
-    if (crc32_calc(bbuf, (u32)tot - 4u) != get32(bbuf + tot - 4)) {
-        out_s("bad crc\n"); sc6(SYS_EXIT, 4, 0, 0, 0, 0, 0);
-    }
-    u32 digest = get32(bbuf + tot - 4);
+    u32 cnt = view.num_slots - 1u;
     if (!sc6(SYS_WRITE, ZVC_FD_CATALOG, digest, ZVC_CATALOG_MATCH, 0, 0, 0))
         sc6(SYS_EXIT, 0, 0, 0, 0, 0, 0);
     if (sc6(SYS_WRITE, ZVC_FD_CATALOG, 0, cnt, 0, 0, 0)) {
@@ -80,17 +65,9 @@ void _start(void) {
     }
     u32 loaded = 0;
     for (u32 i = 0; i < cnt; i++) {
-        const u8 *e = bbuf + 20u + i * esz;
-        if (crc32_calc(e, esz - 4u) != get32(e + esz - 4)) continue;
-        ZvcLookSlotPacket pkt;
-        pkt.slot_idx = i;
-        pkt.grid_enabled = (get32(e + 100u) & 1u) ? 1u : 0u;
-        pkt.pad0 = 0u;
-        memcp((u8 *)pkt.matrix, e + 112u, 18u);
-        memcp((u8 *)pkt.coef, e + 132u, 16u);
-        memcp((u8 *)pkt.gamma96, e + 148u, 384u);
-        memcp((u8 *)pkt.grid1620, e + 532u, 1620u);
-        if (sc6(SYS_WRITE, ZVC_FD_LOAD, (long)&pkt, sizeof(pkt), 0, 0, 0))
+        ZvcLookSlotPacket24 pkt;
+        u32 packet_size = zvc_bundle_packet(bbuf, i, &pkt);
+        if (sc6(SYS_WRITE, ZVC_FD_LOAD, (long)&pkt, packet_size, 0, 0, 0))
             break;
         loaded++;
     }

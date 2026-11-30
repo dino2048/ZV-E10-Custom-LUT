@@ -16,12 +16,17 @@ BASE = Path(__file__).resolve().parent.parent
 CC = arm_tool("gcc")
 RETURN_PC = 0x70001000
 GATES = {
-    0x63B86E68: bytes.fromhex("2de9f04f994603f5e4538bb0"),
+    0x63E2E474: bytes(12),
     0x63DE876E: bytes.fromhex("00f0aafb28462146bde87040"),
     0x63DEC4A8: bytes.fromhex("38b50c46054650b101f19901"),
     0x63E1A9B2: bytes.fromhex("21464ff4c072c7f8240407f51f70"),
     0x63E28338: bytes.fromhex("06f678be"),
 }
+DYNAMIC_GATES = {address: data for address, data in GATES.items() if address != 0x63DE876E}
+DYNAMIC_GATES.update({
+    0x63DE8740: bytes.fromhex("70b505460c461af501fc2846"),
+    0x63B0085E: bytes.fromhex("03f0abfb8f4b7c44e458a346"),
+})
 SOURCE = r"""
 #include "module_fl4.c"
 extern const uint32_t FL_SEG[9];
@@ -84,7 +89,15 @@ int test_main(unsigned run_patch)
     for (unsigned i = 0; i < 95; i++)
         look.gamma96[i] = i * 10;
     look.gamma96[95] = 1023;
+#if ZVC_ENABLE_DYNAMIC_CHROMA
+    static ZvcLookSlotPacket24 packet;
+    packet.fixed = look;
+    packet.coef24[0] = -31;
+    CHECK(zvc_write_hook(ZVC_FD_LOAD, &look, sizeof(look)) == -22);
+    CHECK(zvc_write_hook(ZVC_FD_LOAD, &packet, sizeof(packet)) == 0);
+#else
     CHECK(zvc_write_hook(ZVC_FD_LOAD, &look, sizeof(look)) == 0);
+#endif
     CHECK(zvc_write_hook(ZVC_FD_CATALOG, (void *)123, ZVC_CATALOG_COMMIT) == 0);
     CHECK(zvc_write_hook(ZVC_FD_CATALOG, (void *)123, ZVC_CATALOG_MATCH) == 0);
     CHECK(zvc_write_hook(ZVC_FD_CATALOG, (void *)124, ZVC_CATALOG_MATCH) == -22);
@@ -94,7 +107,12 @@ int test_main(unsigned run_patch)
     CHECK(zvc_write_hook(ZVC_FD_APPLY, (void *)zvc_pack_adjust(a), 1) == 0);
     ZvcLiveSnapshot one;
     zvc_read_snapshot(&one);
-    CHECK(one.sel == 1 && one.strength10 == 5 && one.coef[0] == -15);
+    CHECK(one.sel == 1 && one.strength10 == 5);
+#if ZVC_ENABLE_DYNAMIC_CHROMA
+    CHECK(one.chroma_mode == ZVC_CHROMA_FULL);
+#else
+    CHECK(one.coef[0] == -15);
+#endif
     CHECK(one.gamma[0] >= 162 && one.gamma[95] == 1023);
     CHECK(one.grid[0] == 0x0060027f);
 
@@ -124,14 +142,208 @@ int test_main(unsigned run_patch)
     CHECK(out[5] == (uint32_t)(uintptr_t)ZERO_GRID_1620 && out[6] == 1);
     return 0;
 }
+
+#if ZVC_ENABLE_DYNAMIC_CHROMA
+/* ---- two-generation hot import tests ---- */
+#define TEST_POOL_SLOTS 16
+static GridRow test_pool[TEST_POOL_SLOTS];
+static unsigned char test_pool_busy[TEST_POOL_SLOTS];
+static unsigned test_frees, test_double_free, test_unknown_free, test_boot_free;
+
+static unsigned test_live(void)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < TEST_POOL_SLOTS; i++)
+        n += test_pool_busy[i];
+    return n;
+}
+
+static void *pool_alloc(unsigned long n)
+{
+    if (n > sizeof(test_pool[0]))
+        return 0;
+    for (unsigned i = 0; i < TEST_POOL_SLOTS; i++)
+        if (!test_pool_busy[i]) {
+            test_pool_busy[i] = 1;
+            return test_pool[i];
+        }
+    return 0;
+}
+
+static void pool_free(const void *p)
+{
+    if (p == boot_grids) {
+        test_boot_free++;
+        return;
+    }
+    for (unsigned i = 0; i < TEST_POOL_SLOTS; i++)
+        if (p == test_pool[i]) {
+            if (!test_pool_busy[i]) {
+                test_double_free++;
+                return;
+            }
+            test_pool_busy[i] = 0;
+            test_frees++;
+            return;
+        }
+    test_unknown_free++;
+}
+
+static void test_pool_setup(int with_free)
+{
+    fn_copy_from_user = copy;
+    fn_capable = admin;
+    fn_vmalloc = pool_alloc;
+    fn_vfree = with_free ? pool_free : 0;
+    hot_current = hot_previous = 0;
+    scaled_grids = boot_grids;
+    hot_grid_banks = 0;
+    publish(0, 15);
+}
+
+static void make_packet(ZvcLookSlotPacket24 *p, unsigned slot, unsigned grid, int marker)
+{
+    unsigned char *raw = (unsigned char *)p;
+    for (unsigned i = 0; i < sizeof(*p); i++)
+        raw[i] = 0;
+    p->fixed.slot_idx = slot;
+    p->fixed.grid_enabled = grid;
+    p->fixed.matrix[0] = 1024;
+    for (unsigned i = 0; i < 96; i++)
+        p->fixed.gamma96[i] = i * 10u;
+    p->fixed.gamma96[95] = 1023;
+    p->fixed.grid1620[0] = (uint32_t)marker;
+    for (unsigned i = 0; i < 24; i++)
+        p->coef24[i] = (int16_t)(marker + (int)i);
+}
+
+static int boot_import(uint32_t digest, unsigned slots)
+{
+    static ZvcLookSlotPacket24 packet;
+    int r = (int)zvc_write_hook(ZVC_FD_CATALOG, 0, slots);
+    if (r)
+        return r;
+    for (unsigned i = 0; i < slots; i++) {
+        make_packet(&packet, i, 1, 100 + (int)i);
+        r = (int)zvc_write_hook(ZVC_FD_LOAD, &packet, sizeof(packet));
+        if (r)
+            return r;
+    }
+    return (int)zvc_write_hook(ZVC_FD_CATALOG, (void *)(uintptr_t)digest,
+                               ZVC_CATALOG_COMMIT);
+}
+
+static int hot_import(uint32_t digest, unsigned slots, unsigned grid, int marker)
+{
+    static ZvcLookSlotPacket24 packet;
+    ZvcLookAdjust a = {0, 0, 0, 0, 0, 10};
+    int r = (int)zvc_write_hook(ZVC_FD_CATALOG, (void *)(uintptr_t)digest,
+                                ZVC_CATALOG_HOT_BEGIN + slots);
+    if (r)
+        return r;
+    for (unsigned i = 0; i < slots; i++) {
+        make_packet(&packet, i, grid, marker + (int)i);
+        r = (int)zvc_write_hook(ZVC_FD_LOAD, &packet, sizeof(packet));
+        if (r)
+            return r;
+    }
+    r = (int)zvc_write_hook(ZVC_FD_CATALOG, (void *)(uintptr_t)zvc_pack_adjust(a),
+                            ZVC_CATALOG_HOT_SELECT + 1);
+    if (r)
+        return r;
+    return (int)zvc_write_hook(ZVC_FD_CATALOG, (void *)(uintptr_t)digest,
+                               ZVC_CATALOG_HOT_COMMIT);
+}
+
+int test_grid_recovers(void)
+{
+    test_pool_setup(1);
+    CHECK(boot_import(1, 1) == 0);
+    for (int i = 1; i <= 30; i++) {
+        CHECK(hot_import(1, 1, 1, i * 16) == 0);
+        CHECK(test_live() <= 2);
+        CHECK(test_boot_free == 0 && test_double_free == 0 && test_unknown_free == 0);
+    }
+    CHECK(test_frees == 28);
+    CHECK(hot_current != 0 && hot_previous != 0);
+    return 0;
+}
+
+int test_first_three(void)
+{
+    test_pool_setup(1);
+    CHECK(boot_import(1, 1) == 0);
+    CHECK(hot_import(1, 1, 1, 1) == 0);
+    CHECK(test_frees == 0 && test_live() == 1);
+    CHECK(hot_current != 0 && hot_previous == 0 && test_boot_free == 0);
+    CHECK(hot_import(1, 1, 1, 2) == 0);
+    CHECK(test_frees == 0 && test_live() == 2);
+    CHECK(hot_current != 0 && hot_previous != 0 && hot_current != hot_previous);
+    CHECK(hot_import(1, 1, 1, 3) == 0);
+    CHECK(test_frees == 1 && test_live() == 2);
+    CHECK(test_boot_free == 0 && test_double_free == 0);
+    return 0;
+}
+
+int test_no_grid_mix(void)
+{
+    test_pool_setup(1);
+    CHECK(boot_import(1, 1) == 0);
+    CHECK(hot_import(1, 1, 1, 1) == 0);
+    CHECK(test_live() == 1);
+    CHECK(hot_import(1, 1, 0, 2) == 0);
+    CHECK(test_live() == 1 && test_frees == 0);
+    CHECK(scaled_grids == 0);
+    CHECK(hot_import(1, 1, 1, 3) == 0);
+    CHECK(test_live() == 1 && test_frees == 1);
+    CHECK(hot_import(1, 1, 1, 4) == 0);
+    CHECK(test_live() == 2 && test_frees == 1);
+    CHECK(test_boot_free == 0 && test_double_free == 0);
+    return 0;
+}
+
+int test_abort_path(void)
+{
+    static ZvcLookSlotPacket24 packet;
+    ZvcLookAdjust a = {0, 0, 0, 0, 0, 10};
+    test_pool_setup(1);
+    CHECK(boot_import(1, 1) == 0);
+    CHECK(hot_import(1, 1, 1, 1) == 0);
+    GridRow *cur = hot_current;
+    GridRow *prev = hot_previous;
+    CHECK(zvc_write_hook(ZVC_FD_CATALOG, (void *)1, ZVC_CATALOG_HOT_BEGIN + 1) == 0);
+    make_packet(&packet, 0, 1, 7);
+    CHECK(zvc_write_hook(ZVC_FD_LOAD, &packet, sizeof(packet)) == 0);
+    CHECK(zvc_write_hook(ZVC_FD_CATALOG, (void *)(uintptr_t)zvc_pack_adjust(a),
+                         ZVC_CATALOG_HOT_SELECT + 1) == 0);
+    CHECK(test_live() == 2);
+    CHECK(zvc_write_hook(ZVC_FD_CATALOG, 0, ZVC_CATALOG_HOT_ABORT) == 0);
+    CHECK(test_live() == 1);
+    CHECK(hot_current == cur && hot_previous == prev);
+    return 0;
+}
+
+int test_no_vfree(void)
+{
+    test_pool_setup(0);
+    CHECK(boot_import(1, 1) == 0);
+    for (int i = 1; i <= 12; i++)
+        CHECK(hot_import(1, 1, 1, i) == 0);
+    CHECK(test_live() == 12);
+    CHECK(hot_import(1, 1, 1, 13) == -28);
+    CHECK(test_live() == 12);
+    CHECK(test_frees == 0 && test_double_free == 0 && test_boot_free == 0);
+    return 0;
+}
+#endif
 """
 
 
-def call(elf, patch=False, fault=None):
+def call(elf, patch=False, fault=None, gates=GATES):
     u, entry = load_elf(elf)
     u.reg_write(UC_ARM_REG_LR, RETURN_PC)
     u.reg_write(UC_ARM_REG_R0, int(patch))
-    for address, value in GATES.items():
+    for address, value in gates.items():
         u.mem_map(address & ~4095, 4096)
         u.mem_write(address, value)
     if fault:
@@ -152,17 +364,18 @@ def call(elf, patch=False, fault=None):
     u.emu_start(entry, RETURN_PC, count=1000000)
     if fault:
         assert state["triggered"]
-        for address, original in GATES.items():
+        for address, original in gates.items():
             assert bytes(u.mem_read(address, len(original))) == original, hex(address)
     return u.reg_read(UC_ARM_REG_R0)
 
 
-def build_kernel_elf():
+def build_kernel_elf(dynamic_chroma=False):
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "kernel_test.c"
         target = Path(tmp) / "kernel_test.elf"
         source.write_text(SOURCE, encoding="ascii")
-        subprocess.run([str(CC), "-march=armv5te", "-marm", "-Os", "-ffreestanding",
+        flags = ["-DZVC_ENABLE_DYNAMIC_CHROMA=1"] if dynamic_chroma else []
+        subprocess.run([str(CC), *flags, "-march=armv5te", "-marm", "-Os", "-ffreestanding",
                         "-fno-builtin", "-fno-pic", "-fno-stack-protector",
                         "-nostdlib", "-static", "-Wl,-e,test_main",
                         "-I", str(BASE / "fl4_kmod"), str(source),
@@ -182,9 +395,9 @@ class KernelReplay:
     SCRATCH = 0x70010000
     CONSUMER = 0x63C2F02C
 
-    def __init__(self, boot):
+    def __init__(self, boot, dynamic_chroma=False):
         self.boot = boot
-        elf, self.symbols = build_kernel_elf()
+        elf, self.symbols = build_kernel_elf(dynamic_chroma)
         self.u, _ = load_elf(elf)
         self.u.mem_map(self.CONSUMER & ~4095, 4096)
         self.u.hook_add(UC_HOOK_CODE, self.consume_photo, begin=self.CONSUMER, end=self.CONSUMER)
@@ -225,7 +438,8 @@ class KernelReplay:
         u.mem_write(b3, bytes(0x80))
         segments = bytearray(u.mem_read(self.symbols["FL_SEG"], 36))
         if alternate_axis:
-            segments[0] ^= 1
+            # The Standard axis has the same 96 points with different last regions.
+            segments[28:36] = struct.pack("<2I", 3, 4)
         u.mem_write(native, struct.pack("<96I", *(i * 1023 // 95 for i in range(96))) + segments)
         self.call("stub_coord_c", c, b)
         self.call("preview_gamma_copy", curve, native)
@@ -243,6 +457,14 @@ class KernelReplay:
         }
 
 
+def run_symbol(elf, symbols, name):
+    u, _ = load_elf(elf)
+    u.reg_write(UC_ARM_REG_LR, RETURN_PC)
+    u.emu_start(symbols[name], RETURN_PC, count=50000000)
+    assert u.reg_read(UC_ARM_REG_PC) == RETURN_PC, name
+    return u.reg_read(UC_ARM_REG_R0)
+
+
 def test():
     elf, _ = build_kernel_elf()
     assert (result := call(elf)) == 0, f"kernel C check at line {result}"
@@ -251,6 +473,19 @@ def test():
         assert call(elf, patch=True, fault=site) == 0xFFFFFFFB, hex(site)
     print("PASS: real ARM FL4 validates its bank, publishes snapshots, preserves signed grid and white point")
     print("PASS: real ARM FL4 rolls back all five kernel patch sites on readback failure")
+
+    mixed, symbols = build_kernel_elf(dynamic_chroma=True)
+    assert call(mixed) == 0
+    assert call(mixed, patch=True, gates=DYNAMIC_GATES) == 0
+    for site in DYNAMIC_GATES:
+        assert call(mixed, patch=True, fault=site, gates=DYNAMIC_GATES) == 0xFFFFFFFB, hex(site)
+    print("PASS: 24-coefficient FL4 rejects 8-coefficient packets and rolls back all six patch sites")
+
+    for name in ("test_grid_recovers", "test_first_three", "test_no_grid_mix",
+                 "test_abort_path", "test_no_vfree"):
+        result = run_symbol(mixed, symbols, name)
+        assert result == 0, f"{name} failed at line {result}"
+    print("PASS: two-generation hot import reclaims banks and never frees boot_grids")
 
 
 if __name__ == "__main__":

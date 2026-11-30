@@ -35,7 +35,7 @@ import cube_parser as C
 import dcp_reader as D
 import evaluate_fit as E
 import pipeline_model as P
-from zve10_look_schema import SCHEMA, format_zvelook, validate_recipe
+from zve10_look_schema import SCHEMA_V2, format_zvelook, static_coef24, validate_recipe
 
 # 18 control knots on the 96-point Gamma axis; intermediate points are linearly interpolated.
 CONTROL_KNOTS = np.array([0, 3, 7, 11, 15, 20, 25, 31, 36, 42, 48, 55, 62, 68, 74, 81, 88, 95])
@@ -381,12 +381,12 @@ def fit_look(base_linear: np.ndarray, st_srgb: np.ndarray, target_srgb: np.ndarr
 
     grid_enabled = (not no_grid) and bool(np.any(grid != 0))
     recipe = validate_recipe({
-        "schema": SCHEMA,
+        "schema": SCHEMA_V2,
         "id": look_id,
         "name": name,
         "revision": 1,
         "matrix": [int(v) for v in mat],
-        "coef": [int(v) for v in coef],
+        "coef24": static_coef24([int(v) for v in coef]),
         "gamma96": [int(v) for v in gamma96],
         "grid_enabled": grid_enabled,
         "grid_1620": P.encode_grid_u32(grid) if grid_enabled else [],

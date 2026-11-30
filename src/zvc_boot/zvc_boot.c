@@ -330,15 +330,16 @@ static int init_catalog(u32 digest)
         return (int)rc;
     if (!catalog_command(ZVC_CATALOG_MATCH, digest))
         return 0;
+    if (initial_view.num_slots == 1)
+        return (int)catalog_command(ZVC_CATALOG_EMPTY, digest);
     u32 count = initial_view.num_slots - 1;
     rc = catalog_command(count, 0);
     if (rc)
         return (int)rc;
     for (u32 i = 0; i < count; i++) {
-        const u8 *e = bundle + BUNDLE_HEADER + i * BUNDLE_ENTRY;
-        ZvcLookSlotPacket pkt;
-        zvc_decode_entry(e, i, &pkt);
-        rc = sc6(SYS_WRITE, ZVC_FD_LOAD, (long)&pkt, sizeof(pkt), 0, 0, 0);
+        ZvcLookSlotPacket24 pkt;
+        u32 packet_size = zvc_bundle_packet(bundle, i, &pkt);
+        rc = sc6(SYS_WRITE, ZVC_FD_LOAD, (long)&pkt, packet_size, 0, 0, 0);
         if (rc)
             break;
     }
@@ -706,11 +707,23 @@ int main(void)
         return 1;
     }
     u32 digest;
-    if (parse_bundle(&digest)) {
+    int bundle_status = parse_bundle(&digest);
+    if (bundle_status == ZVC_BUNDLE_NEEDS_24) {
+        u8 *bytes = (u8 *)&initial_view;
+        for (u32 i = 0; i < sizeof(initial_view); ++i)
+            bytes[i] = 0;
+        initial_view.magic = LUT_MAGIC;
+        initial_view.num_slots = 1;
+        initial_view.adjust[0].strength10 = 10;
+        initial_view.sharpness[0] = ZVC_SHARPNESS_NATIVE;
+        initial_view.last_error = bundle_status;
+        log_s("LUT catalog requires a 24-coefficient bundle; open SD Import LUT\n");
+    } else if (bundle_status) {
         log_s("/setting/zvc/zve10_looks.bin: invalid catalog\n");
         return 1;
+    } else {
+        load_config();
     }
-    load_config();
 
     static char maps[131072];
     int pid = -1;

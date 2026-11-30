@@ -124,6 +124,8 @@ static long pread_at(long fd, void *buf, u32 len, uint64_t off)
 
 static char names[MAX_PACKS][NAME_BYTES];
 static u32 pack_count;
+#define LAST_PACK_PATH "/setting/zvc/last-sd-lut"
+#define LAST_PACK_TMP "/setting/zvc/.last-sd-lut.new"
 
 static int same_name(const char *a, const char *b)
 {
@@ -152,6 +154,36 @@ static void add_pack(const char *name)
 {
     char *dest = names[pack_count++];
     do { *dest++ = *name; } while (*name++);
+}
+
+static int selectable_pack(int size)
+{
+    if (zvc_bundle_stride(preview.bytes, (u32)size) != BUNDLE_ENTRY_V2)
+        return 0;
+    u32 count = zvc_le32(preview.bytes + 12);
+    for (u32 i = 0; i < count; ++i) {
+        u32 flags = zvc_le32(preview.bytes + BUNDLE_HEADER + i * BUNDLE_ENTRY_V2 + 100);
+        if (flags != 2u && flags != 3u)
+            return 0;
+    }
+    return 1; /* The selected file is re-read and fully validated before installation. */
+}
+
+static void prioritize_last_pack(void)
+{
+    char last[NAME_BYTES];
+    int n = read_all(CALL(5, LAST_PACK_PATH, O_NOFOLLOW, 0), (uint8_t *)last, sizeof(last));
+    if (n <= 0 || n >= (int)sizeof(last))
+        return;
+    last[n] = 0;
+    for (u32 i = 1; i < pack_count; ++i) {
+        if (!same_name(names[i], last))
+            continue;
+        for (u32 j = i; j; --j)
+            zvc_copy(names[j], names[j - 1], NAME_BYTES);
+        zvc_copy(names[0], last, (u32)n + 1u);
+        break;
+    }
 }
 
 typedef struct {
@@ -282,14 +314,7 @@ static int visit_exfat_pack(const Exfat *fs, const ExfatEntry *entry, const char
     const char *selected = arg;
     if (entry->dir || entry->valid != entry->size || !is_bundle(name, entry->size))
         return 0;
-    if (!selected) {
-        uint8_t magic[8];
-        if (pread_at(fs->fd, magic, sizeof(magic), cluster_offset(fs, entry->cluster)) == sizeof(magic) &&
-            zvc_bytes_equal(magic, "ZVLOOK01", sizeof(magic)))
-            add_pack(name);
-        return pack_count == MAX_PACKS;
-    }
-    if (!same_name(selected, name))
+    if (selected && !same_name(selected, name))
         return 0;
     u32 size = (u32)entry->size, done = 0, cluster = entry->cluster;
     while (done < size && valid_cluster(fs, cluster)) {
@@ -302,7 +327,11 @@ static int visit_exfat_pack(const Exfat *fs, const ExfatEntry *entry, const char
         if (done < size)
             cluster = advance_cluster(fs, cluster, entry->contiguous);
     }
-    return done == size ? (int)size : -5;
+    if (selected)
+        return done == size ? (int)size : -5;
+    if (done == size && selectable_pack((int)size))
+        add_pack(name);
+    return pack_count == MAX_PACKS;
 }
 
 static int read_raw_exfat(const char *selected)
@@ -350,10 +379,9 @@ static void check_mounted_pack(long dir, const char *name)
     if (fd < 0)
         return;
     uint64_t size;
-    uint8_t magic[8];
     if (!sd_call(140, fd, 0, 0, (long)&size, 2) && is_bundle(name, size) &&
-        pread_at(fd, magic, sizeof(magic), 0) == sizeof(magic) &&
-        zvc_bytes_equal(magic, "ZVLOOK01", sizeof(magic)))
+        pread_at(fd, preview.bytes, (u32)size, 0) == size &&
+        selectable_pack((int)size))
         add_pack(name);
     CALL(6, fd, 0, 0);
 }
@@ -479,7 +507,7 @@ static long bridge(u32 fd, uintptr_t arg, u32 command)
     return rc;
 }
 
-static int install(void)
+static int install(const char *name)
 {
     long dir = CALL(5, "/setting/zvc", O_DIRECTORY | O_NOFOLLOW, 0);
     if (dir < 0)
@@ -515,9 +543,9 @@ static int install(void)
         goto abort;
     rc = sync_install(dir);
     for (u32 i = 0; !rc && i < count; i++) {
-        ZvcLookSlotPacket pkt;
-        zvc_decode_entry(preview.bytes + BUNDLE_HEADER + i * BUNDLE_ENTRY, i, &pkt);
-        rc = (int)bridge(ZVC_FD_LOAD, (uintptr_t)&pkt, sizeof(pkt));
+        ZvcLookSlotPacket24 pkt;
+        u32 packet_size = zvc_bundle_packet(preview.bytes, i, &pkt);
+        rc = (int)bridge(ZVC_FD_LOAD, (uintptr_t)&pkt, packet_size);
     }
     if (!rc)
         rc = (int)bridge(ZVC_FD_CATALOG, zvc_pack_adjust(next->adjust[0]), ZVC_CATALOG_HOT_SELECT);
@@ -527,8 +555,14 @@ static int install(void)
         rc = save_config(0, next);
         if (!rc) {
             rc = (int)bridge(ZVC_FD_CATALOG, preview.digest, ZVC_CATALOG_HOT_COMMIT);
-            if (!rc)
+            if (!rc) {
+                u32 length = 0;
+                while (name[length])
+                    ++length;
+                if (!replace_file(LAST_PACK_PATH, LAST_PACK_TMP, (const uint8_t *)name, length))
+                    CALL(118, dir, 0, 0);
                 goto done;
+            }
             int restore = old_config_size == -2 ?
                 (int)CALL(10, CONFIG_PATH, 0, 0) :
                 replace_file(CONFIG_PATH, CONFIG_TMP, old_config, (u32)old_config_size);
@@ -562,7 +596,9 @@ _Static_assert(sizeof(MenuNode) == 0x28, "DA node ABI");
 
 static uintptr_t row_vtable[72], option_vtable[72];
 static MenuNode items[MAX_PACKS], *children[MAX_PACKS], *value_marker;
-static u32 popup_ready, confirming;
+static u32 popup_ready, confirming, popup_title;
+static const char needs_24[] = "LUT 格式过旧，需 24 项系数";
+static const char grid_full[] = "网格缓冲已满，重启相机后可继续导入";
 
 static int current_marker(MenuNode *row, MenuNode **out)
 {
@@ -609,12 +645,14 @@ static int choose_index(MenuNode *row, i32 index)
         state[i] = 0;
     preview.size = sd_bundle(names[index - 1]);
     int rc = zvc_parse_bundle(preview.bytes, preview.size, &preview.next, &preview.digest);
-    if (rc)
-        return 1;
+    if (rc) {
+        live->last_error = rc;
+        return rc;
+    }
     rc = (int)CALL(125, b->state & ~4095u, 8192, 7);
     if (rc)
         return 1;
-    rc = install();
+    rc = install(names[index - 1]);
     if (rc) {
         live->last_error = rc;
         return 1;
@@ -659,9 +697,11 @@ int zvc_sd_enter(u32 menu, u32 leaf, u32 ctx)
     if (ctx != b->da_ctx || leaf != b->sd_row)
         return ((int (*)(u32, u32, u32))b->enter)(menu, leaf, ctx);
     popup_ready = 0;
+    popup_title = 0;
     pack_count = 0;
     if (sd_bundle(0) < 0)
         pack_count = 0;
+    prioritize_last_pack();
     populate((MenuNode *)leaf);
     popup_ready = 1;
     return -1; /* Replay the original prologue and openLevel2Popup body. */
@@ -680,9 +720,14 @@ void zvc_sd_draw(u32 popup, u32 label, const u32 *resid)
     const u32 placeholder = 0x0204E970u;
     native(popup, label, &placeholder);
     /* Set popup header title (PAS_MenuListPopup + 0x60D8) to match menu entry. */
-    ((void (*)(u32, const char *))b->label_direct)(popup + 0x60D8u, "\xe4\xbb\x8eSD\xe5\x8d\xa1\xe5\xaf\xbc\xe5\x85\xa5LUT");
+    popup_title = popup + 0x60D8u;
+    const LvState *live = (const LvState *)b->state;
+    ((void (*)(u32, const char *))b->label_direct)(popup_title,
+        live->last_error == -28 ? grid_full :
+        live->num_slots == 1 || live->last_error == ZVC_BUNDLE_NEEDS_24 ? needs_24 :
+        "\xe4\xbb\x8eSD\xe5\x8d\xa1\xe5\xaf\xbc\xe5\x85\xa5LUT");
     const char *text = id == SD_LABEL_ERROR ?
-        "\xe6\x9c\xaa\xe6\x89\xbe\xe5\x88\xb0 ZVC/*.bin" :
+        "未找到可导入的 24 项滤镜包" :
         id == SD_LABEL_ERROR + 1 ? "\xe5\x8f\x96\xe6\xb6\x88" : names[index];
     ((void (*)(u32, const char *))b->label_direct)(label, text);
 }
@@ -698,8 +743,14 @@ int zvc_sd_confirm(u32 view, MenuNode *row, MenuNode *item)
     if (item && item->parent == row && item->index >= 1 &&
         item->index <= pack_count && row->children[item->index - 1] == item) {
         confirming = 1;
-        ((int (*)(MenuNode *, i32))row->vtable[47])(row, (i32)item->index);
+        int result = ((int (*)(MenuNode *, i32))row->vtable[47])(row, (i32)item->index);
         confirming = 0;
+        const LvState *live = (const LvState *)b->state;
+        if ((result == ZVC_BUNDLE_NEEDS_24 || live->last_error == -28) && popup_title) {
+            ((void (*)(u32, const char *))b->label_direct)(popup_title,
+                result == ZVC_BUNDLE_NEEDS_24 ? needs_24 : grid_full);
+            return 0; /* Keep warning visible until OK or MENU dismisses it. */
+        }
     }
     popup_ready = 0;
     /* Native closeLevel2Popup path restores ViewSettingMenu state 2 -> 1.

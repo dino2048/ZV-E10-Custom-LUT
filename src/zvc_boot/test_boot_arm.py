@@ -22,7 +22,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4,
     UC_ARM_REG_R7, UC_ARM_REG_R10, UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_LR,
 )
-from zve10_look_schema import SCHEMA, pack_bundle
+from zve10_look_schema import SCHEMA_V2, pack_bundle, static_coef24
 from build_boot import install_generation
 from camera_install import read_payloads
 
@@ -30,9 +30,9 @@ from camera_install import read_payloads
 def fixture_recipes():
     # Exercise sorting, maximum capacity and nonzero grid data with generated looks.
     return [
-        {"schema": SCHEMA, "id": f"fixture-{i:02}", "name": f"Fixture {i:02}",
+        {"schema": SCHEMA_V2, "id": f"fixture-{i:02}", "name": f"Fixture {i:02}",
          "matrix": [1024+i, -i, 0, 0, 1024, 0, 0, -i, 1024+i],
-         "coef": [i, -i, i, -i, 128+i, 128-i, 128+i, 128-i],
+         "coef24": static_coef24([i, -i, i, -i, 128+i, 128-i, 128+i, 128-i]),
          "gamma96": [min(1023, j * 1023 // 95 + i) for j in range(96)],
          "grid_enabled": True, "grid_1620": [i] + [0] * 404}
         for i in range(1, 19)
@@ -40,7 +40,7 @@ def fixture_recipes():
 
 
 def read_install_set():
-    return read_payloads(PUBLISHED / "prebuilt")
+    return read_payloads(Path(os.environ.get("ZVC_TEST_INSTALL_SET", PUBLISHED / "prebuilt")))
 
 VIEW = 0x20000000
 PID = 123
@@ -491,9 +491,9 @@ def verify_ui(boot, manifest, state, kernel=None):
         for slot, field, key, changed in (
             (1, 0, 7, {"gamma"}), (2, 2, 12, {"gamma"}),
             (3, 3, 8, {"gamma"}), (4, 4, 7, {"gamma"}),
-            (5, 1, 11, {"matrix", "coef"}),
+            (5, 1, 11, {"matrix"}),
             (6, None, 7, set()),
-            (7, 5, 8, {"matrix", "coef", "gamma", "grid"}),
+            (7, 5, 8, {"matrix", "gamma", "grid"}),
         ):
             action(5)
             assert focus() == slot
@@ -567,7 +567,7 @@ def verify_ui(boot, manifest, state, kernel=None):
         assert persisted[8:40].split(b"\0")[0] == b"fixture-18"
         record = 40 + (selected - 1) * 38
         assert struct.unpack_from("<4b2B", persisted, record + 32) == adjust()
-        print("PASS: ARM UI -> SVC -> FL4 -> matrix, coefficients, both Gamma paths and grid")
+        print("PASS: ARM UI -> SVC -> FL4 -> matrix, both Gamma paths and grid")
         accepted_generation = generation()
         manager_exit()
         assert generation() == accepted_generation and boot.files[DATA + "zvc.cfg"] == persisted
@@ -736,7 +736,7 @@ def test_adjustments():
     bundle = pack_bundle(fixture_recipes())
     cfg = pack_config("fixture-18", "fixture-18", (0, 0, 0, 0, 0, 10))
     boot = Boot(bundle, cfg)
-    kernel = KernelReplay(boot)
+    kernel = KernelReplay(boot, dynamic_chroma=True)
     assert boot.run() == 0, boot.logs
     manifest = json.loads((BUILD / "lut_view/build/manifest.json").read_text())
     state = 0xA6EA30 + 0x1400 + int(manifest["symbols"]["g_lv"], 16) - int(manifest["link_base"], 16)
@@ -748,7 +748,7 @@ def test_adjustments():
     persisted[740], persisted[741] = persisted[741], persisted[740]
     struct.pack_into("<I", persisted, 744, zlib.crc32(persisted[:744]))
     restarted = Boot(bundle, bytes(persisted))
-    restored_kernel = KernelReplay(restarted)
+    restored_kernel = KernelReplay(restarted, dynamic_chroma=True)
     assert restarted.run() == 0, restarted.logs
     assert restored_kernel.outputs() == kernel.outputs()
     assert struct.unpack_from("<II", restarted.memory, state + 12) == (17, 17)
@@ -771,15 +771,27 @@ def test_public_recipe_payload():
     assert look_id == "fuji-nc"
     cfg = pack_config(look_id, look_id, (0, 0, 0, 0, 0, 10))
     boot = Boot(bundle, cfg)
-    kernel = KernelReplay(boot)
+    kernel = KernelReplay(boot, dynamic_chroma=True)
     assert boot.run() == 0, boot.logs
     assert kernel.outputs() == {
         "matrix": look[112:130],
         "coef": look[132:148],
         "gamma": look[148:532],
-        "grid": look[532:-4],
+        "grid": look[532:2152],
     }
-    print("PASS: ARM boot selects fuji-nc and FL4 publishes its exact four-stage catalog payload")
+    print("PASS: ARM boot selects fuji-nc and FL4 publishes its exact matrix, Gamma and grid")
+
+
+def test_full_packets():
+    first, second = fixture_recipes()[:2]
+    dynamic = list(range(-12, 12))
+    bundle = pack_bundle([first, {**second, "coef24": dynamic}])
+    boot = Boot(bundle)
+    assert boot.run() == 0, boot.logs
+    assert [len(packet) for packet in boot.working] == [2096, 2096]
+    assert struct.unpack_from("<24h", boot.working[1], 2048) == tuple(dynamic)
+    assert struct.unpack_from("<24h", boot.working[0], 2048) == tuple(first["coef24"])
+    print("PASS: ARM cold loader transports 24 coefficients in every slot")
 
 
 def test_install_paths():
@@ -876,6 +888,7 @@ def test():
 
 if __name__ == "__main__":
     test_install_paths()
+    test_full_packets()
     test()
     test_adjustments()
     test_public_recipe_payload()

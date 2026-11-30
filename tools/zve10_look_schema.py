@@ -13,17 +13,30 @@ import zlib
 from pathlib import Path
 
 SCHEMA = "zve10-look/1"
+SCHEMA_V2 = "zve10-look/2"
 BUNDLE_MAGIC = b"ZVLOOK01"
 NUM_GAMMA = 96
 NUM_GRID = 405
 GRID_MASK = 0x007F7F7F
-MAX_DYN_LOOKS = 24
+MAX_DYN_LOOKS = 18
 BUNDLE_ENTRY_SIZE = 2156
+BUNDLE_ENTRY_SIZE_V2 = 2204
 
 
-def validate_recipe(obj: dict) -> dict:
-    if obj.get("schema") != SCHEMA:
-        raise ValueError(f"unsupported schema: {obj.get('schema')!r}")
+REFERENCE_T = [-32] * 4 + [128] * 4
+
+
+def static_coef24(effective: list[int]) -> list[int]:
+    """Encode fitted effective values at the archived 2.02 reference T."""
+    return [value - t for value, t in zip(effective, REFERENCE_T)] + [0] * 16
+
+
+def validate_recipe(obj: dict, *, legacy_archive: bool = False) -> dict:
+    schema = obj.get("schema")
+    if schema != SCHEMA_V2 and not (legacy_archive and schema == SCHEMA):
+        raise ValueError("unsupported recipe format; a 24-coefficient zve10-look/2 recipe is required")
+    if (schema == SCHEMA_V2) != ("coef24" in obj):
+        raise ValueError("coef24 is required for zve10-look/2 and forbidden in zve10-look/1")
     look_id = obj.get("id")
     name = obj.get("name")
     if not isinstance(look_id, str) or not isinstance(name, str) or "\0" in look_id + name:
@@ -44,7 +57,7 @@ def validate_recipe(obj: dict) -> dict:
         raise ValueError("matrix must be 9 int16 in [-4096, 4096]")
 
     coef = obj.get("coef")
-    if not isinstance(coef, list) or len(coef) != 8 or not all(type(x) is int and lo <= x <= hi for x, (lo, hi) in zip(coef, [(-256, 255)] * 4 + [(0, 255)] * 4)):
+    if schema == SCHEMA and (not isinstance(coef, list) or len(coef) != 8 or not all(type(x) is int and lo <= x <= hi for x, (lo, hi) in zip(coef, [(-256, 255)] * 4 + [(0, 255)] * 4))):
         raise ValueError("coef must contain four signed 9-bit and four unsigned 8-bit values")
 
     gamma = obj.get("gamma96")
@@ -79,12 +92,11 @@ def validate_recipe(obj: dict) -> dict:
         raise ValueError("defaults out of Gen-4 ZV-1M2 range")
 
     canonical = {
-        "schema": SCHEMA,
+        "schema": schema,
         "id": look_id,
         "name": name,
         "revision": rev,
         "matrix": mat,
-        "coef": coef,
         "gamma96": gamma,
         "grid_enabled": grid_enabled,
         "grid_1620": grid if grid_enabled else [],
@@ -97,6 +109,20 @@ def validate_recipe(obj: dict) -> dict:
             "strength10": str10,
         },
     }
+    if schema == SCHEMA:
+        canonical["coef"] = coef
+    else:
+        coef24 = obj["coef24"]
+        if not isinstance(coef24, list) or len(coef24) != 24 or not all(
+            type(x) is int and -32768 <= x <= 32767 for x in coef24
+        ):
+            raise ValueError("coef24 must contain 24 signed int16 values in base/delta1/delta2 order")
+        canonical["coef24"] = coef24
+        for i, base in enumerate(coef24[:8]):
+            low, high = (-32640, 32640) if i < 4 else (-32768, 32512)
+            if any(not low <= value <= high for value in
+                   (base, base + coef24[8+i], base + coef24[16+i])):
+                raise ValueError(f"coef24 endpoint {i + 1} overflows with camera correction")
     payload_bytes = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
     canonical["payload_sha256"] = hashlib.sha256(payload_bytes).hexdigest()
     return canonical
@@ -113,13 +139,15 @@ def format_zvelook(rec: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def pack_recipe_entry(recipe: dict) -> bytes:
-    """Pack a validated recipe into fixed-size binary entry (2156 bytes) for camera runtime."""
-    r = validate_recipe(recipe)
+def pack_recipe_entry(recipe: dict, version: int = 2) -> bytes:
+    """Pack a validated recipe into versioned binary entry for camera runtime."""
+    r = validate_recipe(recipe, legacy_archive=version == 1)
     id_b = r["id"].encode("utf-8")[:31].ljust(32, b"\x00")
     name_b = r["name"].encode("utf-8")[:63].ljust(64, b"\x00")
     d = r["defaults"]
-    flags = 1 if r["grid_enabled"] else 0
+    if version not in (1, 2) or (version == 1 and "coef24" in r):
+        raise ValueError("recipe requires a version 2 bundle")
+    flags = int(r["grid_enabled"]) | (2 if "coef24" in r else 0)
     hdr = struct.pack(
         "<32s64sIIbbbbBB2x",
         id_b, name_b, r["revision"], flags,
@@ -127,11 +155,13 @@ def pack_recipe_entry(recipe: dict) -> bytes:
         d["fade"], d["strength10"],
     )
     mat_b = struct.pack("<9h2x", *r["matrix"])
-    coef_b = struct.pack("<8h", *r["coef"])
+    coef_b = struct.pack("<8h", *r["coef"]) if version == 1 else bytes(16)
     gam_b = struct.pack("<96I", *r["gamma96"])
     grid_vals = r["grid_1620"] if r["grid_enabled"] else [0] * NUM_GRID
     grid_b = struct.pack("<405I", *grid_vals)
     body = hdr + mat_b + coef_b + gam_b + grid_b
+    if version == 2:
+        body += struct.pack("<24h", *r["coef24"])
     crc = zlib.crc32(body) & 0xFFFFFFFF
     return body + struct.pack("<I", crc)
 
@@ -143,9 +173,40 @@ def pack_bundle(recipes: list[dict]) -> bytes:
     if len({r["id"] for r in validated}) != len(validated):
         raise ValueError("duplicate look ID")
     entries = [pack_recipe_entry(r) for r in validated]
-    hdr = struct.pack("<8sIII", BUNDLE_MAGIC, 1, len(entries), BUNDLE_ENTRY_SIZE)
+    hdr = struct.pack("<8sIII", BUNDLE_MAGIC, 2, len(entries), BUNDLE_ENTRY_SIZE_V2)
     body = hdr + b"".join(entries)
     return body + struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
+
+
+def upgrade_legacy_bundle(raw: bytes) -> list[dict]:
+    """Convert historical v1 on the host at the archived reference T."""
+    if len(raw) < 24:
+        raise ValueError("invalid v1 bundle header")
+    magic, version, count, stride = struct.unpack_from("<8sIII", raw)
+    if ((magic, version, stride) != (BUNDLE_MAGIC, 1, BUNDLE_ENTRY_SIZE) or
+            not 1 <= count <= MAX_DYN_LOOKS or len(raw) != 24 + count * stride or
+            zlib.crc32(raw[:-4]) != struct.unpack_from("<I", raw, len(raw) - 4)[0]):
+        raise ValueError("invalid v1 bundle header, length or CRC")
+    recipes = []
+    for slot in range(count):
+        start = 20 + slot * stride
+        entry = raw[start:start + stride]
+        ident, name, revision, flags, *adjust = struct.unpack_from("<32s64sIIbbbbBB2x", entry)
+        recipe = {
+            "schema": SCHEMA, "id": ident.rstrip(b"\0").decode(),
+            "name": name.rstrip(b"\0").decode(), "revision": revision,
+            "matrix": list(struct.unpack_from("<9h", entry, 112)),
+            "coef": list(struct.unpack_from("<8h", entry, 132)),
+            "gamma96": list(struct.unpack_from("<96I", entry, 148)),
+            "grid_enabled": bool(flags & 1),
+            "grid_1620": list(struct.unpack_from("<405I", entry, 532)) if flags & 1 else [],
+            "defaults": dict(zip(("contrast", "highlights", "shadows", "saturation", "fade", "strength10"), adjust)),
+        }
+        if pack_recipe_entry(recipe, version=1) != entry:
+            raise ValueError(f"invalid v1 entry at slot {slot + 1}")
+        recipes.append(validate_recipe(dict(recipe, schema=SCHEMA_V2,
+                                            coef24=static_coef24(recipe["coef"]))))
+    return recipes
 
 
 def export_from_fl4_header(fl4_h: Path, out_dir: Path) -> list[Path]:
@@ -176,12 +237,12 @@ def export_from_fl4_header(fl4_h: Path, out_dir: Path) -> list[Path]:
     for i, ((name, mat), (_, coef)) in enumerate(zip(mats, coefs)):
         is_grid = name in ("ST", "PT", "NT", "VV")
         rec = validate_recipe({
-            "schema": SCHEMA,
+            "schema": SCHEMA_V2,
             "id": f"zv1m2-{name.lower()}",
             "name": name,
             "revision": 1,
             "matrix": mat,
-            "coef": coef,
+            "coef24": static_coef24(coef),
             "gamma96": fl_g if name == "FL" else stock_g,
             "grid_enabled": is_grid,
             "grid_1620": grid_30004 if is_grid else [],

@@ -21,6 +21,8 @@ def install_locked(camera, payloads, replace_bundle, skip_preload):
     paths = {name: f"{DEVICE_DIR}/{name}" for name in FILES}
     config = f"{DEVICE_DIR}/zvc.cfg"
     protected = {config: camera.digest(config)}
+    if payloads[BUNDLE].startswith(b"ZVLOOK01\x02\0\0\0"):
+        replace_bundle = True
     if not replace_bundle and (checksum := camera.digest(paths[BUNDLE])) is not None:
         protected[paths[BUNDLE]] = checksum
     previous = {

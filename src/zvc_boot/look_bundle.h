@@ -6,7 +6,9 @@
 #define ZVC_LOOK_PATH "/setting/zvc/zve10_looks.bin"
 #define BUNDLE_HEADER 20u
 #define BUNDLE_ENTRY 2156u
-#define BUNDLE_MAX (BUNDLE_HEADER + ZVC_VISIBLE_LOOKS * BUNDLE_ENTRY + 4u)
+#define BUNDLE_ENTRY_V2 2204u
+#define ZVC_BUNDLE_NEEDS_24 (-93)
+#define BUNDLE_MAX (BUNDLE_HEADER + ZVC_VISIBLE_LOOKS * BUNDLE_ENTRY_V2 + 4u)
 
 static inline void zvc_copy(void *dst, const void *src, u32 n)
 {
@@ -68,36 +70,64 @@ static inline int zvc_entry_text(const uint8_t *src, u32 size, char *short_name)
 static inline void zvc_decode_entry(const uint8_t *e, u32 slot, ZvcLookSlotPacket *pkt)
 {
     pkt->slot_idx = slot;
-    pkt->grid_enabled = zvc_le32(e + 100);
+    pkt->grid_enabled = zvc_le32(e + 100) & 1u;
     pkt->pad0 = 0;
     zvc_copy(pkt->matrix, e + 112, sizeof(pkt->matrix));
-    zvc_copy(pkt->coef, e + 132, sizeof(pkt->coef));
+    for (u32 i = 0; i < 8; i++)
+        pkt->coef[i] = 0;
     zvc_copy(pkt->gamma96, e + 148, sizeof(pkt->gamma96));
     zvc_copy(pkt->grid1620, e + 532, sizeof(pkt->grid1620));
 }
 
+static inline u32 zvc_bundle_packet(const uint8_t *bytes, u32 slot, ZvcLookSlotPacket24 *pkt)
+{
+    u32 stride = zvc_le32(bytes + 16);
+    const uint8_t *e = bytes + BUNDLE_HEADER + slot * stride;
+    zvc_decode_entry(e, slot, &pkt->fixed);
+    zvc_copy(pkt->coef24, e + BUNDLE_ENTRY - 4, sizeof(pkt->coef24));
+    return sizeof(*pkt);
+}
+
+static inline u32 zvc_bundle_stride(const uint8_t *header, u32 size)
+{
+    if (size < BUNDLE_HEADER + 4u || size > BUNDLE_MAX ||
+        !zvc_bytes_equal(header, "ZVLOOK01", 8))
+        return 0;
+    u32 version = zvc_le32(header + 8);
+    u32 count = zvc_le32(header + 12);
+    u32 stride = zvc_le32(header + 16);
+    if (!count || count > ZVC_VISIBLE_LOOKS ||
+        !((version == 1 && stride == BUNDLE_ENTRY) ||
+          (version == 2 && stride == BUNDLE_ENTRY_V2)) ||
+        size != BUNDLE_HEADER + count * stride + 4u)
+        return 0;
+    return stride;
+}
+
 static inline int zvc_parse_bundle(const uint8_t *bytes, int size, LvState *view, u32 *digest)
 {
-    if (size < (int)(BUNDLE_HEADER + 4u) || size > (int)BUNDLE_MAX ||
-        !zvc_bytes_equal(bytes, "ZVLOOK01", 8))
+    u32 stride = zvc_bundle_stride(bytes, (u32)size);
+    if (!stride)
         return -22;
     u32 count = zvc_le32(bytes + 12);
-    if (zvc_le32(bytes + 8) != 1 || !count || count > ZVC_VISIBLE_LOOKS ||
-        zvc_le32(bytes + 16) != BUNDLE_ENTRY || (u32)size != BUNDLE_HEADER + count * BUNDLE_ENTRY + 4)
-        return -22;
     *digest = zvc_le32(bytes + size - 4);
     if (zvc_crc32(bytes, (u32)size - 4) != *digest)
         return -22;
+    if (stride == BUNDLE_ENTRY)
+        return ZVC_BUNDLE_NEEDS_24;
 
     view->magic = LUT_MAGIC;
     view->num_slots = count + 1;
     view->adjust[0].strength10 = 10;
     for (u32 i = 1; i <= count; i++) {
-        const uint8_t *e = bytes + BUNDLE_HEADER + (i - 1) * BUNDLE_ENTRY;
-        if (zvc_crc32(e, BUNDLE_ENTRY - 4) != zvc_le32(e + BUNDLE_ENTRY - 4) ||
+        const uint8_t *e = bytes + BUNDLE_HEADER + (i - 1) * stride;
+        u32 flags = zvc_le32(e + 100);
+        if (zvc_crc32(e, stride - 4) != zvc_le32(e + stride - 4) ||
             zvc_entry_text(e, 32, 0) || zvc_entry_text(e + 32, 64, view->look_names[i]) ||
-            !zvc_le32(e + 96) || zvc_le32(e + 100) > 1 || e[110] || e[111] || e[130] || e[131])
+            !zvc_le32(e + 96) || flags > 3u || e[110] || e[111] || e[130] || e[131])
             return -22;
+        if (!(flags & 2u))
+            return ZVC_BUNDLE_NEEDS_24;
         zvc_copy(view->look_ids[i], e, ZVC_LOOK_ID_BYTES);
         for (u32 j = 1; j < i; j++)
             if (zvc_id_equal(view->look_ids[j], view->look_ids[i]))
@@ -112,9 +142,18 @@ static inline int zvc_parse_bundle(const uint8_t *bytes, int size, LvState *view
         for (u32 j = 0; j < 9; j++)
             if (pkt.matrix[j] < -4096 || pkt.matrix[j] > 4096)
                 return -22;
-        for (u32 j = 0; j < 8; j++)
-            if (pkt.coef[j] < (j < 4 ? -256 : 0) || pkt.coef[j] > 255)
-                return -22;
+        for (u32 j = 0; j < 8; j++) {
+            const uint8_t *raw = e + BUNDLE_ENTRY - 4;
+            int base = (int16_t)(raw[2 * j] | raw[2 * j + 1] << 8);
+            int low = j < 4 ? -32640 : -32768;
+            int high = j < 4 ? 32640 : 32512;
+            for (u32 group = 0; group < 3; group++) {
+                u32 at = 16 * group + 2 * j;
+                int v = base + (group ? (int16_t)(raw[at] | raw[at + 1] << 8) : 0);
+                if (v < low || v > high)
+                    return -22;
+            }
+        }
         for (u32 j = 0; j < 96; j++)
             if (pkt.gamma96[j] > 1023 || (j && pkt.gamma96[j] < pkt.gamma96[j - 1]))
                 return -22;
