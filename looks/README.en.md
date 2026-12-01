@@ -2,7 +2,7 @@
 
 [中文](README.md) | English
 
-All six bundles use the 24-coefficient chroma format introduced in v0.3.0 (reusing the camera's native dynamic chroma pipeline for better color behavior across white balance/lighting and adjustments, so **they are not cross-compatible with `v0.2.x` and earlier 8-coefficient bundles**). Copy the BIN files you want to `ZVC/` at the root of your SD card, then import one from the camera's Custom menu. [SD import guide](../docs/sd-update.en.md)
+All six bundles use the 24-coefficient chroma format introduced in v0.3.0, upgraded from the previous 8-coefficient format (8 base coefficients plus two dynamic correction groups, reusing the camera's native dynamic chroma pipeline for better color behavior across white balance/lighting and adjustments, so **they are not cross-compatible with `v0.2.x` and earlier 8-coefficient bundles**). Copy the BIN files you want to `ZVC/` at the root of your SD card, then import one from the camera's Custom menu. [SD import guide](../docs/sd-update.en.md)
 
 | Download | Contents |
 | --- | --- |
