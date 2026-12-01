@@ -2,9 +2,11 @@
 
 [中文](install.md) | English
 
-For **first-generation Sony ZV-E10 (ILCE-ZVE10)** running firmware **2.02** or **2.03**. A user on 2.03 installed the plugin, verified the files by readback, and reported successful activation of the Custom menu after following the WBI guide. [On-camera report](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
+For **first-generation Sony ZV-E10 (ILCE-ZVE10)** running firmware **2.02** (`terminal` backend) or **2.03** (`jiritsu` backend). Both firmware versions are verified on-device for installation and Custom menu activation. [2.03 on-camera report](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
 
-The commands below use Windows PowerShell (macOS / Linux users can follow [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to start the matching firmware session, then run `tools/install.py` with the same arguments). Before upgrading an existing installation, back up the current components and custom looks. Installation and upgrades deploy the bundled 18 looks. The installer backs up the current bundle before replacing it.
+The commands below use Windows PowerShell (macOS / Linux users can follow [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to start the matching firmware session, then run `tools/install.py` with the same arguments).
+
+**Upgrading replaces the active custom look bundle with the included default 18 looks, including any bundle previously imported from SD.** Back up the installed files and active bundle to your computer and verify their hashes before upgrading. The installer also saves a copy on the camera before replacing it.
 
 The installer modifies the camera's startup preload configuration. Plugin errors can cause menu crashes, reboot loops, or failure to boot normally. Verify your backup before starting and read the [recovery guide](recovery.en.md).
 
@@ -44,7 +46,7 @@ At the client prompt, run `cat /version.txt`. Continue **only** if it matches th
 
 ## 2. Back up and verify the release payloads
 
-- **Full eMMC system backup (strongly recommended)**: If you have not yet backed up this camera, use [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to perform a two-pass raw eMMC backup of the user area and B0/B1 and verify the hashes before making any changes.
+- **Full eMMC system backup (strongly recommended)**. If you already have a complete [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) backup from this same camera, verify the user area and B0/B1 backup files against their checksum records and reuse them. For a first backup, follow the toolkit guide to read each region twice and verify the hashes.
 - **Cameras with 5 GHz Wi-Fi Unlock installed**: You can install this plugin directly. The two projects touch completely disjoint targets (this plugin never modifies `CautionConfig.so`, Backup properties, or `/usr`), so installing or removing it will not affect 5 GHz Wi-Fi.
 - Save the original contents of `/etc/ld.so.preload` on your PC (or note that the file does not exist). If upgrading, also back up `/setting/zvc/` payloads, `zve10_looks.bin`, and `zvc.cfg`, and confirm the backup files/hashes.
 - `prebuilt/manifest.json` records the byte length and SHA-256 of all six release files. Run from the repository root to verify all six match before installing:

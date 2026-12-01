@@ -55,7 +55,7 @@ IMAGES = {
     "lut_view.bin": BUILD / "lut_view/build/lut_view.bin",
 }
 GATES = (0x861EE8, 0x86292C, 0x8CE9A4, 0x8CD3F0, 0x8CC110, 0x862284,
-         0x86126A, 0xA8B278, 0xA8B2F8)
+         0xA8AFD8, 0xA8B278, 0xA8B2F8)
 SELECT = 0x7E5D
 CATALOG = 0x7E5E
 LOAD = 0x7E5C
@@ -764,11 +764,13 @@ def test_public_recipe_payload():
     from test_fl4_arm import KernelReplay
 
     bundle = read_install_set()["zve10_looks.bin"]
-    entry_size = struct.unpack_from("<I", bundle, 16)[0]
-    look_offset = 20 + 9 * entry_size
-    look = bundle[look_offset:look_offset + entry_size]
-    look_id = look[:32].split(b"\0", 1)[0].decode()
-    assert look_id == "fuji-nc"
+    count, entry_size = struct.unpack_from("<II", bundle, 12)
+    look_id = "fuji-nc"
+    entries = [bundle[offset:offset + entry_size]
+               for offset in range(20, 20 + count * entry_size, entry_size)]
+    matches = [entry for entry in entries if entry[:32].split(b"\0", 1)[0] == look_id.encode()]
+    assert len(matches) == 1, f"Expected one {look_id} entry in the default bundle"
+    look = matches[0]
     cfg = pack_config(look_id, look_id, (0, 0, 0, 0, 0, 10))
     boot = Boot(bundle, cfg)
     kernel = KernelReplay(boot, dynamic_chroma=True)
@@ -845,6 +847,8 @@ def test():
     assert good.applied == [(1, 4 | 13 << 5 | 9 << 10 | 10 << 15 | 2 << 20 | 3 << 24)]
     assert len(good.working) == 2
     assert all(good.memory[x:x + 4] != ORIGINAL[x:x + 4] for x in GATES)
+    assert good.memory[0x86126A:0x86126C] == b"\x01\x23"
+    assert good.memory[0xA8AFD4:0xA8AFDC] == struct.pack("<II", 0x020CC146, 0x020CC146)
     assert struct.unpack_from("<I", good.files[DATA + "boot.guard"], 12)[0] == 0
 
     manifest = json.loads((BUILD / "lut_view/build/manifest.json").read_text())
@@ -867,6 +871,10 @@ def test():
         fault = Boot(bundle, cfg, fail_write=i)
         assert fault.run() != 0 and not fault.stopped, (i, fault.logs)
         assert bytes(fault.memory) == ORIGINAL and fault.applied == [], i
+    for offset in (0x86126A, 0xA8AFD4, 0xA8AFD8):
+        bad = Boot(bundle, cfg)
+        bad.memory[offset] ^= 1
+        assert bad.run() != 0 and not bad.kmod and not bad.writes, offset
     partial = Boot(bundle, cfg, fail_load=1)
     assert partial.run() != 0 and not partial.working and partial.sealed is None
     assert bytes(partial.memory) == ORIGINAL and not partial.applied and not partial.stopped

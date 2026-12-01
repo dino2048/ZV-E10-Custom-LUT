@@ -2,49 +2,64 @@
 
 [中文](README.md) | English
 
-All three bundles use the 24-coefficient chroma format. Copy the BIN files you want to `ZVC/` at the root of your SD card and select one in the camera menu. [SD import guide](../docs/sd-update.en.md)
+All six bundles use the 24-coefficient chroma format introduced in v0.3.0 (reusing the camera's native dynamic chroma pipeline for better color behavior across white balance/lighting and adjustments, so **they are not cross-compatible with `v0.2.x` and earlier 8-coefficient bundles**). Copy the BIN files you want to `ZVC/` at the root of your SD card, then import one from the camera's Custom menu. [SD import guide](../docs/sd-update.en.md)
 
-- **[default-18.bin](bundles/default-18.bin)** (Default 18-in-1 bundle): 8 dynamic Sony looks, 8 Fujifilm looks fitted to RFCEX, and 2 Ricoh GR looks. Installation and upgrades deploy this bundle.
-- **[sony-complete-10.bin](bundles/sony-complete-10.bin)** (10-look Sony bundle): ZV-1 II ST, PT, NT, VV, VV2, FL, IN, and SH, plus FX2-derived FL2 and FL3.
-- **[fuji-rfcex-12.bin](bundles/fuji-rfcex-12.bin)** (12-look Fujifilm bundle): Includes the 8 Fujifilm looks above plus `RealaAce`, `Eterna`, `BleachBypass`, and pure-monochrome `Acros`.
+| Download | Contents |
+| --- | --- |
+| [default-18-film.bin](bundles/default-18-film.bin) | 18 default looks grouped by brand, including Leica M9 Standard and four film looks |
+| [sony-complete-10.bin](bundles/sony-complete-10.bin) | Full set of 10 Sony looks |
+| [fuji-complete-12.bin](bundles/fuji-complete-12.bin) | Full set of 12 Fujifilm looks |
+| [ricoh-gr3-6.bin](bundles/ricoh-gr3-6.bin) | Six Ricoh GR III looks |
+| [kodak-film-14.bin](bundles/kodak-film-14.bin) | 14 Kodak film looks, nine color and five monochrome |
+| [leica-looks-12.bin](bundles/leica-looks-12.bin) | 12 Leica looks from the M series and D-Lux 7 |
 
-Fujifilm and Ricoh color looks use their fitted base chroma and the two dynamic correction groups from the ZV-E10 factory Standard style. Acros retains its monochrome chroma. The fit scores below refer to the original training reference state.
+**The installer includes the default 18. Upgrading replaces the active custom look bundle, including any bundle imported from SD.** Back up the active bundle before upgrading. [Installation and upgrades](../docs/install.en.md)
 
-## 1. Default 18-in-1 bundle (`default-18.bin`)
+## Default 18 looks
 
-The Fujifilm color grids were refitted using the [nonlinear chroma response reported in issue #4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4). The table gives offline mean and P95 ΔE00 values from this model on 17,343 patches from the same synthetic chart, with RFCEX output as the reference. Initial camera testing found a weaker cyan cast in Classic Neg. On-camera results for the other looks remain pending. [Refit method](../training/README.en.md#reproduce-the-fujifilm-preset-grid-refit)
+| Slots | Brand | In-camera names |
+| --- | --- | --- |
+| 01–05 | Sony | `FL`, `FL2`, `FL3`, `IN`, `PT` |
+| 06–11 | Fujifilm | `Provia`, `Classic Chrome`, `Classic Neg.`, `Reala Ace`, `Nostalgic Neg.`, `Acros` |
+| 12–13 | Ricoh | `GR Positive Film`, `GR Negative Film` |
+| 14 | Leica | `Leica M9 Standard` |
+| 15–17 | Kodak | `Kodak Portra 400`, `Kodak Gold 200`, `Kodak 2383` |
+| 18 | CineStill | `CineStill 800T` |
 
-| Slot | Look | Style / target source | Offline test (mean / P95 ΔE00) |
-| --- | --- | --- | ---: |
-| 01 | `ZV-1 II ST` | Sony ZV-1 II Standard | — |
-| 02 | `PT` | Sony-style recipe | — |
-| 03 | `NT` | Sony-style recipe | — |
-| 04 | `FL` | Sony-style recipe | — |
-| 05 | `FL2` | Sony-style recipe | — |
-| 06 | `FL3` | Sony-style recipe | — |
-| 07 | `IN` | Sony-style recipe | — |
-| 08 | `SH` | Sony-style recipe | — |
-| 09 | `ClassicChrome` | Fujifilm (RFCEX target) | 1.22 / 3.50 |
-| 10 | `ClassicNeg` | Fujifilm (RFCEX target) | 1.94 / 6.20 |
-| 11 | `NostalgicNeg` | Fujifilm (RFCEX target) | 1.56 / 3.76 |
-| 12 | `Astia` | Fujifilm (RFCEX target) | 1.88 / 7.03 |
-| 13 | `Velvia` | Fujifilm (RFCEX target) | 2.35 / 7.01 |
-| 14 | `ProNegHi` | Fujifilm (RFCEX target) | 1.75 / 6.18 |
-| 15 | `ProNegStd` | Fujifilm (RFCEX target) | 1.61 / 5.38 |
-| 16 | `Provia` | Fujifilm (RFCEX target) | 1.90 / 6.69 |
-| 17 | `GR_Positive` | Ricoh GR (Adobe DCP target) | — |
-| 18 | `GR_Negative` | Ricoh GR (Adobe DCP target) | — |
+## Full Sony and Fujifilm bundles
 
-## 2. 12-look Fujifilm bundle (`fuji-rfcex-12.bin`)
+- **Sony** — `ZV-1 II ST`, `PT`, `NT`, `VV`, `VV2`, `FL`, `IN`, and `SH` from the ZV-1 II, plus FX2-derived `FL2` and `FL3`.
+- **Fujifilm** — `ClassicChrome`, `ClassicNeg`, `NostalgicNeg`, `Astia`, `Velvia`, `ProNegHi`, `ProNegStd`, `Provia`, `RealaAce`, `Eterna`, `BleachBypass`, and `Acros`. The color looks use Fujifilm RAW FILE CONVERTER EX output as their target. [Grid refit method](../training/README.en.md#reproduce-the-fujifilm-preset-grid-refit)
 
-Slots 01–08 match slots 09–16 of the default bundle; slots 09–12 add:
+<details>
+<summary>Offline scores for the Fujifilm grid refit</summary>
 
-| Slot | Look | Notes | Offline test (mean / P95 ΔE00) |
-| --- | --- | --- | ---: |
-| 01–08 | `ClassicChrome` … `Provia` | Same as default bundle slots 09–16 | See above |
-| 09 | `RealaAce` | Fujifilm (RFCEX target) | 1.73 / 4.48 |
-| 10 | `Eterna` | Fujifilm (RFCEX target) | 1.28 / 3.71 |
-| 11 | `BleachBypass` | Fujifilm (RFCEX target) | 1.42 / 3.94 |
-| 12 | `Acros` | Existing monochrome recipe (equal-row matrix, zero chroma) | — |
+The Fujifilm color grids were refitted using the [nonlinear chroma response reported in issue #4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4). The model was evaluated on 17,343 patches from the same synthetic chart, with RFCEX output as the reference. Initial camera testing found a weaker cyan cast in Classic Neg.
 
-Brand names such as Sony, Fujifilm, and Ricoh are used solely to describe style references; the fitted recipes are provided by this project. Project code is licensed under [GPL-3.0](../LICENSE); third-party look data remains subject to its respective terms.
+| Slot in the full Fujifilm bundle | Look | ΔE00 mean / P95 |
+| --- | --- | ---: |
+| 01 | `ClassicChrome` | 1.22 / 3.50 |
+| 02 | `ClassicNeg` | 1.94 / 6.20 |
+| 03 | `NostalgicNeg` | 1.56 / 3.76 |
+| 04 | `Astia` | 1.88 / 7.03 |
+| 05 | `Velvia` | 2.35 / 7.01 |
+| 06 | `ProNegHi` | 1.75 / 6.18 |
+| 07 | `ProNegStd` | 1.61 / 5.38 |
+| 08 | `Provia` | 1.90 / 6.69 |
+| 09 | `RealaAce` | 1.73 / 4.48 |
+| 10 | `Eterna` | 1.28 / 3.71 |
+| 11 | `BleachBypass` | 1.42 / 3.94 |
+| 12 | `Acros` | — |
+
+</details>
+
+## Film look sources
+
+- **13 Kodak looks and CineStill 800T** use sRGB LUTs from GlassMeter by Glass Works (glass-works.ai). The adaptations refit color and contrast to the ZV‑E10 matrix, chroma, gamma, and grid. [Source project](https://github.com/TrondW/glassmeter-film-looks/tree/6a65ee016120d6fc3e17219c8a7d7a1d187abd90) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- **Kodak 2383** was fitted to Luttie Kodak 2383 Print. [Source look](https://luttie.app/luts/kodak-2383)
+- **Leica M9 Standard, M9 Embedded, and M10-R Standard** use references from Erlla’s Sony A7 IV look library. [A7 IV project](https://github.com/Erlla/sony-a7m4-custom-firmware)
+- **Six Ricoh GR III looks, Leica M8, and D-Lux 7** were fitted to Adobe Camera Matching profiles.
+
+Newly fitted color looks use their fitted base chroma and the two dynamic correction groups from the ZV‑E10 factory Standard style.
+
+Brand and film names identify the style references. Project code is licensed under [GPL-3.0](../LICENSE), and third-party look data remains subject to its respective terms.

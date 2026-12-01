@@ -560,7 +560,9 @@ static const u8 orig_cur[] = {0x98,0xb5,0x0c,0x46,0x00,0xaf,0x06,0x2a};
 static const u8 orig_value[] = {0xda,0xf8,0x00,0x30};
 static const u8 orig_popup_draw[] = {0xff,0xf7,0x12,0xfa};
 static const u8 orig_popup_confirm[] = {0xfe,0xf7,0x2e,0xfa};
-static const u8 orig_hide[] = {0x01,0x23};
+static const u8 orig_bg_visible[] = {0x01,0x23};
+static const u8 tab_bg_six[] = {0x46,0xc1,0x0c,0x02};
+static const u8 orig_tab_bg_seven[] = {0x44,0xcb,0x05,0x02};
 static const u8 zero8[8];
 static const Gate gates[] = {
     {0x861EE8u, sizeof(orig_set), orig_set}, {0x86292Cu, sizeof(orig_ent), orig_ent},
@@ -568,7 +570,9 @@ static const Gate gates[] = {
     {0x8CC110u, sizeof(orig_cur), orig_cur}, {0x862284u, sizeof(orig_value), orig_value},
     {0x88D99Cu, sizeof(orig_popup_draw), orig_popup_draw},
     {0x3038EEu, sizeof(orig_popup_confirm), orig_popup_confirm},
-    {0x86126Au, sizeof(orig_hide), orig_hide},
+    {0x86126Au, sizeof(orig_bg_visible), orig_bg_visible},
+    {0xA8AFD4u, sizeof(tab_bg_six), tab_bg_six},
+    {0xA8AFD8u, sizeof(orig_tab_bg_seven), orig_tab_bg_seven},
     {0xA8B278u, sizeof(zero8), zero8}, {0xA8B2F8u, sizeof(zero8), zero8},
 };
 
@@ -610,7 +614,6 @@ static int install_ui(long fd, u32 view, u32 libobj, u32 preload)
     u32 cave = view + 0xA6EA30u;
     u32 lv_base = cave + 0x1400u;
     static const u8 rect7[] = {0x15,0x02,0,0,0x5b,0,0x42,0};
-    static const u8 hide[] = {0,0x23};
     bind_images(view, libobj, cave, lv_base);
     int sd = bind_sd_update(fd, view, libobj, cave, lv_base, preload);
     if (sd < 0 ||
@@ -618,7 +621,8 @@ static int install_ui(long fd, u32 view, u32 libobj, u32 preload)
         journal_write(fd, lv_base, lv_img, LV_SIZE) ||
         journal_write(fd, view + 0xA8B278u, rect7, sizeof(rect7)) ||
         journal_write(fd, view + 0xA8B2F8u, rect7, sizeof(rect7)) ||
-        journal_write(fd, view + 0x86126Au, hide, sizeof(hide)) ||
+        /* Reuse the Sony header whose dividers align with the tab icons. */
+        journal_write(fd, view + 0xA8AFD8u, tab_bg_six, sizeof(tab_bg_six)) ||
         install_value_branch(fd, view + 0x862284u, lv_base + LV_OFF_VALUE) ||
         (sd && (install_value_branch(fd, view + 0x88D99Cu, cave + DA_OFF_POPUP_DRAW) ||
                 install_value_branch(fd, view + 0x3038EEu, cave + DA_OFF_POPUP_CONFIRM))) ||

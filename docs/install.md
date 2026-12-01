@@ -2,9 +2,11 @@
 
 中文 | [English](install.en.md)
 
-适用于 Sony ZV-E10 一代（ILCE-ZVE10），机身固件 **2.02** 或 **2.03**。2.03 已有用户完成实机安装和文件回读，并报告按 WBI 指引处理后成功激活「自定义」菜单。 [实机反馈](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
+适用于 Sony ZV-E10 一代（ILCE-ZVE10），支持机身固件 **2.02**（`terminal` 后端）与 **2.03**（`jiritsu` 后端），两版固件均已通过实机安装与菜单激活验证。 [2.03 实机反馈](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
 
-下面以 Windows PowerShell 为例（macOS / Linux 用户可按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 说明启动对应固件的会话，再用相同参数运行 `tools/install.py`）。更新已有安装前，先备份现有组件和自定义滤镜。安装和升级都会装入随附的默认 18 款，升级前会备份当前滤镜包。
+下面以 Windows PowerShell 为例（macOS / Linux 用户可按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 说明启动对应固件的会话，再用相同参数运行 `tools/install.py`）。
+
+**升级会用随附的默认 18 款覆盖相机当前的自定义滤镜包，包括之前从 SD 卡导入的包。** 升级前请将现有组件和滤镜包备份到电脑并核对哈希。安装器也会在相机上备份被替换的包。
 
 安装器会修改相机的开机加载配置。插件运行异常可能导致菜单崩溃、反复重启或无法正常启动。开始前请确认备份可用，并查看[停用与恢复步骤](recovery.md)。
 
@@ -44,7 +46,7 @@ $session = 'C:\zve10\sessions\custom-lut-install'
 
 ## 2. 备份并核对安装包
 
-- **整机系统备份（强烈建议）**：如果这台相机之前尚未做过完整备份，建议先按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 说明对本机 eMMC 用户区和 B0/B1 各读取两遍并核对哈希，作为最终恢复兜底。
+- **整机 eMMC 备份（强烈建议）**。同一台相机已有 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 的完整备份时，核对用户区和 B0/B1 的备份文件与校验记录后即可复用。首次备份按 Toolkit 指南将这三个区域各读取两遍并核对哈希。
 - **已装过 5GHz Wi-Fi 解锁的相机**：可直接安装本插件，二者修改范围完全不重叠（本插件不碰 `CautionConfig.so`、Backup 属性或 `/usr`），安装或卸载均不会影响 5GHz Wi-Fi 功能。
 - 在电脑上保留 `/etc/ld.so.preload` 的原始内容，若文件不存在也记录下来。已有安装时另存 `/setting/zvc/` 中的组件、`zve10_looks.bin` 和 `zvc.cfg`。用读回的文件或哈希确认备份可用。
 - `prebuilt/manifest.json` 记录六个发行文件的字节数和 SHA-256。安装前，在本仓库根目录核对六项均匹配。

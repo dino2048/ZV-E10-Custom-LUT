@@ -58,7 +58,7 @@ class ReleaseTest(unittest.TestCase):
 
     def test_factory_pack_crcs(self):
         data = (ROOT / "prebuilt/zve10_looks.bin").read_bytes()
-        self.assertEqual(data, (ROOT / "looks/bundles/default-18.bin").read_bytes())
+        self.assertEqual(data, (ROOT / "looks/bundles/default-18-film.bin").read_bytes())
         magic, version, count, stride = struct.unpack_from("<8sIII", data)
         self.assertEqual((magic, version, count, stride), (b"ZVLOOK01", 2, 18, 2204))
         self.assertEqual(len(data), 20 + count * stride + 4)

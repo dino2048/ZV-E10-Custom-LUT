@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>In-camera custom looks for the first-generation Sony ZV-E10 (firmware 2.02 / 2.03)</strong><br>
-  Live-view preview · Straight-out-of-camera JPEGs · SD card import
+  Live-view preview · Straight-out-of-camera JPEGs · SD card import · Windows &amp; macOS installer
 </p>
 
 <p align="center">
@@ -30,11 +30,11 @@
 - 🎨 **Four hardware imaging parameter groups**: A 3×3 matrix, a 24-coefficient chroma recipe, 96-node preview/still Gamma curves, and a 5×9×9 color grid. The camera computes the eight effective chroma values from the shooting state.
 - 🎛️ **Native controls and seven per-look adjustments**: The list holds up to 18 looks plus Off (`关闭 LUT`), supports UTF-8 names and stable `look_id` values, and saves adjustments independently for each look.
 - 💾 **SD card hot import**: Place multiple bundles in `ZVC/` on an SD card and choose one from the native popup. Supports read-only FAT32 access and exFAT parsing. [SD import guide](docs/sd-update.en.md)
-- 📦 **Three preset bundles**: The installer includes the default 18 looks. The 10-look Sony and 12-look Fujifilm bundles are available for SD import. [Preset bundles](looks/README.en.md)
+- 📦 **Six preset bundles**: The installer includes the default 18 looks. Full Sony (10), Fujifilm (12), Ricoh GR III (6), Kodak film (14), and Leica (12) bundles are available for SD import. [Preset bundles](looks/README.en.md)
 
 ## 🆕 Recent updates
 
-- **`v0.3.0`**: All filter bundles use the 24-coefficient format. Dynamic chroma stays active as you adjust strength and saturation. Upgrades install the refreshed default 18-look bundle, with 10-look Sony and 12-look Fujifilm bundles available separately. SD import hides legacy and mixed-format bundles and puts the last successfully imported file first when you reopen the list. Two-generation grid buffer reuse removes the limit of 12 SD imports per cold boot.
+- **`v0.3.0`** · Filter bundles now use the 24-coefficient chroma format (8 base coefficients plus two dynamic correction groups), reusing the camera's native dynamic chroma pipeline for better color behavior across white balance/lighting conditions and strength/saturation adjustments; **as a result, `v0.3.0+` bundles are not cross-compatible with `v0.2.x` and earlier 8-coefficient bundles**. The default 18 looks are grouped by brand and add Leica M9 Standard along with Portra 400, Gold 200, Kodak 2383, and CineStill 800T. Full Sony (10), Fujifilm (12), Ricoh GR III (6), Kodak film (14), and Leica (12) bundles are also available. SD import hides legacy and mixed-format bundles, remembers the last successful import, and improves grid buffer reuse when switching bundles. [SD import guide](docs/sd-update.en.md)
 - **`v0.2.2`**: Fixed Auto HDR in-camera compositing reboot ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)) by switching preview Gamma to a zero-net-stack (`+0 B`) trampoline for both LUT-off and LUT-on paths, relocating the photo Gamma cave to the zero-filled padding `0x63E2E474` with a `0 B` bypass tail-jump, slimming matrix/grid snapshots, and speeding up boot polling. Upgrade by re-running `tools/install.py` (existing look bundles and adjustments are preserved).
 - **`v0.2.1`**: Retrained Fujifilm recipes using the measured `Cb/Cr` nonlinear chroma companding response from [#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4) and added the 12-look Fujifilm bundle.
 - **`v0.2.0`**: Fixed still-JPEG Standard Gamma resampling and stock menu labels, and added fast single-shot upload.
@@ -61,8 +61,10 @@ Use the disable tool or remove the plugin's preload entry, then cold-boot to res
 > Before modifying the camera for the first time, use [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to perform a two-pass raw eMMC backup of the user area and B0/B1 and verify the hashes as your ultimate recovery safety net.
 
 1. Verify that the camera is an **ILCE-ZVE10** running firmware **2.02** (`/version.txt` reads `30110_05.2025031501`) or **2.03** (`30110_06.2026060501`).
-2. Set up [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) and follow the [installation guide](docs/install.en.md) to back up, install, and verify the plugin (2.02 uses the `terminal` backend; 2.03 uses the `jiritsu` backend).
+2. Set up [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) (supported on **Windows** and **macOS**) and follow the [installation guide](docs/install.en.md) to back up, install, and verify the plugin (2.02 uses the `terminal` backend; 2.03 uses the `jiritsu` backend).
 3. After a cold boot, open the seventh menu tab (`自定义`). Follow the [SD import guide](docs/sd-update.en.md) to load custom or preset bundles.
+
+**Upgrading replaces the active custom look bundle with the included default 18 looks, including any bundle previously imported from SD.** Back up the active bundle to your computer before upgrading. The installer also saves a copy on the camera before replacing it.
 
 ### Install with an AI Agent
 
@@ -70,8 +72,11 @@ If you use Codex or Claude Code, clone this repository and send the following pr
 
 ```text
 Please read docs/install.en.md, docs/recovery.en.md, and AGENTS.md first, and help me install ZV-E10 Custom LUT on my first-generation ZV-E10 running firmware 2.02 or 2.03.
-Verify the firmware and session, back up /etc/ld.so.preload and any existing looks, verify all six release payloads, then install and read back.
-Pause and ask me whenever physical camera actions or USB unplug/replug are required. Keep my existing USB driver.
+Start with read-only checks of my camera model, firmware, session, and existing installation. Verify all six release payloads. If the plugin is already installed and I only want to change looks, guide me through SD import.
+If this camera already has a full eMMC backup made with zv-e10-toolkit (user area and B0/B1), verify the files and their checksum records, then reuse it. Follow the installation guide to back up the current preload configuration, look bundle, and other required files.
+If upgrading, tell me that the included default 18 looks will replace my active bundle, including any bundle imported from SD. Wait for my confirmation before running the installer. Keep its automatic backup and readback checks.
+Reuse my existing USB driver and any usable session. Pause when I need to reconnect USB or operate the camera. If a write or readback fails, stop writing and check the current state before attempting recovery.
+After installation succeeds, proactively download or gather the latest Release (or looks/bundles/) filter bundles for me, explain how to copy them to ZVC/ at the root of my SD card and import them in-camera, and remind me that v0.3.0+ bundles are not compatible with v0.2.x or earlier.
 ```
 
 ## 🎛️ In-camera controls
@@ -98,7 +103,7 @@ For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. G
 
 - Supported camera and firmware: **first-generation Sony ZV-E10 running firmware 2.02 or 2.03**:
   - **2.02 (`30110_05.2025031501`)**: fully verified on-device (diagnostics, uninstall, install, and cold-boot activation verified over both `terminal` and `jiritsu` backends).
-  - **2.03 (`30110_06.2026060501`)**: a user installed via `jiritsu`, verified all six files by readback, and reported successful activation of the Custom menu after following the WBI guide. [On-camera report](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
+  - **2.03 (`30110_06.2026060501`)**: supported and verified on-device via the `jiritsu` backend (installation, six-file readback verification, and Custom menu activation confirmed). [On-camera report](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
 - **Fully compatible with [ZV-E10-5GHz-WiFi-Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock)**: 5 GHz Wi-Fi Unlock only modifies `/usr/lib/CautionConfig.so` and three Backup properties, whereas this plugin only writes `/setting/zvc/` and `/etc/ld.so.preload` and hooks in RAM. Both can coexist cleanly; cameras with 5 GHz unlocked do not need to redo it, and `tools/uninstall.py --remove-preload` removes only this plugin's preload line without disturbing other entries.
 - Dedicated Fn-menu and custom-button shortcuts for the look selector are not yet available.
 - Adjustment tiles reuse native placeholder icons and display the parameter name when focused.
@@ -114,7 +119,7 @@ For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. G
 | [Warm Boot Image (WBI) guide](docs/wbi.en.md) | Standalone WBI check & invalidation if the 7th tab does not appear after reboot (no Wi-Fi edits required) |
 | [SD card hot import and bundle packing](docs/sd-update.en.md) | Hot-swap bundles from an SD card and pack your own `.zvelook` recipes |
 | [Disable, uninstall, and recover](docs/recovery.en.md) | Disable while keeping user data, remove preload, and `boot.guard` behavior |
-| [Default 18-look bundle](looks/README.en.md) | Full list of the 18 default looks, standalone `default-18.bin` download, and target sources |
+| [Preset look bundles](looks/README.en.md) | Look lists, standalone downloads, and fit sources for the default 18, full Sony 10, and full Fujifilm 12 |
 
 ### For color-science enthusiasts and developers (architecture, internals, and builds)
 
