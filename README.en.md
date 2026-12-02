@@ -3,46 +3,62 @@
 <p align="center"><a href="README.md">中文</a> · English</p>
 
 <p align="center">
-  <strong>In-camera custom looks for the first-generation Sony ZV-E10 (firmware 2.02 / 2.03)</strong><br>
-  Live-view preview · Straight-out-of-camera JPEGs · SD card import · Windows &amp; macOS installer
+  <strong>Native-menu in-camera custom looks for the first-generation Sony ZV-E10 (firmware 2.02 / 2.03)</strong><br>
+  Native 7th menu tab · Hardware 4-pipeline ISP SOOC JPEGs · SD hot-swap · Zero firmware flashing
 </p>
 
 <p align="center">
-  <img alt="Supported camera" src="https://img.shields.io/badge/Camera-ZV--E10-2563eb?style=flat-square">
+  <img alt="Supported camera" src="https://img.shields.io/badge/Camera-ZV--E10%20(2.02%20%7C%202.03)-2563eb?style=flat-square">
+  <img alt="Native menu" src="https://img.shields.io/badge/UI-Native%20Menu-059669?style=flat-square">
+  <img alt="In-camera UI language" src="https://img.shields.io/badge/UI%20Language-EN%20%7C%20%E7%AE%80%E4%B8%AD%20%7C%20%E7%B9%81%E4%B8%AD-0ea5e9?style=flat-square">
   <a href="LICENSE"><img alt="GPLv3" src="https://img.shields.io/badge/License-GPLv3-16a34a?style=flat-square"></a>
   <a href="https://github.com/dino2048/ZV-E10-Custom-LUT/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/dino2048/ZV-E10-Custom-LUT?style=flat-square"></a>
   <a href="https://github.com/dino2048/ZV-E10-Custom-LUT/issues"><img alt="GitHub Issues" src="https://img.shields.io/github/issues/dino2048/ZV-E10-Custom-LUT?style=flat-square"></a>
 </p>
 
-<p align="center"><a href="docs/install.en.md">Installation guide</a> · <a href="looks/README.en.md">Filter bundles</a></p>
+<p align="center">
+  <a href="#-getting-started">Getting started</a> ·
+  <a href="docs/install.en.md">Installation guide</a> ·
+  <a href="looks/README.en.md">6 preset bundles</a> ·
+  <a href="docs/recovery.en.md">Recovery</a> ·
+  <a href="training/README.en.md">Train your own LUTs</a>
+</p>
 
-- **Menu entry**: Dedicated 7th menu tab (`Custom`); the factory Creative Style menu remains intact.
-- **Creative Style**: Overridden while a custom look is active—**keep it on one of the first four styles (Standard / Vivid / Portrait / Landscape) and avoid Sunset / B&W / Sepia**; select `Off` to restore factory rendering.
-- **Mutual exclusion with PP**: Set **Picture Profile (PP) to Off** when using custom looks, and switch back to **`Off`** when shooting with PP (do not enable both at once).
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/native-menu-tab.jpg" alt="Sony ZV-E10 native 7th menu tab with Custom LUT and SD import entries" width="100%">
+      <br>
+      <sub>Dedicated 7th native menu tab (auto-switches to English on non-Chinese UIs)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/live-view-adjust.jpg" alt="In-camera Kodak 2383 live-view preview with seven per-look adjustment sliders" width="100%">
+      <br>
+      <sub>Live-view preview (Kodak 2383) with seven per-look adjustments</sub>
+    </td>
+  </tr>
+</table>
 
-> **Before installing**
-> This unofficial plugin is for first-generation ZV-E10 cameras running firmware 2.02 or 2.03 and is unaffiliated with Sony. Install it only on a camera you own or have the owner's permission to modify. Installation changes the startup configuration. Errors can cause restarts or prevent the camera from starting normally. Follow the [installation guide](docs/install.en.md) to make a backup and review the [recovery guide](docs/recovery.en.md).
->
-> **This project is free and open-source. The author does not offer paid installation services and has not authorized anyone to charge fees, advertise, or provide warranties on behalf of the author or Sony.**
+> [!IMPORTANT]
+> This project is **free and open-source** and unaffiliated with Sony. The author does not offer paid installation services and has not authorized anyone to charge fees, advertise, or provide warranties on behalf of the author or Sony. Supports first-generation ZV-E10 (FW 2.02 / 2.03) only; review the [installation guide](docs/install.en.md) and [recovery guide](docs/recovery.en.md) before installing.
 
 ## ✨ Key features
 
-- 🎨 **Four hardware imaging parameter groups**: A 3×3 matrix, a 24-coefficient chroma recipe, 96-node preview/still Gamma curves, and a 5×9×9 color grid. The camera computes the eight effective chroma values from the shooting state.
-- 🎛️ **Native controls and seven per-look adjustments**: The list holds up to 18 looks plus `Off`, supports UTF-8 names and stable `look_id` values, and saves adjustments independently for each look.
-- 💾 **SD card hot import**: Place multiple bundles in `ZVC/` on an SD card and choose one from the native popup. Supports read-only FAT32 access and exFAT parsing. [SD import guide](docs/sd-update.en.md)
-- 📦 **Six preset bundles**: The installer includes the default 18 looks. Full Sony (10), Fujifilm (12), Ricoh GR III (6), Kodak film (14), and Leica (12) bundles are available for SD import. [Preset bundles](looks/README.en.md)
+A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.02 / 2.03), and the original implementation of the `zvc_fl4` 4-pipeline engine and `ZVLOOK01` / `.zvelook` format.
 
-## 🆕 Recent updates
+- **🎛️ Native 7th menu tab · Auto multi-language UI**  
+  Integrates directly into Sony's stock main menu with native UI and dial controls, lightweight and responsive; supports **Simplified Chinese / Traditional Chinese**, and automatically displays **English** on all other camera languages (live-switches without rebooting).
+- **🎨 Hardware 4-pipeline ISP · 24-coeff dynamic chroma**  
+  Drives the native 3×3 matrix, 24-coefficient dynamic chroma, 96-node Gamma, and 5×9×9 color grid for WYSIWYG live view and SOOC JPEGs; holds 18 looks with 7 saved per-look adjustments and works with Auto HDR still compositing.
+- **📦 6 preset bundles · SD card hot-swap**  
+  Includes 18 default looks plus Sony (10), Fujifilm (12), Ricoh GR III (6), Kodak (14), and Leica (12); copy to `ZVC/` on an SD card to switch in-camera (FAT32 / exFAT, [Bundles](looks/README.en.md) · [SD import](docs/sd-update.en.md)).
+- **🛠️ Built-in PC training pipeline**  
+  Fit your own `.cube`, `.dcp`, or 16-bit sRGB TIFF grades into `.zvelook` packs with the bundled 4-pipeline calibration CLI ([Training guide](training/README.en.md)).
+- **🛡️ Zero firmware flashing · Auto-disable · Reversible**  
+  Leaves factory system files untouched and runs in RAM only; verifies and backs up files on install, auto-disables after two incomplete starts (`boot.guard`) to prevent boot loops, and uninstalls cleanly while coexisting with [5 GHz Wi-Fi Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock) ([Recovery](docs/recovery.en.md)).
 
-- **`v0.3.1`**: Added automatic in-camera UI localization and fixed missing-glyph boxes on non-Chinese menus ([#10](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/10))—supports **Simplified Chinese**, **Traditional Chinese**, and **English** for all other camera languages (switches live without rebooting; imported user look names stay verbatim). Also refined the adjustment-bar icon layout for cleaner visual symmetry. Upgrading from `v0.3.0` only requires re-running `tools/install.py` (existing look bundles and adjustments are preserved).
-- **`v0.3.0`** · Filter bundles are upgraded from 8-coefficient to 24-coefficient chroma format (8 base coefficients plus two dynamic correction groups), reusing the camera's native dynamic chroma pipeline for better color behavior across white balance/lighting conditions and strength/saturation adjustments; **as a result, `v0.3.0+` bundles are not cross-compatible with `v0.2.x` and earlier 8-coefficient bundles**. The default 18 looks are grouped by brand and add Leica M9 Standard along with Portra 400, Gold 200, Kodak 2383, and CineStill 800T. Full Sony (10), Fujifilm (12), Ricoh GR III (6), Kodak film (14), and Leica (12) bundles are also available. SD import hides legacy and mixed-format bundles, remembers the last successful import, and improves grid buffer reuse when switching bundles. [SD import guide](docs/sd-update.en.md)
-- **`v0.2.2`**: Fixed Auto HDR in-camera compositing reboot ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)) by switching preview Gamma to a zero-net-stack (`+0 B`) trampoline for both LUT-off and LUT-on paths, relocating the photo Gamma cave to the zero-filled padding `0x63E2E474` with a `0 B` bypass tail-jump, slimming matrix/grid snapshots, and speeding up boot polling. Upgrade by re-running `tools/install.py` (existing look bundles and adjustments are preserved).
-- **`v0.2.1`**: Retrained Fujifilm recipes using the measured `Cb/Cr` nonlinear chroma companding response from [#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4) and added the 12-look Fujifilm bundle.
-- **`v0.2.0`**: Fixed still-JPEG Standard Gamma resampling and stock menu labels, and added fast single-shot upload.
-
-## Zero firmware flashing, stock system files untouched
-
-**No custom firmware flashing, and zero edits to Sony's factory firmware files.** Installation only does two things: places the plugin inside its own `/setting/zvc/` folder and adds one startup line to `/etc/ld.so.preload`. At startup, that entry loads the plugin, which applies its menu and imaging changes in RAM.
+<details>
+<summary>Show written paths and the six core components</summary>
 
 | Path / file | Purpose |
 | --- | --- |
@@ -54,61 +70,57 @@
 | `lut_view.bin` | Adjustment UI: provides the look selector, live preview, and seven per-look sliders |
 | `zve10_looks.bin` | Look bundle: stores the 18 default looks included on first install |
 
-Use the disable tool or remove the plugin's preload entry, then cold-boot to restore factory menus and imaging behavior. After two consecutive attempts that enter plugin activation and fail to complete, `boot.guard` skips activation on subsequent boots. [Recovery guide](docs/recovery.en.md)
+</details>
+
+## 🆕 Recent updates
+
+- **`v0.3.1`**: Added automatic in-camera UI localization (Simplified Chinese / Traditional Chinese / English for all other languages, [#10](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/10)) and refined adjustment-bar icon layout; upgrading from `v0.3.0` only requires re-running `tools/install.py` (preserves existing bundles and adjustments).
+- **`v0.3.0`**: Upgraded to the 24-coefficient dynamic chroma format (**not compatible with `v0.2.x` and earlier 8-coefficient bundles**), expanded to 6 preset bundles (adding Kodak, Leica, Ricoh, etc.), and improved SD card import & bundle switching.
+
+<details>
+<summary>Show earlier releases (v0.2.0 – v0.2.2)</summary>
+
+- **`v0.2.2`**: Fixed Auto HDR in-camera compositing reboot ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)) by switching preview Gamma to a zero-net-stack (`+0 B`) trampoline for both LUT-off and LUT-on paths, relocating the photo Gamma cave to the zero-filled padding `0x63E2E474` with a `0 B` bypass tail-jump, slimming matrix/grid snapshots, and speeding up boot polling.
+- **`v0.2.1`**: Retrained Fujifilm recipes using the measured `Cb/Cr` nonlinear chroma companding response ([#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)) and added the 12-look Fujifilm bundle.
+- **`v0.2.0`**: Fixed still-JPEG Standard Gamma resampling and stock menu labels, and added fast single-shot upload.
+
+</details>
 
 ## 🚀 Getting started
 
-> **Full backup recommended before first modification**
-> Before modifying the camera for the first time, use [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to perform a two-pass raw eMMC backup of the user area and B0/B1 and verify the hashes as your ultimate recovery safety net.
+> [!WARNING]
+> Install only on a camera you own or have the owner's permission to modify. Installation changes the startup configuration; errors can cause restarts or prevent the camera from starting normally. Before modifying the camera for the first time, use [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to perform a two-pass raw eMMC backup of the user area and B0/B1 and verify the hashes as your ultimate recovery safety net.
 
-1. Verify that the camera is an **ILCE-ZVE10** running firmware **2.02** (`/version.txt` reads `30110_05.2025031501`) or **2.03** (`30110_06.2026060501`).
-2. Set up [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) (supported on **Windows** and **macOS**) and follow the [installation guide](docs/install.en.md) to back up, install, and verify the plugin (2.02 uses the `terminal` backend; 2.03 uses the `jiritsu` backend).
-3. After a cold boot, open the seventh menu tab (`Custom`). Follow the [SD import guide](docs/sd-update.en.md) to load custom or preset bundles.
+The installer scripts handle verification and backups automatically. **If you are not comfortable with the command line**, clone this repository and point Codex, Claude Code, or another AI coding assistant to [AGENTS.md](AGENTS.md) (includes safety rules and a ready-to-copy install prompt) for guided setup.
 
-**Upgrading replaces the active custom look bundle with the included default 18 looks, including any bundle previously imported from SD.** Back up the active bundle to your computer before upgrading. The installer also saves a copy on the camera before replacing it.
+1. Verify that the camera is an **ILCE-ZVE10** running firmware **2.02** (`30110_05.2025031501`) or **2.03** (`30110_06.2026060501`).
+2. Set up [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) (**Windows** / **macOS**) and follow the [installation guide](docs/install.en.md) to back up, install, and verify (2.02 uses `terminal`; 2.03 uses `jiritsu`).
+3. After a cold boot, press `MENU` → 7th tab (`Custom`); see the [SD import guide](docs/sd-update.en.md) to swap look bundles.
 
-### Install with an AI Agent
+> **Upgrade note**: Major upgrades replace the active on-camera bundle (including SD-imported packs) with the default 18 looks. The installer saves a backup on-camera, and backing up to your PC beforehand is also recommended.
 
-If you use Codex or Claude Code, clone this repository and send the following prompt inside the project directory to let the agent guide backup, verification, and installation under [AGENTS.md](AGENTS.md):
+## 🎛️ In-camera controls & prerequisites
 
-```text
-Please read docs/install.en.md, docs/recovery.en.md, and AGENTS.md first, and help me install ZV-E10 Custom LUT on my first-generation ZV-E10 running firmware 2.02 or 2.03.
-Start with read-only checks of my camera model, firmware, session, and existing installation. Verify all six release payloads. If the plugin is already installed and I only want to change looks, guide me through SD import.
-If this camera already has a full eMMC backup made with zv-e10-toolkit (user area and B0/B1), verify the files and their checksum records, then reuse it. Follow the installation guide to back up the current preload configuration, look bundle, and other required files.
-If upgrading, tell me that the included default 18 looks will replace my active bundle, including any bundle imported from SD. Wait for my confirmation before running the installer. Keep its automatic backup and readback checks.
-Reuse my existing USB driver and any usable session. Pause when I need to reconnect USB or operate the camera. If a write or readback fails, stop writing and check the current state before attempting recovery.
-After installation succeeds, proactively download or gather the latest Release (or looks/bundles/) filter bundles for me, explain how to copy them to ZVC/ at the root of my SD card and import them in-camera, and remind me that v0.3.0+ bundles are not compatible with v0.2.x or earlier.
-```
+- **Menu entry & toggle**: Press `MENU` → 7th tab (`Custom`) → `Custom LUT` or `Import LUT from SD` (imported user look names stay verbatim). Entry 1 is `Off`, followed by up to 18 looks; switching back to `Off` restores stock rendering while preserving saved per-look adjustments.
+- **Creative Style requirement**: Active custom looks override factory Creative Style—**keep it on one of the first four styles (Standard / Vivid / Portrait / Landscape) and avoid Sunset / B&W / Sepia**.
+- **Mutual exclusion with Picture Profile (PP)**: Set **PP to Off** when using custom looks, and switch back to `Off` when shooting with PP (e.g., S-Log / HLG); do not enable both at once.
+- **Seven per-look adjustments**: Independently adjust Contrast, Highlights, Shadows, Fade, Saturation, Sharpness, and Strength. Use directional keys to adjust, press `OK` or **half-press the shutter** to save, or press `MENU` to cancel.
+- **After SD import**: Automatically selects `Off`, resets the six tonal/color adjustments to zero, sets strength to 100%, and persists across reboots.
 
-## 🎛️ In-camera controls
+## Look accuracy & technical expectations
 
-- **Open custom looks**: Press `MENU` → switch to the seventh tab (`Custom`) → select `Custom LUT` or `Import LUT from SD`. Injected UI labels automatically follow the camera's UI language at runtime (Simplified Chinese, Traditional Chinese, and plain ASCII English for all other languages; live-switches without rebooting; imported user look names stay verbatim).
-- **Select or pause**: Entry 1 is `Off`, followed by up to 18 custom looks. While any custom look is active, factory Creative Style is overridden (**keep Creative Style on one of the first four regular styles—Standard / Vivid / Portrait / Landscape—and avoid Sunset / B&W / Sepia**); switching back to `Off` restores factory Creative Style rendering while keeping your saved per-look adjustments intact.
-- **Seven per-look adjustments**: Each look stores its own Contrast, Highlights, Shadows, Fade, Saturation, Sharpness, and Strength. Navigate and adjust with the directional keys, press `OK` or **half-press the shutter** to save, or press `MENU` to cancel.
-- **Picture Profile (PP) mutual exclusion**: Do not enable custom looks and **Picture Profile (PP)** at the same time—set PP to **Off** when using custom looks, and switch custom looks back to **`Off`** when shooting with PP (e.g., S-Log / HLG); your saved per-look adjustments remain intact.
-- **After SD import**: A successful import selects `Off`, resets the six tonal/color adjustments to zero, sets strength to 100%, and persists across reboots.
+A PC-side workflow calibrates the ZV-E10 forward color model and fits target styles into native ISP hardware parameters packaged as `.zvelook` / `.bin`. Please keep these expectations in mind:
 
-## How it works & look accuracy expectations
+- **Gen-3 hardware limits**: BIONZ X uses a single static 3×3 color matrix, with fewer degrees of freedom than Gen-4 (BIONZ XR) hue-sector matrices.
+- **Model-fitting approximation**: Preset looks are forward-model approximations; due to sensor, metering, and white-balance differences across brands, SOOC output will naturally differ from real Fujifilm/Ricoh bodies or target LUTs.
+- **Custom training & deep dive**: Fit your own styles via the [4-pipeline training CLI](training/README.en.md); see [Color Science, 4-Pipeline ISP, and Architecture](docs/technical.en.md) for ΔE00 metrics and Gen-3 vs. Gen-4 comparisons, or [BIONZ X imaging and menu notes](docs/bionz-x-dev-notes.en.md) for porting notes.
 
-The camera does not load `.cube` files directly or run a software filter. Instead, a PC-side workflow calibrates a forward color model of the ZV-E10 and optimizes four native ISP hardware parameter groups (3×3 color matrix, 24 chroma coefficients, 96-point Gamma curve, and 5×9×9 color grid) to approximate each target look, packaged into `.zvelook` / `.bin` files for real-time hardware execution.
+## Scope & known limitations
 
-Please keep the following limits in mind regarding look accuracy:
-
-- **Gen-3 hardware limits**: The tunable color pipeline on Gen-3 (BIONZ X) has fewer degrees of freedom than Gen-4 (BIONZ XR), particularly in the color matrix: a single static 3×3 matrix versus Gen-4's `0x780f` hue-sector matrix (3 endpoints × 16 hue nodes, expanded into a `1024×18` lookup table).
-- **Model-fitting approximation & hardware differences**: The 18 default looks are forward-model approximations. Because sensor color filters, metering, white balance, and ISP pipelines differ fundamentally across camera brands, straight-out-of-camera results will naturally differ from real Fujifilm or Ricoh cameras as well as the target LUTs, and cannot be a 100% identical match.
-- **Train your own looks**: If you need closer matching for specific styles or personal preferences, use the bundled 4-stage training pipeline ([training/README.en.md](training/README.en.md)) to fit your own 3D `.cube`, `.dcp`, or paired 16-bit sRGB TIFF renders directly into `.zvelook` recipes, then pack them with `tools/pack_bundle.py` for SD import.
-
-For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. Gen-4 comparison, and ΔE00 fitting metrics, see [Color Science, 4-Pipeline ISP, and Architecture](docs/technical.en.md). For low-level implementation and porting notes aimed at other BIONZ X cameras, see [BIONZ X imaging and menu notes](docs/bionz-x-dev-notes.en.md).
-
-## Scope, compatibility, and limitations
-
-- Supported camera and firmware: **first-generation Sony ZV-E10 running firmware 2.02 or 2.03**:
-  - **2.02 (`30110_05.2025031501`)**: fully verified on-device (diagnostics, uninstall, install, and cold-boot activation verified over both `terminal` and `jiritsu` backends).
-  - **2.03 (`30110_06.2026060501`)**: supported and verified on-device via the `jiritsu` backend (installation, six-file readback verification, and Custom menu activation confirmed). [On-camera report](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
-- **Fully compatible with [ZV-E10-5GHz-WiFi-Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock)**: 5 GHz Wi-Fi Unlock only modifies `/usr/lib/CautionConfig.so` and three Backup properties, whereas this plugin only writes `/setting/zvc/` and `/etc/ld.so.preload` and hooks in RAM. Both can coexist cleanly; cameras with 5 GHz unlocked do not need to redo it, and `tools/uninstall.py --remove-preload` removes only this plugin's preload line without disturbing other entries.
-- Dedicated Fn-menu and custom-button shortcuts for the look selector are not yet available.
-- Adjustment tiles reuse native placeholder icons and display the parameter name when focused.
-- After installing, upgrading, or disabling the plugin, **power off, remove and reinsert the battery, then restart** as described in the guide. If the 7th tab (`Custom`) does not appear after reboot, follow the [WBI guide](docs/wbi.en.md) to check the Warm Boot Image. If it is still valid, follow the guide and cold boot again.
+- **Supported firmware**: First-gen Sony ZV-E10 **2.02** (verified on `terminal` & `jiritsu`) and **2.03** (verified on `jiritsu` for install, 6-file readback, and Custom menu activation, [on-camera report](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)).
+- **Coexistence with [ZV-E10-5GHz-WiFi-Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock)**: Non-overlapping write paths; both install and uninstall independently.
+- **Known limits**: Dedicated Fn-menu and custom-button shortcuts are not yet available; adjustment tiles reuse native placeholder icons and display parameter names when focused.
+- **Cold boot & WBI**: Always **power off, remove and reinsert the battery, then restart** after installing, upgrading, or disabling. If the 7th tab does not appear, follow the [WBI guide](docs/wbi.en.md) to invalidate the Warm Boot Image and cold-boot again.
 
 ## 📚 Documentation
 
@@ -120,7 +132,7 @@ For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. G
 | [Warm Boot Image (WBI) guide](docs/wbi.en.md) | Standalone WBI check & invalidation if the 7th tab does not appear after reboot (no Wi-Fi edits required) |
 | [SD card hot import and bundle packing](docs/sd-update.en.md) | Hot-swap bundles from an SD card and pack your own `.zvelook` recipes |
 | [Disable, uninstall, and recover](docs/recovery.en.md) | Disable while keeping user data, remove preload, and `boot.guard` behavior |
-| [Preset look bundles](looks/README.en.md) | Look lists, standalone downloads, and fit sources for the default 18, full Sony 10, and full Fujifilm 12 |
+| [Preset look bundles](looks/README.en.md) | Look lists, standalone downloads, and fit sources for all 6 preset bundles |
 
 ### For color-science enthusiasts and developers (architecture, internals, and builds)
 
