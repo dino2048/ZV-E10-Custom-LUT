@@ -7,6 +7,7 @@
  */
 #include <stdint.h>
 #include "lv_state.h"
+#include "zvc_lang.h"
 #include "../zvc_boot/zvc_guard.h"
 
 #define NAME_TITLE    0x0204E0DEu  /* 原厂: 自定义 / Custom (原 0x0204E95B 为空槽) */
@@ -64,7 +65,20 @@ extern u32 lv_fn_set_disp;         /* libobj + 0x16239D: LayoutableWidgetBase::s
 extern u32 lv_fn_set_pos;          /* libobj + 0x613711: Widget::setLocalPos */
 extern u32 lv_fn_set_scale;        /* libobj + 0x613765: Widget::setLocalScale */
 
+extern u32 lv_fn_lang_text;        /* libzvc_preload.so: zvc_sd_lang_text(u32 id) */
+
 __attribute__((section(".lv_data"), used)) LvState g_lv = { LUT_MAGIC };
+
+static const char *ui_lang_text(u32 id)
+{
+    if (lv_fn_lang_text)
+        return ((const char *(*)(u32))lv_fn_lang_text)(id);
+    return id == ZVC_TXT_HIGHLIGHTS ? "高光" :
+           id == ZVC_TXT_FADE ? "褪色" :
+           id == ZVC_TXT_STRENGTH ? "强度" :
+           id == ZVC_TXT_MENU_SD ? "从SD卡导入LUT" :
+           id == ZVC_TXT_MENU_LUT ? "自定义 LUT" : "";
+}
 
 static int ensure_rw(void *p) {
     register u32 r0 __asm__("r0") = ((u32)p) & ~0xFFFu;
@@ -249,7 +263,7 @@ static void render_adjustments(u32 view_obj, u32 focus_slot) {
     fn_vec_t set_pos  = (fn_vec_t)(*(volatile u32 *)&lv_fn_set_pos);
     fn_vec_t set_scl  = (fn_vec_t)(*(volatile u32 *)&lv_fn_set_scale);
 
-    static const u32 wids[6] = { WID_BOX0, WID_BOX3, WID_BOX4, WID_BOX5, WID_BOX1, WID_BOX2 };
+    static const u32 wids[6] = { WID_BOX0, WID_BOX4, WID_BOX5, WID_BOX3, WID_BOX1, WID_BOX2 };
     /* Highlight left edges: 142 + 69*i. Subtract each native inset at the
      * shared scale. The seven 78-pixel tiles then occupy x=142..621.52. */
     static const u32 row_x[6] = { 0x42EB47AEu, 0x434ECCCDu, 0x4389E666u, 0x43AC6666u, 0x43C4D1ECu, 0x43E751ECu };
@@ -315,7 +329,7 @@ static void render_adjustments(u32 view_obj, u32 focus_slot) {
         if (vc > 5) vc = 5;
         set_val(w, vc);
         i32 is_hi = (focus_slot == (i + 1u)) ? 1 : 0;
-        if (i == 3u || i == 5u) set_hi2(w, is_hi); /* WID_BOX5 (i=3) & WID_BOX2 (i=5) */
+        if (i == 2u || i == 5u) set_hi2(w, is_hi); /* WID_BOX5 (i=2) & WID_BOX2 (i=5) */
         else set_hi01(w, is_hi);
         if (set_lbl_text && v >= -9 && v <= 9) {
             set_lbl_text(w + 0x0878u, (u32)(0x0204E6B3 + v)); /* built-in -9..±0..+9 UXC resids */
@@ -351,9 +365,9 @@ static void render_adjustments(u32 view_obj, u32 focus_slot) {
     render_strength(strength_label, y_bot, focus_slot == STRENGTH_SLOT,
                     adj.strength10, normal_style);
     if (lb) {
-        const char *title = focus_slot == 2u ? "高光" :
-                            focus_slot == 4u ? "褪色" :
-                            focus_slot == STRENGTH_SLOT ? "强度" : 0;
+        const char *title = focus_slot == 2u ? ui_lang_text(ZVC_TXT_HIGHLIGHTS) :
+                            focus_slot == 4u ? ui_lang_text(ZVC_TXT_FADE) :
+                            focus_slot == STRENGTH_SLOT ? ui_lang_text(ZVC_TXT_STRENGTH) : 0;
         if (title) {
             if (set_dir) set_dir(lb + 0x1D8u, title);
         } else if (focus_slot >= 1u && focus_slot <= SHARPNESS_SLOT) {
@@ -525,10 +539,10 @@ void lv_settings_value(u32 button, u32 resid, void (*native)(u32, u32))
     native(button, (resid == ZVC_DYNAMIC_VALUE_RESID && (!sel || sel >= g_lv.num_slots)) ? NAME_OFF : resid);
     const char *text = 0;
     if (resid == ZVC_SD_VALUE_RESID) {
-        set_dir(button + 0x7C8u, "\xe4\xbb\x8eSD\xe5\x8d\xa1\xe5\xaf\xbc\xe5\x85\xa5LUT");
+        set_dir(button + 0x7C8u, ui_lang_text(ZVC_TXT_MENU_SD));
         text = "";
     } else if (resid == ZVC_DYNAMIC_VALUE_RESID) {
-        set_dir(button + 0x7C8u, "\xe8\x87\xaa\xe5\xae\x9a\xe4\xb9\x89 LUT");
+        set_dir(button + 0x7C8u, ui_lang_text(ZVC_TXT_MENU_LUT));
         if (sel && sel < g_lv.num_slots)
             text = g_lv.look_names[sel];
     }

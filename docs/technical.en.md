@@ -27,6 +27,12 @@ flowchart LR
 
 See [Disable, uninstall, and recover](recovery.en.md) for `boot.guard` behavior and data-preserving deactivation. See [BIONZ X imaging and menu notes](bionz-x-dev-notes.en.md) for low-level offsets, kernel hooking, and menu internals.
 
+### Runtime UI localization and layout notes
+
+- **Language detection**: Injected menu labels and the SD import popup query the lock-free exported getter `LkmLanguageIF::GetMode()` in `libObj.so` (`libObj.so + 0x15ED0C`, Thumb, identical offset on firmware 2.02 and 2.03): mode `7` renders Simplified Chinese, mode `8` renders Traditional Chinese, and all other modes (including `-1` and English/Japanese/Korean/European UIs) fall back to plain ASCII English so non-Chinese font banks never render missing-glyph boxes. Changes apply immediately on live language switches without rebooting, while imported user look names remain verbatim.
+- **Centralized string table**: All 10 trilingual strings live in the hidden helper `zvc_sd_lang_text(id)` inside `libzvc_preload.so` and are bound into `lut_view.bin` (`lv_fn_lang_text`) by `zvc_boot.elf`, keeping `lut_view.bin`'s code cave free of duplicated string tables.
+- **Adjustment-bar icon layout**: Preserves the Gen-4 adjustment order (Contrast / Highlights / Shadows / Fade / Saturation / Sharpness / Strength) and the stock Contrast/Saturation/Sharpness icons while rotating the three reused style-box widgets (`WID_BOX4 / WID_BOX5 / WID_BOX3`) into a symmetric visual cycle.
+
 ## Four hardware imaging parameter groups
 
 In-camera color depends on how the camera maps color and tone. This plugin hooks four hardware parameter groups in RAM while keeping the camera's own imaging and JPEG encoding pipeline intact.

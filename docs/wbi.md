@@ -115,7 +115,7 @@ New-Item -ItemType Directory -Force private | Out-Null
 
 1. 若之前创建过 `/setting/zvc/zvc.disable` 临时停用插件，确认在准备启用前按[恢复指南](recovery.md)将其移除。
 2. 正常关闭服务会话（在 toolkit 客户端或按常规方式结束，确认 `state.json` 为 `closed`、`service_returned=true`，2.03 同时确认 `loader_files_removed=true`）。
-3. 拔掉 USB、关机等待访问灯熄灭、取下电池约 30 秒再装回开机。
+3. 拔掉 USB、关机等待访问灯熄灭、取下电池 5–10 秒再装回开机。
 4. 此时系统会执行真正的冷启动，`im.elf` 将加载 `/etc/ld.so.preload`，主菜单会出现第 7 个「自定义」标签。
 
 如写入或回读过程中出现任何异常，**立即停止，不要盲目重试**，保留会话目录中的 `wbi-*-read1.bin`、`read2.bin`、`prewrite.bin`、`after.bin` 与 `*-result.json` 证据文件以供排查或 Fastboot 恢复。

@@ -16,7 +16,7 @@
 
 <p align="center"><a href="docs/install.en.md">Installation guide</a> · <a href="looks/README.en.md">Filter bundles</a></p>
 
-- **Menu entry**: Dedicated 7th menu tab (`自定义`); the factory Creative Style menu remains intact.
+- **Menu entry**: Dedicated 7th menu tab (`Custom` / `自定义`); the factory Creative Style menu remains intact.
 - **Creative Style**: Overridden while a custom look is active—**keep it on one of the first four styles (Standard / Vivid / Portrait / Landscape) and avoid Sunset / B&W / Sepia**; select Off (`关闭 LUT`) to restore factory rendering.
 - **Mutual exclusion with PP**: Set **Picture Profile (PP) to Off** when using custom looks, and switch back to **Off (`关闭 LUT`)** when shooting with PP (do not enable both at once).
 
@@ -34,6 +34,7 @@
 
 ## 🆕 Recent updates
 
+- **`v0.3.1`**: Added automatic in-camera UI localization and fixed missing-glyph boxes on non-Chinese menus ([#10](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/10))—supports **Simplified Chinese**, **Traditional Chinese**, and **English** for all other camera languages (switches live without rebooting; imported user look names stay verbatim). Also refined the adjustment-bar icon layout for cleaner visual symmetry. Upgrading from `v0.3.0` only requires re-running `tools/install.py` (existing look bundles and adjustments are preserved).
 - **`v0.3.0`** · Filter bundles are upgraded from 8-coefficient to 24-coefficient chroma format (8 base coefficients plus two dynamic correction groups), reusing the camera's native dynamic chroma pipeline for better color behavior across white balance/lighting conditions and strength/saturation adjustments; **as a result, `v0.3.0+` bundles are not cross-compatible with `v0.2.x` and earlier 8-coefficient bundles**. The default 18 looks are grouped by brand and add Leica M9 Standard along with Portra 400, Gold 200, Kodak 2383, and CineStill 800T. Full Sony (10), Fujifilm (12), Ricoh GR III (6), Kodak film (14), and Leica (12) bundles are also available. SD import hides legacy and mixed-format bundles, remembers the last successful import, and improves grid buffer reuse when switching bundles. [SD import guide](docs/sd-update.en.md)
 - **`v0.2.2`**: Fixed Auto HDR in-camera compositing reboot ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)) by switching preview Gamma to a zero-net-stack (`+0 B`) trampoline for both LUT-off and LUT-on paths, relocating the photo Gamma cave to the zero-filled padding `0x63E2E474` with a `0 B` bypass tail-jump, slimming matrix/grid snapshots, and speeding up boot polling. Upgrade by re-running `tools/install.py` (existing look bundles and adjustments are preserved).
 - **`v0.2.1`**: Retrained Fujifilm recipes using the measured `Cb/Cr` nonlinear chroma companding response from [#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4) and added the 12-look Fujifilm bundle.
@@ -49,7 +50,7 @@
 | `libzvc_preload.so` | Boot entry: starts the loader only when the camera UI launches, and handles SD hot imports |
 | `zvc_boot.elf` | Startup loader: verifies payload integrity, then loads the imaging module and custom menu in RAM |
 | `zvc_fl4.ko` | Imaging module: applies the active look's parameters to live view and still JPEGs |
-| `style_menu.bin` | Menu module: adds the seventh main-menu tab (`自定义`) |
+| `style_menu.bin` | Menu module: adds the seventh main-menu tab (`Custom` / `自定义`) |
 | `lut_view.bin` | Adjustment UI: provides the look selector, live preview, and seven per-look sliders |
 | `zve10_looks.bin` | Look bundle: stores the 18 default looks included on first install |
 
@@ -81,7 +82,7 @@ After installation succeeds, proactively download or gather the latest Release (
 
 ## 🎛️ In-camera controls
 
-- **Open custom looks**: Press `MENU` → switch to the seventh tab (`自定义`) → select the look selector or SD import (`从SD卡导入LUT`).
+- **Open custom looks**: Press `MENU` → switch to the seventh tab (`Custom` / `自定义`) → select `Custom LUT` or `Import LUT from SD`. Injected UI labels automatically follow the camera's UI language at runtime (Simplified Chinese, Traditional Chinese, and plain ASCII English for all other languages; live-switches without rebooting; imported user look names stay verbatim).
 - **Select or pause**: Entry 1 is Off (`关闭 LUT`), followed by up to 18 custom looks. While any custom look is active, factory Creative Style is overridden (**keep Creative Style on one of the first four regular styles—Standard / Vivid / Portrait / Landscape—and avoid Sunset / B&W / Sepia**); switching back to Off (`关闭 LUT`) restores factory Creative Style rendering while keeping your saved per-look adjustments intact.
 - **Seven per-look adjustments**: Each look stores its own Contrast, Highlights, Shadows, Fade, Saturation, Sharpness, and Strength. Navigate and adjust with the directional keys, press `OK` or **half-press the shutter** to save, or press `MENU` to cancel.
 - **Picture Profile (PP) mutual exclusion**: Do not enable custom looks and **Picture Profile (PP)** at the same time—set PP to **Off** when using custom looks, and switch custom looks back to **Off (`关闭 LUT`)** when shooting with PP (e.g., S-Log / HLG); your saved per-look adjustments remain intact.
@@ -89,7 +90,7 @@ After installation succeeds, proactively download or gather the latest Release (
 
 ## How it works & look accuracy expectations
 
-The camera does not load `.cube` files directly or run a software filter. Instead, a PC-side workflow calibrates a forward color model of the ZV-E10 and optimizes four native ISP hardware parameter groups (3×3 color matrix, eight chroma coefficients, 96-point Gamma curve, and 5×9×9 color grid) to approximate each target look, packaged into `.zvelook` / `.bin` files for real-time hardware execution.
+The camera does not load `.cube` files directly or run a software filter. Instead, a PC-side workflow calibrates a forward color model of the ZV-E10 and optimizes four native ISP hardware parameter groups (3×3 color matrix, 24 chroma coefficients, 96-point Gamma curve, and 5×9×9 color grid) to approximate each target look, packaged into `.zvelook` / `.bin` files for real-time hardware execution.
 
 Please keep the following limits in mind regarding look accuracy:
 

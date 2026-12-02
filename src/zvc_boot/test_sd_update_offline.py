@@ -50,7 +50,7 @@ class ReleaseTest(unittest.TestCase):
         executable = next(ph for ph in segments if ph[0] == 1 and ph[6] & 1)
         writable = next(ph for ph in segments if ph[0] == 1 and ph[6] & 2)
         self.check_image("SD_TEXT", data[:executable[4]])
-        for suffix in ("ENTER", "DRAW", "CONFIRM"):
+        for suffix in ("ENTER", "DRAW", "CONFIRM", "LANG_TEXT"):
             self.assertLess(self.constant("SD_OFF_" + suffix), executable[5])
         binding = self.constant("SD_OFF_BINDING")
         self.assertGreaterEqual(binding, writable[2])

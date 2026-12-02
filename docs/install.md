@@ -84,7 +84,7 @@ cat /etc/ld.so.preload
 
 已写入的正式文件的 MD5 应与本地 `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` 一致。机内滤镜包应与六件套中的默认包一致。预加载文件中应出现 `/setting/zvc/libzvc_preload.so`。遇到断连、未收到结果或哈希不符，先停止写入。会话仍可用时保持连接，核对正式文件与脚本输出的备份目录，再决定是否重试。中断可能保留 `zvc.disable` 和 `.maintenance-lock`。确认旧版或新版文件齐全后，再按[恢复指南](recovery.md)处理。
 
-校验通过后，在 toolkit 客户端提示符输入 `exit`，确认 `state.json` 显示会话正常关闭（使用 `jiritsu` 后端时，确认 `loader_files_removed` 和 `service_returned` 均为 `true`）。拔掉 USB，关机，取下电池约 30 秒再装回后开机。在主菜单第 7 个「自定义」标签中找到滤镜选择和「从SD卡导入LUT」。选一款滤镜，查看实时取景并拍一张 JPEG，确认回放中可见对应效果。用方向键选择微调项，试改一项后按 MENU 取消。再修改并半按快门保存，重新打开滤镜确认值。需要停用时，参阅[恢复指南](recovery.md)。
+校验通过后，在 toolkit 客户端提示符输入 `exit`，确认 `state.json` 显示会话正常关闭（使用 `jiritsu` 后端时，确认 `loader_files_removed` 和 `service_returned` 均为 `true`）。拔掉 USB，关机，取下电池 5–10 秒再装回后开机。在主菜单第 7 个「自定义」标签中找到滤镜选择和「从SD卡导入LUT」。选一款滤镜，查看实时取景并拍一张 JPEG，确认回放中可见对应效果。用方向键选择微调项，试改一项后按 MENU 取消。再修改并半按快门保存，重新打开滤镜确认值。需要停用时，参阅[恢复指南](recovery.md)。
 
 > **重启后如果没有出现第 7 个「自定义」标签（WBI 暖启动镜像）**
 >

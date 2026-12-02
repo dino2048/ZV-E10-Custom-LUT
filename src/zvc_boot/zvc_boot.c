@@ -536,7 +536,7 @@ static int bind_sd_update(long fd, u32 view, u32 libobj, u32 cave, u32 lv_base, 
     ZvcSdBinding binding = {
         ZVC_SD_ABI, view, ctx, ctx + DA_SD_ROW, lv_base + LV_OFF_G_LV,
         lv_base + LV_OFF_BEFORE_ENT + 1u, libobj + 0x11573Fu,
-        lv_base + LV_OFF_SAVE_CONFIG_ATOMIC + 1u
+        lv_base + LV_OFF_SAVE_CONFIG_ATOMIC + 1u, libobj + 0x15ED0Du
     };
     if (journal_write(fd, binding_addr, (const u8 *)&binding, sizeof(binding)))
         return -5;
@@ -544,6 +544,7 @@ static int bind_sd_update(long fd, u32 view, u32 libobj, u32 cave, u32 lv_base, 
     put32(da_img + DA_OFF_FN_ENT, preload + SD_OFF_ENTER);
     put32(da_img + DA_OFF_POPUP_RENDERER, preload + SD_OFF_DRAW);
     put32(da_img + DA_OFF_POPUP_CONFIRMER, preload + SD_OFF_CONFIRM);
+    put32(lv_img + LV_OFF_LANG_TEXT, preload + SD_OFF_LANG_TEXT);
     return 1;  /* Caller installs the native popup branches. */
 }
 

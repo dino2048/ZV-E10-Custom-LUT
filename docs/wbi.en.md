@@ -112,7 +112,7 @@ The tool re-verifies identity and backups, consumes the one-time token, uploads 
 
 1. If you previously created `/setting/zvc/zvc.disable`, remove it when you are ready to enable the plugin.
 2. Close the service session cleanly (`state: closed`, `service_returned: true`, and `loader_files_removed: true` on 2.03).
-3. Unplug USB, power off, wait for the access LED to go out, remove the battery for ~30 seconds, reinsert it, and power on.
+3. Unplug USB, power off, wait for the access LED to go out, remove the battery for 5–10 seconds, reinsert it, and power on.
 4. The camera now performs a true cold boot, `im.elf` loads `/etc/ld.so.preload`, and the 7th menu tab (`自定义`) appears.
 
 If any error occurs during write or readback, **stop immediately and do not retry blindly**; keep all `wbi-*.bin` and `*-result.json` files in the session directory for inspection or Fastboot recovery.

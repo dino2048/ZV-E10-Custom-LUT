@@ -2,6 +2,7 @@
 #include "sd_update.h"
 #include "look_bundle.h"
 #include "zvc_guard.h"
+#include "../lut_view/zvc_lang.h"
 
 static inline long sd_call(long n, long a, long b, long c, long d, long e)
 {
@@ -28,6 +29,48 @@ static inline long sd_call(long n, long a, long b, long c, long d, long e)
 #define CONFIG_TMP CONFIG_PATH ".new"
 
 __attribute__((visibility("hidden"))) ZvcSdBinding zvc_sd_binding = {ZVC_SD_ABI};
+
+/* 7 = Simplified Chinese, 8 = Traditional Chinese, anything else -> English. */
+static int ui_lang_mode(void)
+{
+    u32 fn = zvc_sd_binding.lang_mode;
+    return fn ? ((int (*)(void))fn)() : -1;
+}
+
+/* Single source of truth for all injected UI strings, living in libzvc_preload.so
+ * so lut_view.bin does not spend its limited code-cave bytes on string tables. */
+__attribute__((visibility("hidden")))
+const char *zvc_sd_lang_text(u32 id)
+{
+    int mode = ui_lang_mode();
+    switch (id) {
+    case ZVC_TXT_HIGHLIGHTS:
+        return zvc_lang_pick(mode, "高光", "高光", "Highlights");
+    case ZVC_TXT_FADE:
+        return zvc_lang_pick(mode, "褪色", "褪色", "Fade");
+    case ZVC_TXT_STRENGTH:
+        return zvc_lang_pick(mode, "强度", "強度", "Strength");
+    case ZVC_TXT_MENU_SD:
+        return zvc_lang_pick(mode, "从SD卡导入LUT", "從SD卡匯入LUT", "Import LUT from SD");
+    case ZVC_TXT_MENU_LUT:
+        return zvc_lang_pick(mode, "自定义 LUT", "自訂 LUT", "Custom LUT");
+    case ZVC_TXT_NEEDS_24:
+        return zvc_lang_pick(mode, "LUT 格式过旧，需 24 项系数",
+                             "LUT 格式過舊，需 24 項係數", "LUT needs 24 coefficients");
+    case ZVC_TXT_GRID_FULL:
+        return zvc_lang_pick(mode, "网格缓冲已满，重启相机后可继续导入",
+                             "網格緩衝已滿，重新啟動相機後可繼續匯入", "Grid buffer full; restart camera");
+    case ZVC_TXT_SD_TITLE:
+        return zvc_lang_pick(mode, "从SD卡导入LUT", "從SD卡匯入LUT", "Import LUT from SD");
+    case ZVC_TXT_NO_BUNDLE:
+        return zvc_lang_pick(mode, "未找到可导入的 24 项滤镜包",
+                             "未找到可匯入的 24 項濾鏡包", "No 24-coef bundle found");
+    case ZVC_TXT_CANCEL:
+        return zvc_lang_pick(mode, "取消", "取消", "Cancel");
+    default:
+        return "";
+    }
+}
 
 static struct {
     u32 digest;
@@ -597,8 +640,8 @@ _Static_assert(sizeof(MenuNode) == 0x28, "DA node ABI");
 static uintptr_t row_vtable[72], option_vtable[72];
 static MenuNode items[MAX_PACKS], *children[MAX_PACKS], *value_marker;
 static u32 popup_ready, confirming, popup_title;
-static const char needs_24[] = "LUT 格式过旧，需 24 项系数";
-static const char grid_full[] = "网格缓冲已满，重启相机后可继续导入";
+#define NEEDS_24 zvc_sd_lang_text(ZVC_TXT_NEEDS_24)
+#define GRID_FULL zvc_sd_lang_text(ZVC_TXT_GRID_FULL)
 
 static int current_marker(MenuNode *row, MenuNode **out)
 {
@@ -723,12 +766,12 @@ void zvc_sd_draw(u32 popup, u32 label, const u32 *resid)
     popup_title = popup + 0x60D8u;
     const LvState *live = (const LvState *)b->state;
     ((void (*)(u32, const char *))b->label_direct)(popup_title,
-        live->last_error == -28 ? grid_full :
-        live->num_slots == 1 || live->last_error == ZVC_BUNDLE_NEEDS_24 ? needs_24 :
-        "\xe4\xbb\x8eSD\xe5\x8d\xa1\xe5\xaf\xbc\xe5\x85\xa5LUT");
+        live->last_error == -28 ? GRID_FULL :
+        live->num_slots == 1 || live->last_error == ZVC_BUNDLE_NEEDS_24 ? NEEDS_24 :
+        zvc_sd_lang_text(ZVC_TXT_SD_TITLE));
     const char *text = id == SD_LABEL_ERROR ?
-        "未找到可导入的 24 项滤镜包" :
-        id == SD_LABEL_ERROR + 1 ? "\xe5\x8f\x96\xe6\xb6\x88" : names[index];
+        zvc_sd_lang_text(ZVC_TXT_NO_BUNDLE) :
+        id == SD_LABEL_ERROR + 1 ? zvc_sd_lang_text(ZVC_TXT_CANCEL) : names[index];
     ((void (*)(u32, const char *))b->label_direct)(label, text);
 }
 
@@ -748,7 +791,7 @@ int zvc_sd_confirm(u32 view, MenuNode *row, MenuNode *item)
         const LvState *live = (const LvState *)b->state;
         if ((result == ZVC_BUNDLE_NEEDS_24 || live->last_error == -28) && popup_title) {
             ((void (*)(u32, const char *))b->label_direct)(popup_title,
-                result == ZVC_BUNDLE_NEEDS_24 ? needs_24 : grid_full);
+                result == ZVC_BUNDLE_NEEDS_24 ? NEEDS_24 : GRID_FULL);
             return 0; /* Keep warning visible until OK or MENU dismisses it. */
         }
     }

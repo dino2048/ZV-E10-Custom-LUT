@@ -257,16 +257,18 @@ def verify_ui(boot, manifest, state, kernel=None):
     libobj = 0x30000000
     u.mem_map(libobj, 0x620000)
     stock_lib = (BASE / "ui/libObj.so").read_bytes()
-    stock_scan = ((0x15BC4C, 0x15BD3A), (0x15C284, 0x15C2E2))
+    stock_scan = ((0x15BC4C, 0x15BD3A), (0x15C284, 0x15C2E2), (0x15ED0C, 0x15ED10))
     for start, end in stock_scan:
         u.mem_write(libobj + start, stock_lib[start:end])
+    # LkmLanguageIF::GetMode stub: movs r0,#7 (Simplified Chinese); bx lr.
+    u.mem_write(libobj + 0x15ED0C, struct.pack("<I", 0x47702007))
     stack = 0x700F0000
     native = 0x30114200
     close = VIEW + 0x188D48
     returned = 0x70001000
     called = []
     widgets = {widget_id: 0x71000000 + i * 0x2000 for i, widget_id in enumerate((
-        0x6C1AE279, 0xA52216B1, 0xCE1DDAAF, 0x278A4743, 0xBF331BAA, 0xC25939DA,
+        0x6C1AE279, 0xCE1DDAAF, 0x278A4743, 0xA52216B1, 0xBF331BAA, 0xC25939DA,
         0x01AB1A80, 0xB93B403B, 0xF317DD02,
     ))}
     sharp = widgets[0xC25939DA]

@@ -60,7 +60,7 @@ lv_tramp_cursor:
 
 .align 2
 .global lv_view_base, lv_fn_open_view_int, lv_fn_orig_enter, lv_da_ctx_addr, lv_fn_label_set_text, lv_fn_label_set_text_direct
-.global lv_fn_set_disp, lv_fn_set_pos, lv_fn_set_scale
+.global lv_fn_set_disp, lv_fn_set_pos, lv_fn_set_scale, lv_fn_lang_text
 .global lv_fn_on_action, lv_fn_on_exit, lv_fn_on_cursor
 .global lv_resume_action, lv_resume_exit, lv_resume_cursor
 lv_view_base:        .word 0
@@ -72,6 +72,7 @@ lv_fn_label_set_text_direct:.word 0
 lv_fn_set_disp:      .word 0
 lv_fn_set_pos:       .word 0
 lv_fn_set_scale:     .word 0
+lv_fn_lang_text:     .word 0
 lv_fn_on_action:     .word 0
 lv_fn_on_exit:       .word 0
 lv_fn_on_cursor:     .word 0

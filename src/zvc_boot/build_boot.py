@@ -189,6 +189,7 @@ def main():
 #define LV_OFF_SET_DISP  {lv_syms['lv_fn_set_disp'] - lv_link:#x}u
 #define LV_OFF_SET_POS   {lv_syms['lv_fn_set_pos'] - lv_link:#x}u
 #define LV_OFF_SET_SCL   {lv_syms['lv_fn_set_scale'] - lv_link:#x}u
+#define LV_OFF_LANG_TEXT {lv_syms['lv_fn_lang_text'] - lv_link:#x}u
 #define LV_OFF_FN_ACT    {lv_syms['lv_fn_on_action'] - lv_link:#x}u
 #define LV_OFF_FN_EXT    {lv_syms['lv_fn_on_exit'] - lv_link:#x}u
 #define LV_OFF_FN_CUR    {lv_syms['lv_fn_on_cursor'] - lv_link:#x}u
@@ -211,7 +212,7 @@ def main():
     for name in ("popup_draw", "popup_renderer", "popup_confirm", "popup_confirmer"):
         cfg += f"#define DA_OFF_{name.upper()} {da_syms['da_' + name] - da_link:#x}u\n"
     cfg += f"#define LV_OFF_SAVE_CONFIG_ATOMIC {lv_syms['save_config_atomic'] - lv_link:#x}u\n"
-    for name in ("binding", "enter", "draw", "confirm"):
+    for name in ("binding", "enter", "draw", "confirm", "lang_text"):
         cfg += f"#define SD_OFF_{name.upper()} {preload_syms['zvc_sd_' + name]:#x}u\n"
     cfg += artifact_constants("SD_SO", preload_data)
     # The first file-backed segment maps at offset zero. Verify its executable

@@ -97,6 +97,8 @@ class Camera(Boot):
         self.events.clear()
         self.u.mem_map(VIEW, 0xE00000)
         self.u.mem_map(LIBOBJ, 0x620000)
+        # LkmLanguageIF::GetMode stub: movs r0,#7 (Simplified Chinese); bx lr.
+        self.u.mem_write(LIBOBJ + 0x15ED0C, struct.pack("<I", 0x47702007))
         for off, size in ((0xA6EA30, 12000), (0x86292C, 8), (0x88D99C, 4), (0x3038EE, 4)):
             self.u.mem_write(VIEW + off, bytes(self.memory[off:off + size]))
         # Native text/icon property lookups and pure-text position helper.
