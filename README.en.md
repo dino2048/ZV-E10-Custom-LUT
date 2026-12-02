@@ -104,7 +104,7 @@ The installer scripts handle verification and backups automatically. **If you ar
 - **Menu entry & toggle**: Press `MENU` → 7th tab (`Custom`) → `Custom LUT` or `Import LUT from SD` (imported user look names stay verbatim). Entry 1 is `Off`, followed by up to 18 looks; switching back to `Off` restores stock rendering while preserving saved per-look adjustments.
 - **Creative Style requirement**: Active custom looks override factory Creative Style—**keep it on one of the first four styles (Standard / Vivid / Portrait / Landscape) and avoid Sunset / B&W / Sepia**.
 - **Mutual exclusion with Picture Profile (PP)**: Set **PP to Off** when using custom looks, and switch back to `Off` when shooting with PP (e.g., S-Log / HLG); do not enable both at once.
-- **Seven per-look adjustments**: Independently adjust Contrast, Highlights, Shadows, Fade, Saturation, Sharpness, and Strength. Use directional keys to adjust, press `OK` or **half-press the shutter** to save, or press `MENU` to cancel.
+- **Seven per-look adjustments**: Independently adjust Contrast, Highlights, Shadows, Fade, Saturation, Sharpness, and Strength. Use directional keys to adjust, press `OK` or **half-press the shutter** to save, or press `MENU` to cancel (Sharpness shares the native sharpening path and restores saved stock sharpness when switching back to `Off`).
 - **After SD import**: Automatically selects `Off`, resets the six tonal/color adjustments to zero, sets strength to 100%, and persists across reboots.
 
 ## Look accuracy & technical expectations

@@ -355,6 +355,7 @@ static void load_config(void)
     ZvcConfigState cfg;
     for (u32 i = 0; i < NUM_SLOTS; i++)
         initial_view.sharpness[i] = ZVC_SHARPNESS_NATIVE;
+    initial_view.native_sharpness = ZVC_SHARPNESS_NATIVE;
     int size = read_file_all("/setting/zvc/zvc.cfg", (u8 *)&cfg, sizeof(cfg));
     int v5 = size == sizeof(cfg);
     if (v5) {
@@ -382,6 +383,9 @@ static void load_config(void)
             }
         }
     }
+    if (v5 && initial_view.saved_sel && cfg.reserved[0] == 1u &&
+        zvc_sharpness_valid((int8_t)cfg.reserved[1]))
+        initial_view.native_sharpness = (int8_t)cfg.reserved[1];
     initial_view.preview_sel = initial_view.saved_sel;
 }
 

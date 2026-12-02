@@ -24,6 +24,11 @@ python -B training/fit_look.py --dcp profile.dcp --id my-dcp --name "My DCP" -o 
 python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id my-grade --name "My Grade" -o my_grade.zvelook
 ```
 
+> **输入色彩空间提示（必读）**
+> - **`--cube`**：仅适用于预期输入为 **`sRGB` / `Rec.709`**（默认 `--cube-space srgb`）或 **`Display P3`**（`--cube-space display-p3`）的**风格类 LUT**；**切勿直接输入 `S-Log2 / S-Log3 / F-Log / V-Log` 等 Log 还原 LUT**（会导致严重过曝、死黑与偏色）。
+> - **`--dcp`**：建议仅使用专为 **Sony ZV-E10** 制作的标准配置文件（其他机型的 `.dcp` 绑定了不同传感器基色，可能偏色）。
+> - **Log LUT、Lightroom `.xmp` 预设或复杂多节点调色**：请统一使用**方式 C（配对 16-bit sRGB TIFF）**，在调色软件里所见即所得导出标准原图和目标图即可，避免色彩空间错配。
+
 常用进阶参数：
 - `--joint-polish 1`（或 `2`）：对反差/色相变化大的风格开启交替联合精修（固定网格回头再优化前三段，再重算网格）。
 - `--warm-start existing.zvelook`：接受 v1 或 v2 配方，以矩阵、Gamma 和参考状态的有效 8 项为拟合起点。v2 的两组动态差值不参与本次拟合。

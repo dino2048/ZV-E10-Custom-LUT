@@ -495,7 +495,12 @@ __attribute__((noinline, used)) static int save_config_atomic(u32 sel, const LvS
         cfg.looks[slot - 1].adjust = state->adjust[slot];
         cfg.sharpness[slot - 1] = state->sharpness[slot];
     }
-    cfg.reserved[0] = cfg.reserved[1] = 0;
+    if (sel != 0u && zvc_sharpness_valid(state->native_sharpness)) {
+        cfg.reserved[0] = 1u;
+        cfg.reserved[1] = (uint8_t)(int8_t)state->native_sharpness;
+    } else {
+        cfg.reserved[0] = cfg.reserved[1] = 0u;
+    }
     zvc_cfg_seal(&cfg);
 
     uint8_t previous[sizeof(cfg) + 1u];
@@ -614,7 +619,8 @@ int lv_before_enter(u32 menu, u32 leaf_addr, u32 da_ctx) {
                 return 0;
             g_lv.adj_page = 0u;
             g_lv.last_error = g_lv.preview_error = 0;
-            g_lv.native_sharpness = ZVC_SHARPNESS_NATIVE;
+            if (g_lv.saved_sel == 0u || !zvc_sharpness_valid(g_lv.native_sharpness))
+                g_lv.native_sharpness = ZVC_SHARPNESS_NATIVE;
             g_lv.preview_sel = g_lv.saved_sel;
             for (u32 i = 0; i < NUM_SLOTS; i++) {
                 g_lv.saved_adjust[i] = g_lv.adjust[i];

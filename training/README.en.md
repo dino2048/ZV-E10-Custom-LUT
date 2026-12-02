@@ -24,6 +24,11 @@ python -B training/fit_look.py --dcp profile.dcp --id my-dcp --name "My DCP" -o 
 python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id my-grade --name "My Grade" -o my_grade.zvelook
 ```
 
+> **Input color space notes (important)**
+> - **`--cube`**: Use only creative look LUTs expecting **`sRGB` / `Rec.709`** (`--cube-space srgb`, default) or **`Display P3`** (`--cube-space display-p3`) input. **Do not feed Log-to-Rec.709 technical LUTs** (`S-Log2 / S-Log3 / F-Log / V-Log`), which will blow out contrast and shift colors.
+> - **`--dcp`**: Recommended only for standard Adobe Camera Profiles built specifically for the **Sony ZV-E10** (profiles for other camera sensors will shift colors).
+> - **Log LUTs, Lightroom `.xmp` presets, or multi-node grades**: Use **Option C (paired 16-bit sRGB TIFFs)**—export the Standard baseline and your final graded image from your editor for WYSIWYG fitting without color-space mismatch.
+
 Useful options:
 - `--joint-polish 1` (or `2`): run alternating joint polish (re-optimize Stages 1–3 with the fitted grid fixed, then re-fit the grid) for high-contrast or heavy hue-shift looks.
 - `--warm-start existing.zvelook`: seed the fit with the matrix, Gamma, and eight effective chroma values at the reference state from a v1 or v2 recipe. The v2 dynamic deltas are outside this fit.
