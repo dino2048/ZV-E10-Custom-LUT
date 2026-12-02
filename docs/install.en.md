@@ -61,7 +61,7 @@ python -B -c "import hashlib,json,pathlib; p=pathlib.Path('prebuilt'); m=json.lo
 | `zvc_boot.elf` | Startup loader |
 | `zvc_fl4.ko` | Kernel module for the four imaging parameter groups |
 | `lut_view.bin` | Look selector and adjustment panel |
-| `style_menu.bin` | Seventh main-menu tab (`自定义`) |
+| `style_menu.bin` | Seventh main-menu tab (`Custom`) |
 | `zve10_looks.bin` | Bundled default 18-look package |
 
 ## 3. Install and verify
@@ -86,9 +86,9 @@ cat /etc/ld.so.preload
 
 The MD5 hashes of the newly written files should match `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` locally. `/etc/ld.so.preload` should contain `/setting/zvc/libzvc_preload.so`. If a disconnect, missing reply, or hash mismatch occurs, stop writing immediately. Keep the session open if still alive, inspect the live files and backup directory printed by the script, and follow the [recovery guide](recovery.en.md) if `zvc.disable` or `.maintenance-lock` remains.
 
-Once verified, type `exit` in the toolkit client and confirm in `state.json` that the service session closed cleanly (when using the `jiritsu` backend, confirm both `loader_files_removed` and `service_returned` are `true`). Unplug USB, power off the camera, remove the battery for 5–10 seconds, reinsert it, and power back on. Open the seventh tab (`Custom` / `自定义`) in the main menu to find `Custom LUT` and `Import LUT from SD`. Select a look, confirm live-view changes, take a JPEG and verify playback. Test modifying an adjustment and canceling with `MENU`, then modify and save with a half-press of the shutter and reopen to confirm persistence. See the [recovery guide](recovery.en.md) to disable or remove the plugin.
+Once verified, type `exit` in the toolkit client and confirm in `state.json` that the service session closed cleanly (when using the `jiritsu` backend, confirm both `loader_files_removed` and `service_returned` are `true`). Unplug USB, power off the camera, remove the battery for 5–10 seconds, reinsert it, and power back on. Open the seventh tab (`Custom`) in the main menu to find `Custom LUT` and `Import LUT from SD`. Select a look, confirm live-view changes, take a JPEG and verify playback. Test modifying an adjustment and canceling with `MENU`, then modify and save with a half-press of the shutter and reopen to confirm persistence. See the [recovery guide](recovery.en.md) to disable or remove the plugin.
 
-> **If the 7th tab (`自定义`) does not appear after reboot (WBI Warm Boot Image)**
+> **If the 7th tab (`Custom`) does not appear after reboot (WBI Warm Boot Image)**
 >
 > If installation verified cleanly but the camera still shows only the 6 stock menu tabs after removing the battery, the factory **WBI (Warm Boot Image)** in `nflasha5` is likely still valid, causing `im.elf` to resume from hibernation without reading `/etc/ld.so.preload`.
 > - **Cameras that already ran 5 GHz Wi-Fi Unlock** normally already have WBI invalidated and do not need this step.

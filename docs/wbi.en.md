@@ -4,7 +4,7 @@
 
 ## When is this step needed?
 
-- **Only if needed**: If the 7th main-menu tab (`自定义`) already appears after following the [installation guide](install.en.md) and doing a battery-pull reboot, **skip this page**.
+- **Only if needed**: If the 7th main-menu tab (`Custom`) already appears after following the [installation guide](install.en.md) and doing a battery-pull reboot, **skip this page**.
 - **Typical symptom**: `tools/install.py` succeeded, `/etc/ld.so.preload` and all six files in `/setting/zvc/` match, yet after removing the battery for 30–60 s the camera still shows only the 6 stock menu tabs, and `tools/diagnose.py` reports `WARMBOOT` / `liro resume (WBI)` in `warmboot_dmesg`.
 - **Cause**: Factory ZV-E10 cameras store a 60 MiB **Warm Boot Image (`WBI1`)** in eMMC partition `nflasha5`. While this image is `valid`, even pulling the battery still resumes `im.elf` from the hibernate snapshot instead of re-executing it, so `im.elf` never reads `/etc/ld.so.preload`.
 - **Cameras with 5 GHz Wi-Fi Unlock already installed**: If you already invalidated WBI using [ZV-E10-5GHz-WiFi-Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock), your WBI is normally already invalid and you do **not** need to repeat this step.
@@ -113,6 +113,6 @@ The tool re-verifies identity and backups, consumes the one-time token, uploads 
 1. If you previously created `/setting/zvc/zvc.disable`, remove it when you are ready to enable the plugin.
 2. Close the service session cleanly (`state: closed`, `service_returned: true`, and `loader_files_removed: true` on 2.03).
 3. Unplug USB, power off, wait for the access LED to go out, remove the battery for 5–10 seconds, reinsert it, and power on.
-4. The camera now performs a true cold boot, `im.elf` loads `/etc/ld.so.preload`, and the 7th menu tab (`自定义`) appears.
+4. The camera now performs a true cold boot, `im.elf` loads `/etc/ld.so.preload`, and the 7th menu tab (`Custom`) appears.
 
 If any error occurs during write or readback, **stop immediately and do not retry blindly**; keep all `wbi-*.bin` and `*-result.json` files in the session directory for inspection or Fastboot recovery.

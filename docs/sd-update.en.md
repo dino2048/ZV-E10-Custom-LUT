@@ -5,9 +5,9 @@
 ## Import on the camera
 
 1. Create a `ZVC/` folder at the root of your SD card and copy the [default bundle](../looks/README.en.md) or your own packed `.bin` files into it. The camera lists up to 12 valid candidate bundles.
-2. Insert the card, power on, open the seventh menu tab (`Custom`), and select `Import LUT from SD` (`从SD卡导入LUT` / `從SD卡匯入LUT` in Chinese UI).
+2. Insert the card, power on, open the seventh menu tab (`Custom`), and select `Import LUT from SD`.
 3. Highlight a bundle and press `OK` to import, or press `MENU` to exit. When only one bundle is present, the list adds a `Cancel` item.
-4. After a successful import, the camera switches to Off (`关闭 LUT`), resets Contrast, Highlights, Shadows, Fade, Saturation, and Sharpness to zero for all looks, and sets Strength to 100%. Return to the look selector to enable the new looks; the imported bundle persists across reboots.
+4. After a successful import, the camera switches to `Off`, resets Contrast, Highlights, Shadows, Fade, Saturation, and Sharpness to zero for all looks, and sets Strength to 100%. Return to the look selector to enable the new looks; the imported bundle persists across reboots.
 
 Canceling or failing validation leaves the current bundle untouched. FAT32 cards are read via a read-only file access path, and unmounted exFAT cards are read by the plugin's read-only exFAT parser. 128 GB exFAT layouts and file offsets beyond 4 GiB are covered in ARM emulation tests.
 

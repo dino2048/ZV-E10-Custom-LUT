@@ -16,9 +16,9 @@
 
 <p align="center"><a href="docs/install.en.md">Installation guide</a> · <a href="looks/README.en.md">Filter bundles</a></p>
 
-- **Menu entry**: Dedicated 7th menu tab (`Custom` / `自定义`); the factory Creative Style menu remains intact.
-- **Creative Style**: Overridden while a custom look is active—**keep it on one of the first four styles (Standard / Vivid / Portrait / Landscape) and avoid Sunset / B&W / Sepia**; select Off (`关闭 LUT`) to restore factory rendering.
-- **Mutual exclusion with PP**: Set **Picture Profile (PP) to Off** when using custom looks, and switch back to **Off (`关闭 LUT`)** when shooting with PP (do not enable both at once).
+- **Menu entry**: Dedicated 7th menu tab (`Custom`); the factory Creative Style menu remains intact.
+- **Creative Style**: Overridden while a custom look is active—**keep it on one of the first four styles (Standard / Vivid / Portrait / Landscape) and avoid Sunset / B&W / Sepia**; select `Off` to restore factory rendering.
+- **Mutual exclusion with PP**: Set **Picture Profile (PP) to Off** when using custom looks, and switch back to **`Off`** when shooting with PP (do not enable both at once).
 
 > **Before installing**
 > This unofficial plugin is for first-generation ZV-E10 cameras running firmware 2.02 or 2.03 and is unaffiliated with Sony. Install it only on a camera you own or have the owner's permission to modify. Installation changes the startup configuration. Errors can cause restarts or prevent the camera from starting normally. Follow the [installation guide](docs/install.en.md) to make a backup and review the [recovery guide](docs/recovery.en.md).
@@ -28,7 +28,7 @@
 ## ✨ Key features
 
 - 🎨 **Four hardware imaging parameter groups**: A 3×3 matrix, a 24-coefficient chroma recipe, 96-node preview/still Gamma curves, and a 5×9×9 color grid. The camera computes the eight effective chroma values from the shooting state.
-- 🎛️ **Native controls and seven per-look adjustments**: The list holds up to 18 looks plus Off (`关闭 LUT`), supports UTF-8 names and stable `look_id` values, and saves adjustments independently for each look.
+- 🎛️ **Native controls and seven per-look adjustments**: The list holds up to 18 looks plus `Off`, supports UTF-8 names and stable `look_id` values, and saves adjustments independently for each look.
 - 💾 **SD card hot import**: Place multiple bundles in `ZVC/` on an SD card and choose one from the native popup. Supports read-only FAT32 access and exFAT parsing. [SD import guide](docs/sd-update.en.md)
 - 📦 **Six preset bundles**: The installer includes the default 18 looks. Full Sony (10), Fujifilm (12), Ricoh GR III (6), Kodak film (14), and Leica (12) bundles are available for SD import. [Preset bundles](looks/README.en.md)
 
@@ -50,7 +50,7 @@
 | `libzvc_preload.so` | Boot entry: starts the loader only when the camera UI launches, and handles SD hot imports |
 | `zvc_boot.elf` | Startup loader: verifies payload integrity, then loads the imaging module and custom menu in RAM |
 | `zvc_fl4.ko` | Imaging module: applies the active look's parameters to live view and still JPEGs |
-| `style_menu.bin` | Menu module: adds the seventh main-menu tab (`Custom` / `自定义`) |
+| `style_menu.bin` | Menu module: adds the seventh main-menu tab (`Custom`) |
 | `lut_view.bin` | Adjustment UI: provides the look selector, live preview, and seven per-look sliders |
 | `zve10_looks.bin` | Look bundle: stores the 18 default looks included on first install |
 
@@ -63,7 +63,7 @@ Use the disable tool or remove the plugin's preload entry, then cold-boot to res
 
 1. Verify that the camera is an **ILCE-ZVE10** running firmware **2.02** (`/version.txt` reads `30110_05.2025031501`) or **2.03** (`30110_06.2026060501`).
 2. Set up [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) (supported on **Windows** and **macOS**) and follow the [installation guide](docs/install.en.md) to back up, install, and verify the plugin (2.02 uses the `terminal` backend; 2.03 uses the `jiritsu` backend).
-3. After a cold boot, open the seventh menu tab (`自定义`). Follow the [SD import guide](docs/sd-update.en.md) to load custom or preset bundles.
+3. After a cold boot, open the seventh menu tab (`Custom`). Follow the [SD import guide](docs/sd-update.en.md) to load custom or preset bundles.
 
 **Upgrading replaces the active custom look bundle with the included default 18 looks, including any bundle previously imported from SD.** Back up the active bundle to your computer before upgrading. The installer also saves a copy on the camera before replacing it.
 
@@ -82,11 +82,11 @@ After installation succeeds, proactively download or gather the latest Release (
 
 ## 🎛️ In-camera controls
 
-- **Open custom looks**: Press `MENU` → switch to the seventh tab (`Custom` / `自定义`) → select `Custom LUT` or `Import LUT from SD`. Injected UI labels automatically follow the camera's UI language at runtime (Simplified Chinese, Traditional Chinese, and plain ASCII English for all other languages; live-switches without rebooting; imported user look names stay verbatim).
-- **Select or pause**: Entry 1 is Off (`关闭 LUT`), followed by up to 18 custom looks. While any custom look is active, factory Creative Style is overridden (**keep Creative Style on one of the first four regular styles—Standard / Vivid / Portrait / Landscape—and avoid Sunset / B&W / Sepia**); switching back to Off (`关闭 LUT`) restores factory Creative Style rendering while keeping your saved per-look adjustments intact.
+- **Open custom looks**: Press `MENU` → switch to the seventh tab (`Custom`) → select `Custom LUT` or `Import LUT from SD`. Injected UI labels automatically follow the camera's UI language at runtime (Simplified Chinese, Traditional Chinese, and plain ASCII English for all other languages; live-switches without rebooting; imported user look names stay verbatim).
+- **Select or pause**: Entry 1 is `Off`, followed by up to 18 custom looks. While any custom look is active, factory Creative Style is overridden (**keep Creative Style on one of the first four regular styles—Standard / Vivid / Portrait / Landscape—and avoid Sunset / B&W / Sepia**); switching back to `Off` restores factory Creative Style rendering while keeping your saved per-look adjustments intact.
 - **Seven per-look adjustments**: Each look stores its own Contrast, Highlights, Shadows, Fade, Saturation, Sharpness, and Strength. Navigate and adjust with the directional keys, press `OK` or **half-press the shutter** to save, or press `MENU` to cancel.
-- **Picture Profile (PP) mutual exclusion**: Do not enable custom looks and **Picture Profile (PP)** at the same time—set PP to **Off** when using custom looks, and switch custom looks back to **Off (`关闭 LUT`)** when shooting with PP (e.g., S-Log / HLG); your saved per-look adjustments remain intact.
-- **After SD import**: A successful import selects Off (`关闭 LUT`), resets the six tonal/color adjustments to zero, sets strength to 100%, and persists across reboots.
+- **Picture Profile (PP) mutual exclusion**: Do not enable custom looks and **Picture Profile (PP)** at the same time—set PP to **Off** when using custom looks, and switch custom looks back to **`Off`** when shooting with PP (e.g., S-Log / HLG); your saved per-look adjustments remain intact.
+- **After SD import**: A successful import selects `Off`, resets the six tonal/color adjustments to zero, sets strength to 100%, and persists across reboots.
 
 ## How it works & look accuracy expectations
 
@@ -108,7 +108,7 @@ For the six-component boot architecture, four-pipeline ISP overview, Gen-3 vs. G
 - **Fully compatible with [ZV-E10-5GHz-WiFi-Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock)**: 5 GHz Wi-Fi Unlock only modifies `/usr/lib/CautionConfig.so` and three Backup properties, whereas this plugin only writes `/setting/zvc/` and `/etc/ld.so.preload` and hooks in RAM. Both can coexist cleanly; cameras with 5 GHz unlocked do not need to redo it, and `tools/uninstall.py --remove-preload` removes only this plugin's preload line without disturbing other entries.
 - Dedicated Fn-menu and custom-button shortcuts for the look selector are not yet available.
 - Adjustment tiles reuse native placeholder icons and display the parameter name when focused.
-- After installing, upgrading, or disabling the plugin, **power off, remove and reinsert the battery, then restart** as described in the guide. If the 7th tab (`自定义`) does not appear after reboot, follow the [WBI guide](docs/wbi.en.md) to check the Warm Boot Image. If it is still valid, follow the guide and cold boot again.
+- After installing, upgrading, or disabling the plugin, **power off, remove and reinsert the battery, then restart** as described in the guide. If the 7th tab (`Custom`) does not appear after reboot, follow the [WBI guide](docs/wbi.en.md) to check the Warm Boot Image. If it is still valid, follow the guide and cold boot again.
 
 ## 📚 Documentation
 

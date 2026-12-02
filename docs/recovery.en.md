@@ -4,7 +4,7 @@
 
 ## Pause custom looks
 
-Select the first entry (`关闭 LUT`) in the look list under the `自定义` tab. This immediately returns to factory rendering while keeping your saved per-look adjustments for later use.
+Select the first entry (`Off`) in the look list under the `Custom` tab. This immediately returns to factory rendering while keeping your saved per-look adjustments for later use.
 
 ## Disable the entire plugin while keeping user data
 
@@ -14,7 +14,7 @@ Connect your first-generation ZV-E10 (firmware 2.02 or 2.03) and start a writabl
 python -B tools/uninstall.py --session-dir 'C:\zve10\sessions\custom-lut-install' --toolkit-client 'C:\zve10\zv-e10-toolkit\linux\host\zve10_terminal_client.py' --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
 ```
 
-Verify that `/setting/zvc/zvc.disable` exists, close the session cleanly, unplug USB, power off, remove and reinsert the battery, and power back on. Confirm that the `自定义` tab is gone. To re-enable later, remove `/setting/zvc/zvc.disable` and perform another cold boot.
+Verify that `/setting/zvc/zvc.disable` exists, close the session cleanly, unplug USB, power off, remove and reinsert the battery, and power back on. Confirm that the `Custom` tab is gone. To re-enable later, remove `/setting/zvc/zvc.disable` and perform another cold boot.
 
 ## Remove the startup preload entry
 
@@ -30,7 +30,7 @@ If an interrupted install left `/setting/zvc/.maintenance-lock`, confirm that no
 
 ## Collect read-only diagnostics
 
-If the `自定义` tab does not appear, looks do not apply, or you need to report an issue, run the read-only diagnostic script (works in read-only or writable sessions and writes nothing to the camera):
+If the `Custom` tab does not appear, looks do not apply, or you need to report an issue, run the read-only diagnostic script (works in read-only or writable sessions and writes nothing to the camera):
 
 ```powershell
 python -B tools/diagnose.py --session-dir 'C:\zve10\sessions\custom-lut-install' --toolkit-client 'C:\zve10\zv-e10-toolkit\linux\host\zve10_terminal_client.py' --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe' --output zvc-diag.json

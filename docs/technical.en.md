@@ -21,7 +21,7 @@ flowchart LR
 | `libzvc_preload.so` | Freestanding ARM preload library (zero glibc dependencies); double-forks `zvc_boot.elf` only when `im.elf` starts and `zvc.disable` is absent, and hosts the SD hot-import callbacks |
 | `zvc_boot.elf` | Checks `zvc.disable` and `boot.guard`, verifies payload CRC32s, stops `im.elf` threads, checks original UI byte gates, loads the kernel module, and injects the UI; rolls back to stock UI on failure |
 | `zvc_fl4.ko` | Hooks the four hardware imaging parameter groups in RAM for live view and still JPEGs, including seven-parameter blending |
-| `style_menu.bin` | Adds the seventh main-menu tab (`自定义`) and level-2 menu entries |
+| `style_menu.bin` | Adds the seventh main-menu tab (`Custom`) and level-2 menu entries |
 | `lut_view.bin` | Renders the look selector and seven per-look adjustment controls, saving `zvc.cfg` atomically |
 | `zve10_looks.bin` | `ZVLOOK01` binary look bundle with both bundle-level and per-entry CRC32 checks |
 
