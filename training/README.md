@@ -33,6 +33,7 @@ python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id 
 - `--joint-polish 1`（或 `2`）：对反差/色相变化大的风格开启交替联合精修（固定网格回头再优化前三段，再重算网格）。
 - `--warm-start existing.zvelook`：接受 v1 或 v2 配方，以矩阵、Gamma 和参考状态的有效 8 项为拟合起点。v2 的两组动态差值不参与本次拟合。
 - `--calibration my_calibration.json`：使用自己用 `calibrate_model.py` 标定的前向模型。
+- `--grid-model nonlinear|linear`：选择第 4 段 5×9×9 网格前向模型。默认 `nonlinear`（与 [Issue #4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4) 及 `refit_fuji_bundles.py` 一致的非线性色度压扩模型）；传入 `linear` 可回退到旧线性 YCbCr 模型作对照。
 - `--fast`：快速预览模式（减少采样点数和迭代上限，适合快速试错）。
 
 ### 2. 打包为相机可读的 `.bin` 并通过 SD 卡热导入

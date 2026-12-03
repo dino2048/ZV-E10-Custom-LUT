@@ -28,8 +28,8 @@ FUJI = dict(zip(
     ('CC', 'CLASSIC_NEG', 'NOSTALGIC_NEG', 'ASTIA', 'VELVIA', 'PRO_NEG_HI',
      'PRO_NEG_STD', 'PROVIA', 'REALA_ACE', 'ETERNA', 'ETERNA_BLEACH_BYPASS', 'ACROS'),
 ))
-A = np.array([0.2601, 0.2539])
-K = np.array([2.7235, 2.7382])
+A = P.CHROMA_COMPAND_A
+K = P.CHROMA_COMPAND_K
 
 
 def read_bundle(raw):
@@ -69,28 +69,19 @@ def read_arrays(path):
 
 
 def compress(ycc):
-    out = ycc.copy()
-    chroma = ycc[:, 1:]
-    out[:, 1:] = np.sign(chroma) * np.log1p(K / A * np.abs(chroma)) / K
-    return out
+    return P.compress_ycc(ycc)
 
 
 def expand(z):
-    out = z.copy()
-    chroma = z[:, 1:]
-    out[:, 1:] = np.sign(chroma) * A / K * np.expm1(K * np.abs(chroma))
-    return out
+    return P.expand_ycc(z)
 
 
 def chroma_design(z):
-    coords = z.copy()
-    # Keep the model's physical endpoints at +/-0.5 while interpolating on the compressed axes.
-    coords[:, 1:] *= .5 / compress(np.full((1, 3), .5))[0, 1:]
-    return P.build_trilinear_matrix(coords)
+    return P.build_grid_design(z, grid_model='nonlinear')
 
 
 def render(z, design, grid):
-    return np.clip(expand(z + (design @ grid) / 256.) @ P.M_YCC2RGB.T, 0., 1.)
+    return np.clip(P.expand_ycc(z + (design @ grid) / 256.) @ P.M_YCC2RGB.T, 0., 1.)
 
 
 def fit_grid(pre, target, standard, split, old):
@@ -141,8 +132,8 @@ def fit_grid(pre, target, standard, split, old):
     return best_grid, dict(lambda_=best_lambda, valid_before=stats(baseline),
                            valid_after=stats(errors(best_grid, valid)),
                            test_before=stats(errors(old, test)), test_after=stats(errors(best_grid, test)),
-                           test_linear_old=stats(FL.ciede2000_error(P.apply_grid(pre[test], old), target_lab[test])),
-                           test_linear_new=stats(FL.ciede2000_error(P.apply_grid(pre[test], best_grid), target_lab[test])))
+                           test_linear_old=stats(FL.ciede2000_error(P.apply_grid(pre[test], old, grid_model='linear'), target_lab[test])),
+                           test_linear_new=stats(FL.ciede2000_error(P.apply_grid(pre[test], best_grid, grid_model='linear'), target_lab[test])))
 
 
 def main():

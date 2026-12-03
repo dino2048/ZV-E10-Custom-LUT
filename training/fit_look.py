@@ -218,13 +218,18 @@ def fit_native_stages(base: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarr
 # --------------------------------------------------------------------------- Stage 4 grid fit + refine
 
 def fit_grid_irls(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarray,
-                  train: np.ndarray, tune: np.ndarray):
+                  train: np.ndarray, tune: np.ndarray,
+                  grid_model: str = P.DEFAULT_GRID_MODEL):
     """Multi-round IRLS 5x9x9 residual grid fit with 3D smoothness and dark/neutral protection."""
     a, b, c = pre_rgb[train], target_rgb[train], st_lab[train]
-    design = P.build_trilinear_matrix(a @ P.M_RGB2YCC.T)
+    a_ycc = a @ P.M_RGB2YCC.T
+    b_ycc = b @ P.M_RGB2YCC.T
+    z_a = P.compress_ycc(a_ycc) if grid_model == "nonlinear" else a_ycc
+    z_b = P.compress_ycc(b_ycc) if grid_model == "nonlinear" else b_ycc
+    design = P.build_grid_design(z_a, grid_model=grid_model)
     smooth = P.build_laplacian_405()
     smooth_gram = (smooth.T @ smooth).toarray()
-    delta = (b - a) @ P.M_RGB2YCC.T * 256.0
+    delta = (z_b - z_a) * 256.0
     b_lab = E.srgb_to_lab(b)
     base_weight = balanced_weights(c)
 
@@ -245,9 +250,9 @@ def fit_grid_irls(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarra
             lhs += (lam ** 2) * smooth_gram + np.diag(ridge ** 2)
             rhs = design.T @ (delta * weights[:, None])
             grid = np.clip(np.rint(np.linalg.solve(lhs, rhs)), -limits, limits).astype(int)
-            d = ciede2000_error(P.apply_grid(a, grid), b_lab)
+            d = ciede2000_error(P.apply_grid(a, grid, grid_model=grid_model), b_lab)
             robust = np.minimum(1.0, 3.0 / np.maximum(d, 1e-6))
-        d_tu = ciede2000_error(P.apply_grid(pre_rgb[tune], grid), tune_lab)
+        d_tu = ciede2000_error(P.apply_grid(pre_rgb[tune], grid, grid_model=grid_model), tune_lab)
         score = float(d_tu.mean() + 0.12 * np.percentile(d_tu, 95))
         if best is None or score < best[0]:
             best = (score, lam, grid)
@@ -256,13 +261,14 @@ def fit_grid_irls(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarra
 
 def refine_grid_de00(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarray,
                      train: np.ndarray, tune: np.ndarray, initial_grid: np.ndarray,
-                     maxiter: int = 50):
+                     maxiter: int = 50, grid_model: str = P.DEFAULT_GRID_MODEL):
     """Refine quantized 5x9x9 grid against regularized Huber-CIEDE2000 via L-BFGS-B."""
     src, dst = pre_rgb[train], target_rgb[train]
     target_lab = E.srgb_to_lab(dst)
     tune_lab = E.srgb_to_lab(target_rgb[tune])
-    design = P.build_trilinear_matrix(src @ P.M_RGB2YCC.T)
-    to_rgb = P.M_YCC2RGB.T / 256.0
+    src_ycc = src @ P.M_RGB2YCC.T
+    z = P.compress_ycc(src_ycc) if grid_model == "nonlinear" else src_ycc
+    design = P.build_grid_design(z, grid_model=grid_model)
     base_weights = balanced_weights(st_lab[train]) ** 2
     roughness = P.build_laplacian_405()
 
@@ -280,7 +286,7 @@ def refine_grid_de00(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.nda
         return 2.0 * (tau ** 2) * (np.sqrt(1.0 + (de / tau) ** 2) - 1.0)
 
     def eval_tune(grid):
-        d = ciede2000_error(P.apply_grid(pre_rgb[tune], grid), tune_lab)
+        d = ciede2000_error(P.apply_grid(pre_rgb[tune], grid, grid_model=grid_model), tune_lab)
         return float(d.mean() + 0.12 * np.percentile(d, 95))
 
     best_grid = initial_grid.copy()
@@ -289,7 +295,9 @@ def refine_grid_de00(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.nda
     for strength in (0.014, 0.050):
         def objective(flat):
             values = flat.reshape(405, 3)
-            rgb = src + (design @ values) @ to_rgb
+            shifted = z + (design @ values) / 256.0
+            out_ycc = P.expand_ycc(shifted) if grid_model == "nonlinear" else shifted
+            rgb = out_ycc @ P.M_YCC2RGB.T
             change = roughness @ values
             cost = float(base_weights @ sample_loss(rgb) + strength * np.square(change).sum()
                          + np.sum(ridge[:, None] * (values ** 2)))
@@ -301,7 +309,9 @@ def refine_grid_de00(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.nda
                 minus = sample_loss(rgb)
                 rgb[:, ch] += step
                 grad_rgb[:, ch] = (plus - minus) * base_weights / (2.0 * step)
-            grad = design.T @ (grad_rgb @ to_rgb.T) + 2.0 * strength * (roughness.T @ change)
+            grad_ycc = grad_rgb @ P.M_YCC2RGB
+            grad_shifted = grad_ycc * P.expand_ycc_deriv(shifted) if grid_model == "nonlinear" else grad_ycc
+            grad = (design.T @ grad_shifted) / 256.0 + 2.0 * strength * (roughness.T @ change)
             grad += 2.0 * ridge[:, None] * values
             return cost, grad.ravel()
 
@@ -327,7 +337,8 @@ def fit_look(base_linear: np.ndarray, st_srgb: np.ndarray, target_srgb: np.ndarr
              train: np.ndarray, tune: np.ndarray, valid: np.ndarray, *,
              look_id: str, name: str, calib: dict, warm_start: dict | None = None,
              max_nfev: int = 180, refine_maxiter: int = 50,
-             joint_polish_rounds: int = 0, no_grid: bool = False):
+             joint_polish_rounds: int = 0, no_grid: bool = False,
+             grid_model: str = P.DEFAULT_GRID_MODEL):
     """Run the full 4-stage training pipeline and return (validated_recipe, report_dict)."""
     axis = P.build_gamma_axis(calib["gamma_axis_exponents"])
     luma = np.asarray(calib["chroma_luma_weights"], dtype=np.float64)
@@ -357,10 +368,11 @@ def fit_look(base_linear: np.ndarray, st_srgb: np.ndarray, target_srgb: np.ndarr
     grid_lam = None
     refine_trials = []
     if not no_grid:
-        grid_lam, grid = fit_grid_irls(pre_rgb, target_srgb, st_lab, train, tune)
+        grid_lam, grid = fit_grid_irls(pre_rgb, target_srgb, st_lab, train, tune, grid_model=grid_model)
         if refine_maxiter > 0:
             grid, _, refine_trials = refine_grid_de00(
-                pre_rgb, target_srgb, st_lab, train, tune, grid, maxiter=refine_maxiter
+                pre_rgb, target_srgb, st_lab, train, tune, grid,
+                maxiter=refine_maxiter, grid_model=grid_model,
             )
         for _ in range(joint_polish_rounds):
             polish_seed = {"matrix": mat, "coef": coef, "gamma96": gamma96}
@@ -369,20 +381,23 @@ def fit_look(base_linear: np.ndarray, st_srgb: np.ndarray, target_srgb: np.ndarr
                 max_nfev=max_nfev,
                 initial_matrices=(np.asarray(mat, dtype=np.float64).reshape(3, 3) / 1024.0,),
                 seed_shear=True,
-                post_grid=P.interpolate_grid(grid),
+                post_grid=P.interpolate_grid(grid, grid_model=grid_model),
             )
             pre_p = P.forward_four_stage(base_linear, mat_p, coef_p, gamma_p, axis=axis, luma=luma)
-            _, grid_p = fit_grid_irls(pre_p, target_srgb, st_lab, train, tune)
+            _, grid_p = fit_grid_irls(pre_p, target_srgb, st_lab, train, tune, grid_model=grid_model)
             if refine_maxiter > 0:
                 grid_p, _, _ = refine_grid_de00(
-                    pre_p, target_srgb, st_lab, train, tune, grid_p, maxiter=refine_maxiter
+                    pre_p, target_srgb, st_lab, train, tune, grid_p,
+                    maxiter=refine_maxiter, grid_model=grid_model,
                 )
-            cur_tu = ciede2000_error(P.apply_grid(pre_rgb[tune], grid), E.srgb_to_lab(target_srgb[tune])).mean()
-            new_tu = ciede2000_error(P.apply_grid(pre_p[tune], grid_p), E.srgb_to_lab(target_srgb[tune])).mean()
+            cur_tu = ciede2000_error(P.apply_grid(pre_rgb[tune], grid, grid_model=grid_model),
+                                     E.srgb_to_lab(target_srgb[tune])).mean()
+            new_tu = ciede2000_error(P.apply_grid(pre_p[tune], grid_p, grid_model=grid_model),
+                                     E.srgb_to_lab(target_srgb[tune])).mean()
             if new_tu < cur_tu:
                 mat, coef, gamma96, pre_rgb, grid = mat_p, coef_p, gamma_p, pre_p, grid_p
 
-    final_pred = pre_rgb if no_grid else P.apply_grid(pre_rgb, grid)
+    final_pred = pre_rgb if no_grid else P.apply_grid(pre_rgb, grid, grid_model=grid_model)
     baseline_valid = E.score(st_srgb[valid], target_srgb[valid])
     final_valid = E.score(final_pred[valid], target_srgb[valid])
 
@@ -409,6 +424,7 @@ def fit_look(base_linear: np.ndarray, st_srgb: np.ndarray, target_srgb: np.ndarr
         "sample_counts": {"train": int(len(train)), "tune": int(len(tune)), "valid": int(len(valid))},
         "monochrome_target": mono,
         "grid_enabled": grid_enabled,
+        "grid_model": grid_model,
         "grid_nonzero_nodes": int(np.any(grid != 0, axis=1).sum()),
         "grid_lambda": grid_lam,
         "baseline_st_vs_target_valid": baseline_valid,
@@ -440,6 +456,8 @@ def main() -> int:
     parser.add_argument("--fast", action="store_true", help="Faster preset (fewer samples/iterations)")
     parser.add_argument("--joint-polish", type=int, default=0, help="Alternating joint polish rounds (0..2)")
     parser.add_argument("--no-grid", action="store_true", help="Fit Stages 1-3 only (disable 5x9x9 residual grid)")
+    parser.add_argument("--grid-model", choices=("nonlinear", "linear"), default=P.DEFAULT_GRID_MODEL,
+                        help="Stage-4 5x9x9 chroma grid model (default: nonlinear)")
     parser.add_argument("-o", "--output", type=Path, required=True, help="Output .zvelook path")
     args = parser.parse_args()
 
@@ -471,6 +489,7 @@ def main() -> int:
         refine_maxiter=25 if args.fast else 50,
         joint_polish_rounds=args.joint_polish,
         no_grid=args.no_grid,
+        grid_model=args.grid_model,
     )
 
     out_path = args.output

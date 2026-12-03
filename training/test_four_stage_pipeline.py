@@ -61,6 +61,23 @@ def test_primitives():
     decoded = P.decode_grid_u32(words)
     assert np.array_equal(grid, decoded)
 
+    # Nonlinear chroma companding round-trip, analytic derivative, and apply_grid vs interpolate_grid parity.
+    ycc = rgb @ P.M_RGB2YCC.T
+    z = P.compress_ycc(ycc)
+    assert np.allclose(P.expand_ycc(z), ycc, atol=1e-12)
+    eps = 1e-6
+    deriv = P.expand_ycc_deriv(z)
+    for ch in range(3):
+        zp, zm = z.copy(), z.copy()
+        zp[:, ch] += eps
+        zm[:, ch] -= eps
+        num = (P.expand_ycc(zp)[:, ch] - P.expand_ycc(zm)[:, ch]) / (2.0 * eps)
+        assert np.allclose(deriv[:, ch], num, atol=1e-6), f"expand_ycc_deriv mismatch on channel {ch}"
+    for mode in ("nonlinear", "linear"):
+        a_out = P.apply_grid(rgb, grid, grid_model=mode)
+        i_out = P.interpolate_grid(grid, grid_model=mode)(rgb)
+        assert np.allclose(a_out, i_out, atol=1e-12), f"apply_grid vs interpolate_grid mismatch ({mode})"
+
     calib = P.load_reference_calibration()
     axis = P.build_gamma_axis(calib["gamma_axis_exponents"])
     base = FL.invert_st_to_base_linear(rgb, calib["st_seed_matrix_q10"], axis)
@@ -122,6 +139,7 @@ def test_cube_to_zvelook_to_bundle():
         f4_de = report["final_4stage_valid"]["de00_mean"]
         assert f4_de < base_de * 0.25, f"expected strong dE00 drop: {base_de:.2f} -> {f4_de:.2f}"
         assert f4_de <= s3_de + 0.05, f"4-stage should not degrade stages1-3: {s3_de:.2f} -> {f4_de:.2f}"
+        assert report["grid_model"] == "nonlinear"
         assert recipe["id"] == "test-film"
         assert recipe["schema"] == "zve10-look/2" and "coef" not in recipe
         expected_deltas = [-3, 28, -43, 69, 6, -10, 11, 3, -5, 17, -4, 13, 22, -23, 18, -22]

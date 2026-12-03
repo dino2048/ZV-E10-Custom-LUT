@@ -63,6 +63,12 @@ P3_TO_SRGB = np.linalg.inv(SRGB_TO_P3)
 
 REC709_LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float64)
 
+# Effective nonlinear chroma companding for the 5x9x9 grid (Issue #4).
+DEFAULT_GRID_MODEL = "nonlinear"
+CHROMA_COMPAND_A = np.array([0.2601, 0.2539], dtype=np.float64)
+CHROMA_COMPAND_K = np.array([2.7235, 2.7382], dtype=np.float64)
+CHROMA_COMPAND_SCALE = 0.5 / (np.log1p(CHROMA_COMPAND_K / CHROMA_COMPAND_A * 0.5) / CHROMA_COMPAND_K)
+
 
 def build_gamma_axis(exponents=DEFAULT_EXPONENTS) -> np.ndarray:
     """Reconstruct the 96-point normalized linear input axis from 9 segment exponents."""
@@ -218,25 +224,81 @@ def build_laplacian_405() -> csr_matrix:
     return csr_matrix((v_list, (r_list, c_list)), shape=(row, 405))
 
 
-def apply_grid(rgb: np.ndarray, grid_405x3: np.ndarray) -> np.ndarray:
+def compress_ycc(ycc: np.ndarray) -> np.ndarray:
+    """Apply Issue #4 nonlinear chroma companding to full-range BT.601 YCbCr."""
+    out = np.asarray(ycc, dtype=np.float64).copy()
+    chroma = out[:, 1:]
+    out[:, 1:] = np.sign(chroma) * np.log1p(CHROMA_COMPAND_K / CHROMA_COMPAND_A * np.abs(chroma)) / CHROMA_COMPAND_K
+    return out
+
+
+def expand_ycc(z: np.ndarray) -> np.ndarray:
+    """Invert Issue #4 nonlinear chroma companding back to full-range BT.601 YCbCr."""
+    out = np.asarray(z, dtype=np.float64).copy()
+    chroma = out[:, 1:]
+    out[:, 1:] = np.sign(chroma) * CHROMA_COMPAND_A / CHROMA_COMPAND_K * np.expm1(CHROMA_COMPAND_K * np.abs(chroma))
+    return out
+
+
+def expand_ycc_deriv(z: np.ndarray) -> np.ndarray:
+    """Elementwise derivative d(expand_ycc(z))/dz (1 for Y, A*exp(K*|z_c|) for Cb/Cr)."""
+    z_arr = np.asarray(z, dtype=np.float64)
+    deriv = np.ones_like(z_arr)
+    deriv[:, 1:] = CHROMA_COMPAND_A * np.exp(CHROMA_COMPAND_K * np.abs(z_arr[:, 1:]))
+    return deriv
+
+
+def _validate_grid_model(grid_model: str) -> str:
+    if grid_model not in ("nonlinear", "linear"):
+        raise ValueError(f"unsupported grid_model {grid_model!r}; expected 'nonlinear' or 'linear'")
+    return grid_model
+
+
+def _grid_lattice_coords(z: np.ndarray, grid_model: str) -> np.ndarray:
+    """Map grid working coordinates to the [0, 1] x [-0.5, 0.5]^2 lattice domain."""
+    if grid_model == "nonlinear":
+        coords = np.asarray(z, dtype=np.float64).copy()
+        # Keep physical endpoints at +/-0.5 while interpolating on the compressed chroma axes.
+        coords[:, 1:] *= CHROMA_COMPAND_SCALE
+        return coords
+    return np.asarray(z, dtype=np.float64)
+
+
+def build_grid_design(z: np.ndarray, grid_model: str = DEFAULT_GRID_MODEL) -> csr_matrix:
+    """Build sparse (N, 405) trilinear design matrix in the selected grid model domain."""
+    _validate_grid_model(grid_model)
+    return build_trilinear_matrix(_grid_lattice_coords(z, grid_model))
+
+
+def apply_grid(rgb: np.ndarray, grid_405x3: np.ndarray,
+               grid_model: str = DEFAULT_GRID_MODEL) -> np.ndarray:
     """Apply a 405x3 signed-7 YCbCr residual grid to sRGB [0..1]."""
+    _validate_grid_model(grid_model)
     ycc = rgb @ M_RGB2YCC.T
-    delta = (build_trilinear_matrix(ycc) @ np.asarray(grid_405x3, dtype=np.float64)) / 256.0
-    return np.clip((ycc + delta) @ M_YCC2RGB.T, 0.0, 1.0)
+    z = compress_ycc(ycc) if grid_model == "nonlinear" else ycc
+    delta = (build_grid_design(z, grid_model=grid_model) @ np.asarray(grid_405x3, dtype=np.float64)) / 256.0
+    shifted = z + delta
+    out_ycc = expand_ycc(shifted) if grid_model == "nonlinear" else shifted
+    return np.clip(out_ycc @ M_YCC2RGB.T, 0.0, 1.0)
 
 
-def interpolate_grid(grid_405x3: np.ndarray):
+def interpolate_grid(grid_405x3: np.ndarray, grid_model: str = DEFAULT_GRID_MODEL):
     """Return a callable applying a fixed 405x3 grid via scipy.ndimage.map_coordinates."""
+    _validate_grid_model(grid_model)
     volume = np.asarray(grid_405x3, dtype=np.float64).reshape(5, 9, 9, 3)
 
     def _apply(rgb: np.ndarray) -> np.ndarray:
         ycc = rgb @ M_RGB2YCC.T
-        coords = (np.clip(ycc + [0.0, 0.5, 0.5], 0.0, 1.0) * [4.0, 8.0, 8.0]).T
+        z = compress_ycc(ycc) if grid_model == "nonlinear" else ycc
+        lattice = _grid_lattice_coords(z, grid_model)
+        coords = (np.clip(lattice + [0.0, 0.5, 0.5], 0.0, 1.0) * [4.0, 8.0, 8.0]).T
         offset = np.stack([
             map_coordinates(volume[..., k], coords, order=1, prefilter=False, mode="nearest")
             for k in range(3)
         ], axis=1)
-        return np.clip((ycc + offset / 256.0) @ M_YCC2RGB.T, 0.0, 1.0)
+        shifted = z + offset / 256.0
+        out_ycc = expand_ycc(shifted) if grid_model == "nonlinear" else shifted
+        return np.clip(out_ycc @ M_YCC2RGB.T, 0.0, 1.0)
 
     return _apply
 
@@ -261,13 +323,14 @@ def decode_grid_u32(words: list[int] | np.ndarray) -> np.ndarray:
 def forward_four_stage(base_rgb: np.ndarray, matrix_q10, coef8, gamma96,
                        grid_405x3: np.ndarray | None = None,
                        axis: np.ndarray = DEFAULT_GAMMA_AXIS,
-                       luma: np.ndarray = DEFAULT_LUMA) -> np.ndarray:
+                       luma: np.ndarray = DEFAULT_LUMA,
+                       grid_model: str = DEFAULT_GRID_MODEL) -> np.ndarray:
     """Run the full 4-stage ZV-E10 forward model from pre-style linear RGB -> sRGB [0..1]."""
     mat = np.asarray(matrix_q10, dtype=np.float64).reshape(3, 3) / 1024.0
     rgb = apply_gamma96(np.asarray(base_rgb, dtype=np.float64) @ mat.T, gamma96, axis)
     rgb = apply_chroma_quantized(rgb, coef8, luma)
     if grid_405x3 is not None:
-        rgb = apply_grid(rgb, grid_405x3)
+        rgb = apply_grid(rgb, grid_405x3, grid_model=grid_model)
     return rgb
 
 
@@ -281,8 +344,9 @@ def reference_coef8(recipe: dict) -> np.ndarray:
 
 def forward_recipe(base_rgb: np.ndarray, recipe: dict,
                    axis: np.ndarray = DEFAULT_GAMMA_AXIS,
-                   luma: np.ndarray = DEFAULT_LUMA) -> np.ndarray:
+                   luma: np.ndarray = DEFAULT_LUMA,
+                   grid_model: str = DEFAULT_GRID_MODEL) -> np.ndarray:
     """Evaluate a v1 or v2 recipe on pre-style linear RGB at the reference state."""
     grid = decode_grid_u32(recipe["grid_1620"]) if recipe.get("grid_enabled") else None
     return forward_four_stage(base_rgb, recipe["matrix"], reference_coef8(recipe), recipe["gamma96"],
-                              grid_405x3=grid, axis=axis, luma=luma)
+                              grid_405x3=grid, axis=axis, luma=luma, grid_model=grid_model)
