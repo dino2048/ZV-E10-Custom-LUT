@@ -72,23 +72,24 @@ class HueSatTable:
 
     def apply(self, rgb: np.ndarray) -> np.ndarray:
         nh, ns, nv = self.dims
-        h, s, v = rgb_to_hsv(np.clip(rgb, 0.0, 1.0)).T
-        p = srgb_encode(v) if self.encoding else v
-        coords = np.array([h * nh / 360.0, s * (ns - 1), p * (nv - 1)])
+        clipped = np.clip(rgb, 0.0, 1.0)
+        work = srgb_encode(clipped) if self.encoding else clipped
+        h, s, v = rgb_to_hsv(work).T
+        coords = np.array([h * nh / 360.0, s * (ns - 1), v * (nv - 1)])
         lower = np.minimum(np.floor(coords).astype(int), [[nh - 1], [ns - 2], [max(0, nv - 2)]])
         hi, si, vi = lower
         hf, sf, vf = coords - lower
-        delta = np.zeros_like(rgb)
+        delta = np.zeros_like(work)
         for dh, wh in ((0, 1.0 - hf), (1, hf)):
             for ds, ws in ((0, 1.0 - sf), (1, sf)):
                 for dv, wv in (((0, 1.0 - vf), (1, vf)) if nv > 1 else ((0, 1.0),)):
                     delta += self.data[vi + dv, (hi + dh) % nh, si + ds] * (wh * ws * wv)[:, None]
-        p = np.clip(p * delta[:, 2], 0.0, 1.0)
-        return hsv_to_rgb(np.column_stack((
+        out = hsv_to_rgb(np.column_stack((
             (h + delta[:, 0]) % 360.0,
             np.clip(s * delta[:, 1], 0.0, 1.0),
-            srgb_decode(p) if self.encoding else p,
+            np.clip(v * delta[:, 2], 0.0, 1.0),
         )))
+        return srgb_decode(out) if self.encoding else out
 
 
 class DcpTarget:
@@ -112,6 +113,13 @@ class DcpTarget:
 
         self.name = text(50936) or path.stem
         self.copyright = text(50942)
+        self.baseline_exposure_offset = 0.0
+        if 51109 in tags:
+            kind, _, data = tags[51109]
+            if kind == 10 and len(data) >= 8:  # SRATIONAL
+                num, den = struct.unpack(endian + "ii", data[:8])
+                if den != 0:
+                    self.baseline_exposure_offset = float(num) / float(den)
         self.look = None
         self.hue_sat = None
         self.map_weight = None
@@ -151,6 +159,7 @@ class DcpTarget:
         return {
             "profile_name": self.name,
             "sha256": self.sha256,
+            "baseline_exposure_offset": self.baseline_exposure_offset,
             "look_table_dims": self.look.dims if self.look else None,
             "hue_sat_map_dims": self.hue_sat.dims if self.hue_sat else None,
             "tone_curve_points": len(self.curve) if self.curve is not None else 0,
@@ -161,7 +170,7 @@ class DcpTarget:
         rgb = np.asarray(linear_prophoto, dtype=np.float64)
         if self.hue_sat is not None:
             rgb = self.hue_sat.apply(rgb)
-        rgb = np.clip(rgb * (2.0 ** ev), 0.0, 1.0)
+        rgb = np.clip(rgb * (2.0 ** (ev + self.baseline_exposure_offset)), 0.0, 1.0)
         if self.look is not None:
             rgb = self.look.apply(rgb)
         if self.curve is not None:

@@ -448,6 +448,9 @@ def main() -> int:
                         help="Color space of the input .cube LUT (default: srgb)")
     parser.add_argument("--ev", type=float, default=0.0, help="Pre-look exposure offset in EV for --dcp")
     parser.add_argument("--kelvin", type=float, default=5200.0, help="Illuminant color temperature for dual-illuminant --dcp")
+    parser.add_argument("--base-dcp", type=Path, default=None,
+                        help="Optional baseline Camera Standard .dcp (e.g. Sony ZV-E10 Camera Standard.dcp) "
+                             "to pair scene-referred ProPhoto samples against --dcp")
     parser.add_argument("--calibration", type=Path, default=None, help="Optional calibration JSON from calibrate_model.py")
     parser.add_argument("--warm-start", type=Path, default=None,
                         help="Seed the fit with reference values from a v1 or v2 .zvelook recipe")
@@ -472,9 +475,14 @@ def main() -> int:
         base_linear = invert_st_to_base_linear(st_srgb, calib["st_seed_matrix_q10"], axis)
     elif args.dcp is not None:
         dcp = D.DcpTarget(args.dcp, kelvin=args.kelvin)
-        st_srgb, train, tune, valid = build_synthetic_samples(fast=args.fast)
-        prophoto = P.srgb_decode(st_srgb) @ P.SRGB_TO_PROPHOTO.T
+        raw_samples, train, tune, valid = build_synthetic_samples(fast=args.fast)
+        prophoto = P.srgb_decode(raw_samples) @ P.SRGB_TO_PROPHOTO.T
         target_srgb = dcp.render(prophoto, ev=args.ev)
+        if args.base_dcp is not None:
+            base_dcp = D.DcpTarget(args.base_dcp, kelvin=args.kelvin)
+            st_srgb = base_dcp.render(prophoto, ev=args.ev)
+        else:
+            st_srgb = raw_samples
         base_linear = invert_st_to_base_linear(st_srgb, calib["st_seed_matrix_q10"], axis)
     else:
         if args.base_tiff is None:
