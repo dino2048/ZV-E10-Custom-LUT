@@ -156,8 +156,11 @@
 
 | 项目 | 目标机型 | 集成 / 移植内容 |
 | --- | --- | --- |
-| [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) | ZV-E10 | LUT 内核成像模块、滤镜控制协议及预置滤镜包 |
-| [harrisonzhenghanyu-web/a7c-look-picker](https://github.com/harrisonzhenghanyu-web/a7c-look-picker) | α7C | LUT 内核成像模块及滤镜控制体系的跨机型移植 |
+| [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) | ZV-E10 | LUT 内核成像模块、七项微调、SD 卡热导入及预置滤镜包 |
+| [edwardvon/a7c_custom_lut](https://github.com/edwardvon/a7c_custom_lut) | α7C | 四条成像管道、原生菜单、七项微调与滤镜格式的跨机型衍生 |
+| [harrisonzhenghanyu-web/a7c-look-picker](https://github.com/harrisonzhenghanyu-web/a7c-look-picker) | α7C (2.00) | LUT 内核成像模块、悬浮滤镜菜单与 18 款滤镜移植 |
+| [waisiwei17/sony-a7c-open-plugin](https://github.com/waisiwei17/sony-a7c-open-plugin) | α7C (2.00) | 参考并二次集成成像内核与色彩控制协议的综合插件 |
+| [chanhf/sony-a7c-look-picker-2.0.3](https://github.com/chanhf/sony-a7c-look-picker-2.0.3) | α7C (2.03) | 基于 `a7c-look-picker` 的 α7C 2.03 新固件适配研究（开发中） |
 
 以上项目均由各自作者独立维护。
 

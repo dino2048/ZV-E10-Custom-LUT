@@ -156,8 +156,11 @@ The custom LUT imaging pipeline developed in this repository has been integrated
 
 | Project | Target camera | Integrated / ported components |
 | --- | --- | --- |
-| [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) | ZV-E10 | LUT kernel imaging module, look control protocol, and preset look bundles |
-| [harrisonzhenghanyu-web/a7c-look-picker](https://github.com/harrisonzhenghanyu-web/a7c-look-picker) | α7C | Cross-camera port of the LUT kernel imaging module and look control system |
+| [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin) | ZV-E10 | LUT kernel imaging module, seven-slider controls, SD hot-import, and preset bundles |
+| [edwardvon/a7c_custom_lut](https://github.com/edwardvon/a7c_custom_lut) | α7C | Cross-camera derivative porting the 4-stage pipeline, native menu, seven adjustments, and look format |
+| [harrisonzhenghanyu-web/a7c-look-picker](https://github.com/harrisonzhenghanyu-web/a7c-look-picker) | α7C (2.00) | Cross-camera port of the LUT kernel imaging module, overlay picker UI, and 18-look bundle |
+| [waisiwei17/sony-a7c-open-plugin](https://github.com/waisiwei17/sony-a7c-open-plugin) | α7C (2.00) | Open plugin referencing and integrating the imaging kernel and color control protocol |
+| [chanhf/sony-a7c-look-picker-2.0.3](https://github.com/chanhf/sony-a7c-look-picker-2.0.3) | α7C (2.03) | Downstream α7C 2.03 firmware adaptation based on `a7c-look-picker` (WIP) |
 
 Each project above is independently maintained by its respective author.
 
