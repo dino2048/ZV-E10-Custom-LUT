@@ -41,11 +41,11 @@ The Fujifilm color grids were refitted using the [nonlinear chroma response repo
 | 01 | `ClassicChrome` | 1.22 / 3.50 |
 | 02 | `ClassicNeg` | 1.94 / 6.20 |
 | 03 | `NostalgicNeg` | 1.56 / 3.76 |
-| 04 | `Astia` | 1.88 / 7.03 |
-| 05 | `Velvia` | 2.35 / 7.01 |
-| 06 | `ProNegHi` | 1.75 / 6.18 |
-| 07 | `ProNegStd` | 1.61 / 5.38 |
-| 08 | `Provia` | 1.90 / 6.69 |
+| 04 | `Astia` | 1.61 / 5.07 |
+| 05 | `Velvia` | 1.94 / 5.98 |
+| 06 | `ProNegHi` | 1.47 / 4.71 |
+| 07 | `ProNegStd` | 1.41 / 4.47 |
+| 08 | `Provia` | 1.61 / 5.10 |
 | 09 | `RealaAce` | 1.73 / 4.48 |
 | 10 | `Eterna` | 1.28 / 3.71 |
 | 11 | `BleachBypass` | 1.42 / 3.94 |
@@ -60,6 +60,6 @@ The Fujifilm color grids were refitted using the [nonlinear chroma response repo
 - **Leica M9 Standard, M9 Embedded, and M10-R Standard** use references from Erlla’s Sony A7 IV look library. [A7 IV project](https://github.com/Erlla/sony-a7m4-custom-firmware)
 - **Six Ricoh GR III looks, Leica M8, and D-Lux 7** were fitted to Adobe Camera Matching profiles.
 
-Newly fitted color looks use their fitted base chroma and the two dynamic correction groups from the ZV‑E10 factory Standard style.
+Newly fitted color looks use their fitted base chroma and the two dynamic correction groups from the ZV‑E10 factory Standard style. Starting in `v0.3.2`, all self-trained preset bundles are refitted with the hardware-verified nonlinear chroma grid model and DNG 1.4 paired `.dcp` workflow while remaining compatible with `v0.3.0+` 24-coefficient SD hot-import.
 
 Brand and film names identify the style references. Project code is licensed under [GPL-3.0](../LICENSE), and third-party look data remains subject to its respective terms.

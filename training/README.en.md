@@ -34,6 +34,7 @@ Useful options:
 - `--warm-start existing.zvelook`: seed the fit with the matrix, Gamma, and eight effective chroma values at the reference state from a v1 or v2 recipe. The v2 dynamic deltas are outside this fit.
 - `--calibration my_calibration.json`: use your own calibration output from `calibrate_model.py`.
 - `--grid-model nonlinear|linear`: select the Stage-4 5×9×9 chroma grid forward model. Defaults to `nonlinear` (the Issue #4 nonlinear chroma companding model shared with `refit_fuji_bundles.py`); pass `linear` for legacy linear YCbCr comparison.
+- `--base-dcp base_standard.dcp`: when fitting another camera's Adobe Camera Matching `.dcp`, pass a baseline Standard profile (e.g. `Sony ZV-E10 Camera Standard.dcp`) to pair both profiles on the same linear ProPhoto scene samples, eliminating cross-camera blue-to-purple casts and `BaselineExposureOffset` shifts.
 - `--fast`: faster preview preset with fewer samples and iterations.
 
 ### 2. Pack into a camera `.bin` bundle for SD hot import

@@ -34,6 +34,7 @@ python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id 
 - `--warm-start existing.zvelook`：接受 v1 或 v2 配方，以矩阵、Gamma 和参考状态的有效 8 项为拟合起点。v2 的两组动态差值不参与本次拟合。
 - `--calibration my_calibration.json`：使用自己用 `calibrate_model.py` 标定的前向模型。
 - `--grid-model nonlinear|linear`：选择第 4 段 5×9×9 网格前向模型。默认 `nonlinear`（与 [Issue #4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4) 及 `refit_fuji_bundles.py` 一致的非线性色度压扩模型）；传入 `linear` 可回退到旧线性 YCbCr 模型作对照。
+- `--base-dcp base_standard.dcp`：使用其他机型的 Adobe Camera Matching `.dcp` 时，传入基准标准配置（如 `Sony ZV-E10 Camera Standard.dcp`）做同一线性 ProPhoto 场景光配对，可消除跨机型蓝色偏紫与 `BaselineExposureOffset` 亮度偏移。
 - `--fast`：快速预览模式（减少采样点数和迭代上限，适合快速试错）。
 
 ### 2. 打包为相机可读的 `.bin` 并通过 SD 卡热导入

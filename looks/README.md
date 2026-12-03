@@ -41,11 +41,11 @@
 | 01 | `ClassicChrome` | 1.22 / 3.50 |
 | 02 | `ClassicNeg` | 1.94 / 6.20 |
 | 03 | `NostalgicNeg` | 1.56 / 3.76 |
-| 04 | `Astia` | 1.88 / 7.03 |
-| 05 | `Velvia` | 2.35 / 7.01 |
-| 06 | `ProNegHi` | 1.75 / 6.18 |
-| 07 | `ProNegStd` | 1.61 / 5.38 |
-| 08 | `Provia` | 1.90 / 6.69 |
+| 04 | `Astia` | 1.61 / 5.07 |
+| 05 | `Velvia` | 1.94 / 5.98 |
+| 06 | `ProNegHi` | 1.47 / 4.71 |
+| 07 | `ProNegStd` | 1.41 / 4.47 |
+| 08 | `Provia` | 1.61 / 5.10 |
 | 09 | `RealaAce` | 1.73 / 4.48 |
 | 10 | `Eterna` | 1.28 / 3.71 |
 | 11 | `BleachBypass` | 1.42 / 3.94 |
@@ -60,6 +60,6 @@
 - **Leica M9 Standard、M9 Embedded、M10-R Standard** 的拟合参考来自 Erlla 的 Sony A7 IV 滤镜库。 [A7 IV 项目](https://github.com/Erlla/sony-a7m4-custom-firmware)
 - **理光 GR III 6 款、徕卡 M8 和 D-Lux 7** 以 Adobe Camera Matching 配置文件为拟合参考。
 
-新拟合的彩色配方使用各自拟合的基础色度和 ZV‑E10 原厂 Standard 的两组动态修正。
+新拟合的彩色配方使用各自拟合的基础色度和 ZV‑E10 原厂 Standard 的两组动态修正。自 `v0.3.2` 起，所有自训预置包均按实机验证的非线性色度网格模型与 DNG 1.4 配对 `.dcp` 流程重新拟合，兼容 `v0.3.0+` 全部 24 项格式（可直接从 SD 卡热导入更新）。
 
 品牌与胶片名称用于标识风格参考。项目代码采用 [GPL-3.0](../LICENSE)，第三方滤镜数据适用各自的条款。
