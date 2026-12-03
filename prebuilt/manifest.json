@@ -15,7 +15,7 @@
     },
     "zve10_looks.bin": {
       "bytes": 39696,
-      "sha256": "5b5ab5cf96bd46ee9f07175521b735a25ee90c68a8212682f027091dd419f3a9"
+      "sha256": "80a8a900103628f909f3206705f19f08e30fc0ffe60d72c73f86a409b8a994a8"
     },
     "zvc_boot.elf": {
       "bytes": 19204,
