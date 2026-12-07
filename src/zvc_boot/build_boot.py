@@ -104,7 +104,7 @@ def main():
     da_dir = BASE / "style_menu" / "build_DA"
     lv_dir = BASE / "lut_view" / "build"
     da_bin, lv_bin = da_dir / "style_menu.bin", lv_dir / "lut_view.bin"
-    da_elf, lv_elf = da_dir / "style_menu.elf", lv_dir / "lut_view.elf"
+    da_elf = da_dir / "style_menu.elf"
     da_syms = nm_syms(da_elf)
     da_link = 0x10000000
     lv_m = json.loads((BASE / "lut_view" / "build" / "manifest.json").read_text())
@@ -147,10 +147,12 @@ def main():
         raise SystemExit("LUT view manifest does not match the binary")
     # 2) Build freestanding ARM shared library libzvc_preload.so (DT_INIT = zvc_preload_init)
     preload_so = OUT / "libzvc_preload.so"
-    run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-fPIC", "-Os", "-ffreestanding", "-fno-builtin",
-         "-fno-stack-protector", "-nostdlib", "-shared",
+    run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-mfpu=vfpv3", "-mfloat-abi=softfp",
+         "-fPIC", "-fvisibility=hidden", "-Os", "-ffreestanding", "-fno-builtin",
+         "-fno-stack-protector", "-nostdlib", "-shared", "-Wl,-z,text",
          "-Wl,-init,zvc_preload_init", "-Wl,-soname,libzvc_preload.so",
-         "-Wl,--build-id=none", str(HERE / "libzvc_preload.c"), str(HERE / "sd_update.c"), "-o", str(preload_so)])
+         "-Wl,--build-id=none", HERE / "libzvc_preload.c", HERE / "sd_update.c",
+         BASE / "lut_view/lut_view.c", "-o", preload_so])
 
     # Verify dynamic header of libzvc_preload.so has INIT and ZERO NEEDED libs!
     dyn = run([arm_tool("readelf"), "-d", preload_so])
@@ -179,49 +181,50 @@ def main():
 #define DA_OFF_HOOK_ENT  {da_syms['hook_enter'] - da_link:#x}u
 #define DA_OFF_CTX       {da_syms['payload_ctx'] - da_link:#x}u
 
-#define LV_LINK          {lv_link:#x}u
-#define LV_OFF_VIEW_BASE {lv_syms['lv_view_base'] - lv_link:#x}u
-#define LV_OFF_OPEN_VIEW {lv_syms['lv_fn_open_view_int'] - lv_link:#x}u
-#define LV_OFF_ORIG_ENT  {lv_syms['lv_fn_orig_enter'] - lv_link:#x}u
-#define LV_OFF_DA_CTX    {lv_syms['lv_da_ctx_addr'] - lv_link:#x}u
-#define LV_OFF_LBL_TXT   {lv_syms['lv_fn_label_set_text'] - lv_link:#x}u
-#define LV_OFF_LBL_DIR   {lv_syms['lv_fn_label_set_text_direct'] - lv_link:#x}u
-#define LV_OFF_SET_DISP  {lv_syms['lv_fn_set_disp'] - lv_link:#x}u
-#define LV_OFF_SET_POS   {lv_syms['lv_fn_set_pos'] - lv_link:#x}u
-#define LV_OFF_SET_SCL   {lv_syms['lv_fn_set_scale'] - lv_link:#x}u
-#define LV_OFF_LANG_TEXT {lv_syms['lv_fn_lang_text'] - lv_link:#x}u
 #define LV_OFF_FN_ACT    {lv_syms['lv_fn_on_action'] - lv_link:#x}u
 #define LV_OFF_FN_EXT    {lv_syms['lv_fn_on_exit'] - lv_link:#x}u
 #define LV_OFF_FN_CUR    {lv_syms['lv_fn_on_cursor'] - lv_link:#x}u
-#define LV_OFF_ON_ACT    {lv_syms['lv_on_action'] - lv_link:#x}u
-#define LV_OFF_ON_EXT    {lv_syms['lv_on_exit'] - lv_link:#x}u
-#define LV_OFF_ON_CUR    {lv_syms['lv_on_cursor'] - lv_link:#x}u
+#define LV_OFF_FN_CS_KEY {lv_syms['lv_fn_cs_custom_key'] - lv_link:#x}u
+#define LV_OFF_FN_VALUE  {lv_syms['lv_fn_settings_value'] - lv_link:#x}u
 #define LV_OFF_RES_ACT   {lv_syms['lv_resume_action'] - lv_link:#x}u
 #define LV_OFF_RES_EXT   {lv_syms['lv_resume_exit'] - lv_link:#x}u
 #define LV_OFF_RES_CUR   {lv_syms['lv_resume_cursor'] - lv_link:#x}u
-#define LV_OFF_BEFORE_ENT {lv_syms['lv_before_enter'] - lv_link:#x}u
+#define LV_OFF_RES_VALUE {lv_syms['lv_resume_value'] - lv_link:#x}u
 #define LV_OFF_TRAMP_ACT {lv_syms['lv_tramp_action'] - lv_link:#x}u
 #define LV_OFF_TRAMP_EXT {lv_syms['lv_tramp_exit'] - lv_link:#x}u
+#define LV_OFF_TRAMP_CS_KEY {lv_syms['lv_tramp_cs_custom_key'] - lv_link:#x}u
 #define LV_OFF_TRAMP_CUR {lv_syms['lv_tramp_cursor'] - lv_link:#x}u
-#define LV_OFF_G_LV      {lv_syms['g_lv'] - lv_link:#x}u
+#define LV_OFF_FN_OPEN_VB_IN {lv_syms['lv_fn_open_vb_inner'] - lv_link:#x}u
+#define LV_OFF_RES_OPEN_VB   {lv_syms['lv_resume_open_vb'] - lv_link:#x}u
 """
     cfg += f"#define LV_OFF_VALUE {lv_syms['lv_tramp_settings_value'] - lv_link:#x}u\n"
-
     cfg += f"#define DA_SD_ENABLED {da_syms['da_sd_enabled']:#x}u\n"
     cfg += f"#define DA_SD_ROW {da_syms['da_sd_row']:#x}u\n"
+    cfg += f"#define DA_SHORTCUT_INIT {da_syms['da_shortcut_init']:#x}u\n"
+    cfg += f"#define DA_SHORTCUT_ROW {da_syms['da_shortcut_row']:#x}u\n"
     for name in ("popup_draw", "popup_renderer", "popup_confirm", "popup_confirmer"):
         cfg += f"#define DA_OFF_{name.upper()} {da_syms['da_' + name] - da_link:#x}u\n"
-    cfg += f"#define LV_OFF_SAVE_CONFIG_ATOMIC {lv_syms['save_config_atomic'] - lv_link:#x}u\n"
-    for name in ("binding", "enter", "draw", "confirm", "lang_text"):
-        cfg += f"#define SD_OFF_{name.upper()} {preload_syms['zvc_sd_' + name]:#x}u\n"
     cfg += artifact_constants("SD_SO", preload_data)
     # The first file-backed segment maps at offset zero. Verify its executable
     # bytes in im.elf as well, since the on-disk file can have been replaced.
     h = struct.unpack_from("<16sHHIIIIIHHHHHH", preload_data)
     segments = [struct.unpack_from("<8I", preload_data, h[5] + i * h[9]) for i in range(h[10])]
     text = next(ph for ph in segments if ph[0] == 1 and ph[6] & 1)
-    if text[1] or text[2] or not 0 < text[4] <= 32768:
+    data = next(ph for ph in segments if ph[0] == 1 and ph[6] & 2)
+    if text[1] or text[2] or text[6] & 2 or data[6] & 1 or not 0 < text[4] <= 32768:
         raise SystemExit("Unexpected preload executable segment layout")
+    for prefix, names in (("SD", ("enter", "draw", "confirm", "lang_text", "shortcut_init")),
+                          ("LV", ("before_enter", "on_action", "on_exit", "on_cursor", "settings_value", "on_cs_custom_key"))):
+        for name in names:
+            offset = preload_syms[("zvc_sd_" if prefix == "SD" else "lv_") + name]
+            if offset % 4 or not 0 < offset <= text[4] - 4:
+                raise SystemExit(f"Preload entry {name} outside ARM executable code")
+            cfg += f"#define {prefix}_SO_{name.upper()} {offset:#x}u\n"
+    cfg += f"#define UI_SO_BINDING {preload_syms['zvc_ui_binding']:#x}u\n"
+    cfg += f"#define UI_SO_STATE {preload_syms['g_lv']:#x}u\n"
+    cfg += f"#define UI_SO_RW_START {data[2]:#x}u\n"
+    cfg += f"#define UI_SO_RW_FILE_END {data[2] + data[4]:#x}u\n"
+    cfg += f"#define UI_SO_RW_END {data[2] + data[5]:#x}u\n"
     cfg += artifact_constants("SD_TEXT", preload_data[:text[4]])
 
     release = install_generation(files)
@@ -230,7 +233,6 @@ def main():
     cfg += artifact_constants("LV", lv_data)
     cfg += artifact_constants("KMOD", files["zvc_fl4.ko"])
     cfg += relocation_table("da", da_elf, da_data, da_link)
-    cfg += relocation_table("lv", lv_elf, lv_data, lv_link)
     (OUT / "boot_cfg.h").write_text(cfg, encoding="utf-8")
 
     # 1) Build freestanding static ARM zvc_boot.elf

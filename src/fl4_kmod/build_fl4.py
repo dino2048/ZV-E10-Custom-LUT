@@ -125,13 +125,13 @@ def main():
     run([CC, *CFLAGS, "-nostdlib", "-static", "-Wl,--build-id=none", "-Wl,-e,_start",
          HERE / "load_looks.c", "-o", loader])
     info["hooks"] = {
-        "coord": "0x63de876e",
+        "coord": "0x63de8740",
+        "chroma_reader": "0x63b0085e",
         "grid_adapter": "0x63dec4a8",
-        "photo_gamma_site": "0x63e28338",
-        "photo_gamma_cave": "0x63e2e474",
-        "preview_gamma": "0x63e1a9b2",
+        "ec_gamma": "0x63be0182",
+        "ec_gamma_return": "0x63be0598",
+        "style_copy": "0x635d1990",
     }
-    info["hooks"].update(coord="0x63de8740", chroma_reader="0x63b0085e")
     info["fds"] = {"sel": "0x7e57", "mask": "0x7e58", "stat": "0x7e59",
                    "adjust": "0x7e5a", "tone": "0x7e5b", "load": "0x7e5c",
                    "apply": "0x7e5d", "catalog": "0x7e5e"}

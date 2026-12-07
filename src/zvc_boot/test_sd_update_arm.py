@@ -1,11 +1,10 @@
 """Run the boot installer, actual preload UI actions, and the ARM FL4 bridge."""
-import re
 import struct
 import unittest
 import zlib
 
 from test_boot_arm import (
-    DATA, HERE, ORIGINAL, PID, VIEW, Boot, fixture_recipes, pack_bundle, pack_config, read_install_set,
+    DATA, ORIGINAL, PRELOAD, VIEW, Boot, build_constants, fixture_recipes, pack_bundle, pack_config,
 )
 from test_fl4_arm import KernelReplay, RETURN_PC
 from unicorn import UC_HOOK_CODE
@@ -14,12 +13,10 @@ from unicorn.arm_const import (
     UC_ARM_REG_R3, UC_ARM_REG_SP,
 )
 
-SO = DATA + "libzvc_preload.so"
 SD = "/card/ZVC/"
 RAW = "/dev/mmca1"
 DEST = DATA + "zve10_looks.bin"
 TMP = DEST + ".tmp"
-PRELOAD = 0x40000000
 LIBOBJ = 0x30000000
 CAVE = VIEW + 0xA6EA30
 LV = CAVE + 0x1400
@@ -27,41 +24,17 @@ OBJECT = 0x70020000
 POPUP = OBJECT + 0x20000
 LABEL = OBJECT + 0x2000
 SCRATCH = OBJECT + 0x4000
-CFG = {name: int(value, 16) for name, value in re.findall(
-    r"#define (\w+)\s+(0x[0-9a-f]+)u", (HERE / "build/boot_cfg.h").read_text())}
+CFG = build_constants()
 
 
 def put32(u, addr, value):
     u.mem_write(addr, struct.pack("<I", value))
 
 
-def shared_object(u, contents):
-    h = struct.unpack_from("<16sHHIIIIIHHHHHH", contents)
-    ph = [struct.unpack_from("<8I", contents, h[5] + i * h[9]) for i in range(h[10])]
-    span = max(va + mem for typ, _, va, _, _, mem, _, _ in ph if typ == 1)
-    u.mem_map(PRELOAD, (span + 4095) & ~4095)
-    dynamic = {}
-    for typ, offset, va, _, size, _, _, _ in ph:
-        if typ == 1:
-            u.mem_write(PRELOAD + va, contents[offset:offset + size])
-        if typ == 2:
-            dynamic = dict(struct.iter_unpack("<II", contents[offset:offset + size]))
-    for off in range(dynamic.get(17, 0), dynamic.get(17, 0) + dynamic.get(18, 0), 8):
-        addr, tag = struct.unpack("<II", u.mem_read(PRELOAD + off, 8))
-        assert tag == 23  # R_ARM_RELATIVE
-        addend, = struct.unpack("<I", u.mem_read(PRELOAD + addr, 4))
-        put32(u, PRELOAD + addr, PRELOAD + addend)
-
 
 class Camera(Boot):
     def __init__(self, old, config, files=None, temporary_mount=False, raw=None, dynamic_chroma=True):
         super().__init__(old, config)
-        preload = read_install_set()["libzvc_preload.so"]
-        self.files[SO] = preload
-        shared_object(self.u, preload)
-        self.files[f"/proc/{PID}/maps"] += (
-            f"{PRELOAD:08x}-{PRELOAD + 8192:08x} r-xp 00000000 00:01 3 {SO}\n".encode()
-        )
         self.files["/proc/mounts"] = (
             b"/dev/mmca1 /card vfat rw 0 0\n" if not temporary_mount and raw is None else b""
         )
@@ -72,6 +45,7 @@ class Camera(Boot):
             self.files[RAW] = b""
         self.raw_offsets = []
         self.events = []
+        self.open_requests = []
         self.texts = {}
         self.fail_rename = False
         self.fail_hot_load = False
@@ -121,10 +95,9 @@ class Camera(Boot):
                         VIEW + 0x18E24C, VIEW + 0x18DFE0, VIEW + 0x18AAA8,
                         VIEW + 0x88C622, LIBOBJ + 0x11673E, VIEW + 0x186DB0,
                         VIEW + 0x18DA6C, VIEW + 0x8620E0, VIEW + 0x301D4E,
-                        VIEW + 0x18BE58):
+                        VIEW + 0x18BE58, VIEW + 0x1861A0):
             self.u.hook_add(UC_HOOK_CODE, self.native, begin=address, end=address)
 
-        self.state = LV + CFG["LV_OFF_G_LV"]
         self.ctx = CAVE + CFG["DA_OFF_CTX"]
         self.assert_binding()
         # Exercise the C menu graph used by the actual SetRoot hook.
@@ -136,6 +109,8 @@ class Camera(Boot):
         page = self.child(tab, 0)
         self.stock_row = self.child(page, 0)
         self.row = self.child(page, 1)
+        self.shortcut_row = self.child(page, 2)
+        assert self.shortcut_row == self.ctx + CFG["DA_SHORTCUT_ROW"]
         assert self.row == self.ctx + CFG["DA_SD_ROW"]
         assert self.word(self.row + 8) == 2
 
@@ -148,20 +123,21 @@ class Camera(Boot):
         def word(addr):
             return struct.unpack("<I", self.u.mem_read(addr, 4))[0]
         assert word(self.ctx + CFG["DA_SD_ENABLED"]) == 1
-        assert word(LV + CFG["LV_OFF_FN_ACT"]) == LV + CFG["LV_OFF_ON_ACT"] + 1
-        assert word(CAVE + CFG["DA_OFF_POPUP_RENDERER"]) == PRELOAD + CFG["SD_OFF_DRAW"]
-        assert word(CAVE + CFG["DA_OFF_POPUP_CONFIRMER"]) == PRELOAD + CFG["SD_OFF_CONFIRM"]
-        assert word(PRELOAD + CFG["SD_OFF_BINDING"] + 4) == VIEW
+        assert word(LV + CFG["LV_OFF_FN_ACT"]) == PRELOAD + CFG["LV_SO_ON_ACTION"]
+        assert word(self.ctx + CFG["DA_SHORTCUT_INIT"]) == PRELOAD + CFG["SD_SO_SHORTCUT_INIT"]
+        assert word(CAVE + CFG["DA_OFF_POPUP_RENDERER"]) == PRELOAD + CFG["SD_SO_DRAW"]
+        assert word(CAVE + CFG["DA_OFF_POPUP_CONFIRMER"]) == PRELOAD + CFG["SD_SO_CONFIRM"]
+        assert word(PRELOAD + CFG["UI_SO_BINDING"] + 4) == VIEW
 
     def native(self, u, addr, _size, _user):
         a, b = (u.reg_read(reg) for reg in (UC_ARM_REG_R0, UC_ARM_REG_R1))
         result = 0
-        if addr == LIBOBJ + 0x140FB8:
-            raise AssertionError("SD menu opened a separate view")
-        if addr == VIEW + 0x862934:
-            assert (a, b) == (OBJECT, self.row)
+        if addr in (LIBOBJ + 0x140FB8, VIEW + 0x1861A0):
+            self.open_requests.append((a, b))
+        elif addr == VIEW + 0x862934:
+            assert (a, b) == (OBJECT, self.popup_row)
             assert u.reg_read(UC_ARM_REG_R3) == OBJECT + 0x186B0
-            assert self.word(self.row + 8) >= 2
+            assert self.word(self.popup_row + 8) >= 2
             self.events.append(("native-open",))
             put32(u, POPUP + 0x6490, b)
             self.is_open = True
@@ -191,13 +167,6 @@ class Camera(Boot):
         u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
 
     def dispatch(self, call, a, b, c, e):
-        if call in (180, 181) and PRELOAD <= e < PRELOAD + 0x20000:
-            if call == 180:
-                self.u.mem_write(b, bytes(self.u.mem_read(e, c)))
-            else:
-                assert self.stopped
-                self.u.mem_write(e, bytes(self.u.mem_read(b, c)))
-            return c
         if call == 5 and self.text(a) == RAW:
             assert b == 0
         if call == 217 and self.fds[a][0] == SD.rstrip("/"):
@@ -288,7 +257,7 @@ class Camera(Boot):
         self.u.reg_write(UC_ARM_REG_LR, RETURN_PC)
         for reg, value in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), args):
             self.u.reg_write(reg, value)
-        self.u.emu_start(addr, stop, count=14000000)
+        self.u.emu_start(addr, stop, count=100000000)
         assert self.u.reg_read(UC_ARM_REG_PC) == stop, f"did not return from {addr:#x}"
 
         return self.u.reg_read(UC_ARM_REG_R0)
@@ -299,12 +268,15 @@ class Camera(Boot):
     def vcall(self, node, slot, *args):
         return self.call(self.word(self.word(node) + 4 * slot), node, *args)
 
-    def enter(self):
+    def enter(self, row=None):
         self.is_open = False
-        assert self.call(VIEW + 0x86292D, OBJECT, self.row) == 1
+        self.popup_row = self.row if row is None else row
+        before = len(self.open_requests)
+        assert self.call(VIEW + 0x86292D, OBJECT, self.popup_row) == 1
+        assert len(self.open_requests) == before
         assert self.is_open
 
-    def label(self, index, *, needs_24=False):
+    def label(self, index, *, needs_24=False, total=0):
         assert self.is_open
         # The native scan must see no child icon even when a label exists.
         assert self.call(VIEW + 0x88D54D, POPUP, index) == 0xFFFFFFFF
@@ -316,7 +288,9 @@ class Camera(Boot):
         marker = self.call(VIEW + 0x88D36D, POPUP, index)
         self.draw(marker)
         assert self.word(LABEL + 0x4C) == x
-        expected = "LUT 格式过旧，需 24 项系数" if needs_24 else "\u4eceSD\u5361\u5bfc\u5165LUT"
+        expected = "LUT 格式过旧，需 24 项系数" if needs_24 else "从SD卡导入LUT"
+        if total > 12:
+            expected += f" (12/{total})"
         assert self.texts[POPUP + 0x60D8] == expected
         return self.texts[LABEL]
 
@@ -327,7 +301,8 @@ class Camera(Boot):
     def select(self, index):
         assert self.is_open
         put32(self.u, OBJECT + 0x164, 2)
-        result = self.call(VIEW + 0x3038EF, OBJECT, self.row, self.child(self.row, index),
+        row = self.popup_row
+        result = self.call(VIEW + 0x3038EF, OBJECT, row, self.child(row, index),
                            stop=VIEW + 0x3038F2)
         assert result == 0 and not self.is_open and self.word(OBJECT + 0x164) == 1
 
@@ -463,11 +438,11 @@ class SdUpdateTest(unittest.TestCase):
         files = {"bad.bin": b"x" * len(self.new), "oversize.bin": self.new + b"x",
                  "ignored.txt": self.new}
         names = [f"Look-{index:02}.BIN" for index in range(15)]
-        files.update({name: self.new for name in names})
+        files.update({name: self.new for name in reversed(names)})
         cam = Camera(self.old, self.config, files, temporary_mount=True)
         cam.enter()
         self.assertEqual(cam.word(cam.row + 8), 12)
-        self.assertEqual([cam.label(i) for i in range(12)], names[:12])
+        self.assertEqual([cam.label(i, total=len(names)) for i in range(12)], names[:12])
         # Value renderer still sees the fixed SD left-label marker.
         cam.vcall(cam.row, 10, SCRATCH)
         cam.vcall(cam.word(SCRATCH), 32, 0, SCRATCH)
@@ -509,8 +484,8 @@ class SdUpdateTest(unittest.TestCase):
         grid_address = cam.kernel.symbols["boot_grids"]
         old_grid_bank = bytes(cam.kernel.u.mem_read(grid_address, 1620 * 10))
         cam.enter()
-        self.assertEqual(cam.label(1), "New.bin")
-        cam.select(1)
+        self.assertEqual(cam.label(0), "New.bin")
+        cam.select(0)
         self.assertEqual(cam.files[DEST], self.new)
         self.assertNotIn(TMP, cam.files)
         rename = cam.events.index(("rename", TMP, DEST))
@@ -536,12 +511,12 @@ class SdUpdateTest(unittest.TestCase):
         replay = KernelReplay(restarted, dynamic_chroma=True)
         self.assertEqual(restarted.run(), 0)
         self.assertEqual(replay.call("test_selected"), 0)
-        state_offset = cam.state - VIEW
-        self.assertEqual(struct.unpack_from("<3I", restarted.memory, state_offset + 12), (0, 0, 19))
-        self.assertEqual(restarted.memory[state_offset + 1897:state_offset + 1915], bytes(18))
+        state = restarted.u.mem_read(restarted.state, 1980)
+        self.assertEqual(struct.unpack_from("<3I", state, 12), (0, 0, 19))
+        self.assertEqual(state[1897:1915], bytes(18))
         for slot in range(1, 19):
-            offset = state_offset + 36 + 19 * 20 + slot * 6
-            self.assertEqual(restarted.memory[offset:offset+6], bytes((0, 0, 0, 0, 0, 10)))
+            offset = 36 + 19 * 20 + slot * 6
+            self.assertEqual(state[offset:offset+6], bytes((0, 0, 0, 0, 0, 10)))
         # Turning a Look on after reboot still selects the imported recipe.
         neutral_adjust = (10 << 24) | sum(9 << shift for shift in (0, 5, 10, 15))
         self.assertEqual(replay.call("zvc_write_hook", 0x7E5D, neutral_adjust, 18), 0)
@@ -579,16 +554,28 @@ class SdUpdateTest(unittest.TestCase):
         cam.select(1)
         self.assertEqual(cam.files[path], b"Second.bin")
         cam.enter()
-        self.assertEqual([cam.label(i) for i in range(2)], ["Second.bin", "First.bin"])
+        self.assertEqual([cam.label(i) for i in range(2)], ["First.bin", "Second.bin"])
+        self.assertEqual(cam.word(cam.row + 0x18), 2)
         del cam.files[SD + "First.bin"]
-        cam.select(1)
+        cam.select(0)
         self.assertEqual(cam.files[path], b"Second.bin")
         self.assertEqual(cam.files[DEST], self.new)
         restarted = Camera(self.new, cam.files[DATA + "zvc.cfg"],
                            {"First.bin": self.old, "Second.bin": self.new})
         restarted.files[path] = cam.files[path]
         restarted.enter()
-        self.assertEqual(restarted.label(0), "Second.bin")
+        self.assertEqual(restarted.label(1), "Second.bin")
+        self.assertEqual(restarted.word(restarted.row + 0x18), 2)
+        item = restarted.child(restarted.row, 1)
+        self.assertEqual(restarted.word(item + 0x24), 2)
+        restarted.cancel()
+        # Per-entry CRCs can give distinct content the same outer CRC.
+        self.assertNotEqual(self.old, self.new)
+        self.assertEqual(self.old[-4:], self.new[-4:])
+        restarted.files[SD + "Second.bin"] = self.old
+        restarted.enter()
+        self.assertEqual(restarted.label(1), "Second.bin")
+        self.assertEqual(restarted.word(restarted.child(restarted.row, 1) + 0x24), 1)
 
     def test_failed_reset_keeps_previous_bundle_and_settings(self):
         for fault in ("fail_config_sync", "fail_hot_commit"):
@@ -614,6 +601,21 @@ class SdUpdateTest(unittest.TestCase):
         cam.select(1)
         self.assertEqual(cam.files[DEST], self.new)
         self.assertFalse(cam.mounted)
+
+    def test_full_scan_natural_top_twelve_on_both_backends(self):
+        names = ["!first.bin", "0.bin", "000.bin", "1.bin", "01.bin", "2.bin", "10.BIN",
+                 "100000000000000000000.bin", "9999999999999999999999.bin",
+                 "a8.bin", "A11.bin", "\u4e2d.bin", "\u8868.bin", "\U0001f305.bin"]
+        bundle = pack_bundle(self.recipes[:1])
+        files = dict.fromkeys(reversed(names), bundle)
+        files["!corrupt.bin"] = bundle[:-1] + bytes([bundle[-1] ^ 1])
+        for raw in (False, True):
+            with self.subTest(raw=raw):
+                cam = Camera(self.old, self.config, files=None if raw else files,
+                             raw=ExfatImage(files) if raw else None)
+                cam.enter()
+                self.assertEqual(cam.word(cam.row + 8), 12)
+                self.assertEqual([cam.label(i, total=len(names)) for i in range(12)], names[:12])
 
     def test_reload_failure_restores_disk_and_live_catalog(self):
         cam = Camera(self.old, self.config, {"Update.bin": self.new})

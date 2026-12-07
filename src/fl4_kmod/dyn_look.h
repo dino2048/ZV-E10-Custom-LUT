@@ -3,6 +3,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#define ZVC_FD_STAT 0x7E59u
+#define ZVC_PAUSED_PP 1u
+#define ZVC_PAUSED_PE 2u
 
 #define MAX_DYN_LOOKS 24
 #ifndef ZVC_ENABLE_FL24_TEST
@@ -81,7 +84,7 @@ static inline ZvcLookAdjust zvc_unpack_adjust(uint32_t bits)
 }
 
 typedef struct {
-    uint32_t generation, sel, mask, strength10, restore_grid;
+    uint32_t generation, sel, mask, strength10;
     int32_t tone_low, tone_high;
     uint32_t fade_floor;
     int16_t matrix[9], coef[8];
@@ -116,11 +119,32 @@ _Static_assert(offsetof(ZvcCoordSnapshot, chroma_mode) == 12, "FL24 assembly mod
 #endif
 
 typedef struct {
-    uint32_t generation, sel, mask, restore_grid;
+    uint32_t generation, sel, mask;
     const uint32_t *grid;
 } ZvcGridSnapshot;
 
+typedef struct {
+    uint32_t y[96];
+    uint32_t exps[9];
+    uint32_t bit_depth;
+    uint32_t gamma_id;
+    uint32_t sub_flag;
+    uint32_t tail_flag;
+} ZvcEcGammaRecord;
+
+_Static_assert(sizeof(ZvcEcGammaRecord) == 436, "EC Gamma record size");
+
+#define ZVC_EC_GAMMA_SLOTS 4
+#define ZVC_STYLE_STD_ACTIVE 8
+#define ZVC_EC_GAMMA_GENERATION_MAX 0xffffffu
+extern volatile ZvcEcGammaRecord zvc_ec_gamma_std[ZVC_EC_GAMMA_SLOTS];
+extern volatile ZvcEcGammaRecord zvc_ec_gamma_g0s1[ZVC_EC_GAMMA_SLOTS];
+extern volatile uint32_t zvc_ec_gamma_state;
+extern volatile uint32_t zvc_ec_gamma_guards[ZVC_EC_GAMMA_SLOTS];
+
 extern volatile uint32_t zvc_last_sampled[ZVC_HOOK_COUNT];
+int zvc_try_lock(volatile uint32_t *lock);
+void zvc_unlock(volatile uint32_t *lock);
 void zvc_read_snapshot(ZvcLiveSnapshot *snapshot);
 int zvc_read_gamma_gate(uint32_t *out_generation, uint32_t *out_sel, uint32_t *out_mask);
 int zvc_read_coord_snapshot(ZvcCoordSnapshot *out);

@@ -63,7 +63,7 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 | Path / file | Purpose |
 | --- | --- |
 | `/etc/ld.so.preload` | Appends a single startup line while preserving any existing entries |
-| `libzvc_preload.so` | Boot entry: starts the loader only when the camera UI launches, and handles SD hot imports |
+| `libzvc_preload.so` | Starts the loader with the camera UI and hosts the LUT selector, adjustments, and SD bundle picker |
 | `zvc_boot.elf` | Startup loader: verifies payload integrity, then loads the imaging module and custom menu in RAM |
 | `zvc_fl4.ko` | Imaging module: applies the active look's parameters to live view and still JPEGs |
 | `style_menu.bin` | Menu module: adds the seventh main-menu tab (`Custom`) |
@@ -74,6 +74,7 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 
 ## 🆕 Recent updates
 
+- **`v0.3.3`**: Added an optional **Custom Key LUT** shortcut in the 7th tab (bind any physical custom key such as C1 to Creative Style to jump straight into Custom LUT, while the main menu and Fn keep stock behavior); active LUTs are **no longer affected by stock Creative Style settings** (e.g., B/W or Sepia still shoot full color and restore cleanly when LUT is turned off); **Picture Profile (PP) and Picture Effect** now automatically take priority without color-cast bleed and restore your LUT when turned off; the **SD card bundle list** now uses natural sorting with a `(12/N)` count when more than 12 packs are present; also refactored the underlying Gamma and UI architecture to improve overall stability and consistency across live view, stills, and video. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles and adjustments).
 - **`v0.3.2`**: Hardware-verified the ZV-E10 5×9×9 nonlinear chroma grid response via 8-slot on-camera probes and unified the general training pipeline onto the nonlinear grid; fixed DNG 1.4 sRGB `LookTable` encoding and `BaselineExposureOffset` handling in `dcp_reader.py` and added `--base-dcp` scene-referred pairing to remove cross-camera `.dcp` blue-to-purple casts and brightness offsets; upgraded 33 preset looks (6 Ricoh, 12 Leica, 9 Kodak color, CineStill 800T, and 5 Fujifilm) and persisted factory sharpness in `zvc.cfg`. Existing `v0.3.0+` users can update looks directly via SD card hot-import.
 - **`v0.3.1`**: Added automatic in-camera UI localization (Simplified Chinese / Traditional Chinese / English for all other languages, [#10](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/10)) and refined adjustment-bar icon layout; upgrading from `v0.3.0` only requires re-running `tools/install.py` (preserves existing bundles and adjustments).
 - **`v0.3.0`**: Upgraded to the 24-coefficient dynamic chroma format (**not compatible with `v0.2.x` and earlier 8-coefficient bundles**), expanded to 6 preset bundles (adding Kodak, Leica, Ricoh, etc.), and improved SD card import & bundle switching.
@@ -98,15 +99,16 @@ The installer scripts handle verification and backups automatically. **If you ar
 2. Set up [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) (**Windows** / **macOS**) and follow the [installation guide](docs/install.en.md) to back up, install, and verify (2.02 uses `terminal`; 2.03 uses `jiritsu`).
 3. After a cold boot, press `MENU` → 7th tab (`Custom`); see the [SD import guide](docs/sd-update.en.md) to swap look bundles.
 
-> **Upgrade note**: Major upgrades replace the active on-camera bundle (including SD-imported packs) with the default 18 looks. The installer saves a backup on-camera, and backing up to your PC beforehand is also recommended.
+> **Upgrade note**: Major upgrades replace the active on-camera bundle (including SD-imported packs) with the default 18 looks. The installer saves a backup on-camera, and backing up to your PC beforehand is also recommended. **When upgrading the plugin or updating looks with an AI assistant, return to the original AI conversation window** that performed your initial install—it already knows your local repository, `.venv`, and backup paths, avoiding duplicate setup.
 
 ## 🎛️ In-camera controls & prerequisites
 
-- **Menu entry & toggle**: Press `MENU` → 7th tab (`Custom`) → `Custom LUT` or `Import LUT from SD` (imported user look names stay verbatim). Entry 1 is `Off`, followed by up to 18 looks; switching back to `Off` restores stock rendering while preserving saved per-look adjustments.
-- **Creative Style requirement**: Active custom looks override factory Creative Style—**keep it on one of the first four styles (Standard / Vivid / Portrait / Landscape) and avoid Sunset / B&W / Sepia**.
-- **Mutual exclusion with Picture Profile (PP)**: Set **PP to Off** when using custom looks, and switch back to `Off` when shooting with PP (e.g., S-Log / HLG); do not enable both at once.
-- **Seven per-look adjustments**: Independently adjust Contrast, Highlights, Shadows, Fade, Saturation, Sharpness, and Strength. Use directional keys to adjust, press `OK` or **half-press the shutter** to save, or press `MENU` to cancel (Sharpness shares the native sharpening path and restores saved stock sharpness when switching back to `Off`).
-- **After SD import**: Automatically selects `Off`, resets the six tonal/color adjustments to zero, sets strength to 100%, and persists across reboots.
+- **Menu entry and toggle**. Press `MENU` → seventh tab (`Custom`) → `Custom LUT` or `Import LUT from SD`. `Off` comes first, followed by up to 18 looks. `Off` restores stock rendering and preserves saved adjustments within the current bundle.
+- **Custom Key LUT**. Assign any physical custom key (such as C1) to Creative Style in the Sony menu, then select `On (Creative Style key)` in the seventh tab to open the LUT selector directly with that key. The switch defaults to Off. Both the main menu and Fn menu (OK and dial) keep their factory behavior; Picture Profile and Picture Effect also leave the factory key action in charge.
+- **Creative Style**. While a LUT is active, the ISP normalizes style processing to a Standard baseline without altering saved Sony settings (B/W and Sepia output full color and restore cleanly when LUT is turned Off). Only Sony's `Sunset` style under Auto White Balance (AWB) may still add a slight warm WB bias; fixed white balance is unaffected.
+- **Picture Profile and Picture Effect**. These settings are mutually exclusive and both take priority over Custom LUT. While either is active, the Custom LUT row shows `Off`. Turn off that setting to resume the selected look and its adjustments.
+- **Seven per-look adjustments**. Use the direction keys to adjust Contrast, Highlights, Shadows, Fade, Saturation, Sharpness, and Strength. Press `OK` to save, **half-press the shutter to save the current preview and exit**, or press `MENU` to cancel. `Off` restores stock sharpness.
+- **Switching SD bundles**. The list shows the first 12 valid bundles in natural order. Confirming replaces the active bundle, resets adjustments and strength, and selects `Off`. Return to `Custom LUT` to choose a look from the new bundle.
 
 ## Look accuracy & technical expectations
 
@@ -114,13 +116,13 @@ A PC-side workflow calibrates the ZV-E10 forward color model and fits target sty
 
 - **Gen-3 hardware limits**: BIONZ X uses a single static 3×3 color matrix, with fewer degrees of freedom than Gen-4 (BIONZ XR) hue-sector matrices.
 - **Model-fitting approximation**: Preset looks are forward-model approximations; due to sensor, metering, and white-balance differences across brands, SOOC output will naturally differ from real Fujifilm/Ricoh bodies or target LUTs.
-- **Custom training & deep dive**: Fit your own styles via the [4-pipeline training CLI](training/README.en.md); see [Color Science, 4-Pipeline ISP, and Architecture](docs/technical.en.md) for ΔE00 metrics and Gen-3 vs. Gen-4 comparisons, or [BIONZ X imaging and menu notes](docs/bionz-x-dev-notes.en.md) for porting notes.
+- **Custom training & mix-and-match packs**: Beyond the preset bundles, you can train your own `.cube`, `.dcp`, or 16-bit sRGB TIFF styles into `.zvelook` packs with the [4-pipeline training CLI](training/README.en.md), or curate and combine your favorite looks from multiple packs (including with an AI assistant) and drop them into `ZVC/` on an SD card for instant hot-swapping. See [Color Science, 4-Pipeline ISP, and Architecture](docs/technical.en.md) for ΔE00 metrics and Gen-3 vs. Gen-4 comparisons, or [BIONZ X imaging and menu notes](docs/bionz-x-dev-notes.en.md) for porting notes.
 
 ## Scope & known limitations
 
 - **Supported firmware**: First-gen Sony ZV-E10 **2.02** (verified on `terminal` & `jiritsu`) and **2.03** (verified on `jiritsu` for install, 6-file readback, and Custom menu activation, [on-camera report](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)).
 - **Coexistence with [ZV-E10-5GHz-WiFi-Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock)**: Non-overlapping write paths; both install and uninstall independently.
-- **Known limits**: Dedicated Fn-menu and custom-button shortcuts are not yet available; adjustment tiles reuse native placeholder icons and display parameter names when focused.
+- **Known limits**: The adjustment tiles reuse native placeholder icons and display parameter names when focused.
 - **Cold boot & WBI**: Always **power off, remove and reinsert the battery, then restart** after installing, upgrading, or disabling. If the 7th tab does not appear, follow the [WBI guide](docs/wbi.en.md) to invalidate the Warm Boot Image and cold-boot again.
 
 ## 📚 Documentation

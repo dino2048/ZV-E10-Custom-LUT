@@ -13,11 +13,16 @@
 #define ZVC_CFG_MAGIC   0x4343565Au   /* "ZVCC" */
 #define ZVC_CFG_VERSION 5u
 #define ZVC_CFG_V4_CRC_OFFSET 724u
+#define ZVC_CFG_NATIVE_SHARPNESS 1u
+#define ZVC_CFG_LUT_SHORTCUT 2u
 #define ZVC_SHARPNESS_NATIVE 127
 #define ZVC_SHARPNESS_MIN (-5)
 #define ZVC_SHARPNESS_MAX 5
 #define ZVC_DYNAMIC_VALUE_RESID 0x0204E95Bu
 #define ZVC_SD_VALUE_RESID 0x0204E959u /* custom tab resource, reused as an SD value marker */
+#define ZVC_SHORTCUT_VALUE_RESID 0x7F5A0001u /* private renderer marker */
+#define ZVC_SWITCH_OFF_RESID 0x0204E071u
+#define ZVC_SWITCH_ON_RESID  0x0204E070u
 #define ZVC_DA_ROW_SELECTED 0x70u
 #define ZVC_DA_SELECTED 0x260u
 #define ZVC_DA_OPTION_STATE 0xA4u
@@ -44,7 +49,8 @@ typedef struct {
     char selected_id[ZVC_LOOK_ID_BYTES];
     ZvcConfigLook looks[ZVC_VISIBLE_LOOKS];
     int8_t sharpness[ZVC_VISIBLE_LOOKS]; /* indexed by the preceding ID records */
-    uint8_t reserved[2];
+    uint8_t flags; /* native-sharpness validity and the LUT shortcut */
+    int8_t native_sharpness;
     uint32_t crc32;
 } ZvcConfigState;
 
@@ -62,6 +68,7 @@ static inline int zvc_id_equal(const char *a, const char *b)
 _Static_assert(sizeof(ZvcBootGuard) == 28, "boot guard ABI");
 _Static_assert(sizeof(ZvcConfigLook) == 38, "configuration entry ABI");
 _Static_assert(offsetof(ZvcConfigState, sharpness) == ZVC_CFG_V4_CRC_OFFSET, "v4 prefix ABI");
+_Static_assert(offsetof(ZvcConfigState, flags) == 742, "configuration flags offset");
 _Static_assert(offsetof(ZvcConfigState, crc32) == 744, "configuration CRC offset");
 _Static_assert(sizeof(ZvcConfigState) == 748, "configuration ABI");
 

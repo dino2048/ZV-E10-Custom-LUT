@@ -1,14 +1,14 @@
 /* ZV-E10 A7IV-style transparent live-view LUT selector (reuses native ViewCreativeStyle).
  *
- * Lives in viewUnified2.so cave + 0x1400 (same module, zero libObj hooks).
- * When opened from 7th Tab "自定义 LUT", sets lut_view_active=1 and calls
- * viewManagerIf::openView(0x2A, 0) to launch native transparent ViewCreativeStyle.
+ * Runs in libzvc_preload.so; native view trampolines call into this module.
+ * The custom menu requests openView(0x21, 0); ViewCreativeStyle claims it on entry.
  * Stock Creative Style (lut_view_active==0) is 100% untouched.
  */
 #include <stdint.h>
 #include "lv_state.h"
 #include "zvc_lang.h"
 #include "../zvc_boot/zvc_guard.h"
+#include "../zvc_boot/sd_update.h"
 
 #define NAME_TITLE    0x0204E0DEu  /* 原厂: 自定义 / Custom (原 0x0204E95B 为空槽) */
 #define STOCK_TITLE   0x0204E0E7u  /* 创意风格 */
@@ -54,31 +54,18 @@
 #define STOCK_ICON_LO_2 0x0205C865u
 
 
-/* Fixed runtime function pointers filled by deploy_lut_view.py */
-extern u32 lv_view_base;
-extern u32 lv_fn_open_view_int;    /* libobj + 0x140FB9: viewManagerIf::openView(int, int) */
-extern u32 lv_fn_orig_enter;       /* cave + DA payload_before_enter | 1 */
-extern u32 lv_da_ctx_addr;         /* cave + DA payload_ctx */
-extern u32 lv_fn_label_set_text;        /* libobj + 0x116575: GEN_Label::setText */
-extern u32 lv_fn_label_set_text_direct; /* libobj + 0x115741: GEN_Label::setTextDirect(const char*) */
-extern u32 lv_fn_set_disp;         /* libobj + 0x16239D: LayoutableWidgetBase::setDispState */
-extern u32 lv_fn_set_pos;          /* libobj + 0x613711: Widget::setLocalPos */
-extern u32 lv_fn_set_scale;        /* libobj + 0x613765: Widget::setLocalScale */
+/* Boot binds the firmware bases before installing any native calls. */
+#define lv_view_base (zvc_ui_binding.view_base)
+#define lv_da_ctx_addr (zvc_ui_binding.da_ctx)
+#define lv_fn_orig_enter (zvc_ui_binding.stock_enter)
+#define lv_fn_open_view_int (zvc_ui_binding.libobj_base + 0x140FB9u)
+#define lv_fn_label_set_text (zvc_ui_binding.libobj_base + 0x116575u)
+#define lv_fn_label_set_text_direct (zvc_ui_binding.libobj_base + 0x11573Fu)
+#define lv_fn_set_disp (zvc_ui_binding.libobj_base + 0x16239Du)
+#define lv_fn_set_pos (zvc_ui_binding.libobj_base + 0x613711u)
+#define lv_fn_set_scale (zvc_ui_binding.libobj_base + 0x613765u)
 
-extern u32 lv_fn_lang_text;        /* libzvc_preload.so: zvc_sd_lang_text(u32 id) */
-
-__attribute__((section(".lv_data"), used)) LvState g_lv = { LUT_MAGIC };
-
-static const char *ui_lang_text(u32 id)
-{
-    if (lv_fn_lang_text)
-        return ((const char *(*)(u32))lv_fn_lang_text)(id);
-    return id == ZVC_TXT_HIGHLIGHTS ? "高光" :
-           id == ZVC_TXT_FADE ? "褪色" :
-           id == ZVC_TXT_STRENGTH ? "强度" :
-           id == ZVC_TXT_MENU_SD ? "从SD卡导入LUT" :
-           id == ZVC_TXT_MENU_LUT ? "自定义 LUT" : "";
-}
+LvState g_lv;
 
 static int ensure_rw(void *p) {
     register u32 r0 __asm__("r0") = ((u32)p) & ~0xFFFu;
@@ -156,6 +143,8 @@ __attribute__((noinline)) static int refresh_preview(u32 view_obj, i32 sharpness
     return submit(wrapper, view_obj, style, box, contrast, saturation,
                   effective_sharpness(view_obj, sharpness));
 }
+
+enum { LV_IDLE, LV_ACTIVE, LV_OPENING, LV_REQUESTING };
 
 typedef void (*widget_pos_fn)(u32, const u32 *);
 typedef void (*widget_int_fn)(u32, u32);
@@ -259,9 +248,9 @@ static void render_adjustments(u32 view_obj, u32 focus_slot) {
     fn_set_t set_val  = (fn_set_t)(vb + 0x8C00B4u + 1u);
     fn_set_t set_hi01 = (fn_set_t)(vb + 0x8BFDB8u + 1u);
     fn_set_t set_hi2  = (fn_set_t)(vb + 0x8BFB9Cu + 1u);
-    fn_set_t set_disp = (fn_set_t)(*(volatile u32 *)&lv_fn_set_disp);
-    fn_vec_t set_pos  = (fn_vec_t)(*(volatile u32 *)&lv_fn_set_pos);
-    fn_vec_t set_scl  = (fn_vec_t)(*(volatile u32 *)&lv_fn_set_scale);
+    fn_set_t set_disp = (fn_set_t)lv_fn_set_disp;
+    fn_vec_t set_pos  = (fn_vec_t)lv_fn_set_pos;
+    fn_vec_t set_scl  = (fn_vec_t)lv_fn_set_scale;
 
     static const u32 wids[6] = { WID_BOX0, WID_BOX4, WID_BOX5, WID_BOX3, WID_BOX1, WID_BOX2 };
     /* Highlight left edges: 142 + 69*i. Subtract each native inset at the
@@ -270,7 +259,7 @@ static void render_adjustments(u32 view_obj, u32 focus_slot) {
     typedef void (*fn_icon_size_t)(u32, u32, u32);
     fn_icon_size_t icon_set_size = (fn_icon_size_t)(vb + 0x18963Cu);
     typedef void (*fn_set_text_t)(u32, u32);
-    fn_set_text_t set_lbl_text = (fn_set_text_t)(*(volatile u32 *)&lv_fn_label_set_text);
+    fn_set_text_t set_lbl_text = (fn_set_text_t)lv_fn_label_set_text;
     static const u32 lbls[SHARPNESS_SLOT] = {
         STR_CONTRAST, STR_HIGHLIGHT, STR_SHADOW,
         STR_FADE, STR_SATURATE, STR_SHARPNESS
@@ -365,9 +354,9 @@ static void render_adjustments(u32 view_obj, u32 focus_slot) {
     render_strength(strength_label, y_bot, focus_slot == STRENGTH_SLOT,
                     adj.strength10, normal_style);
     if (lb) {
-        const char *title = focus_slot == 2u ? ui_lang_text(ZVC_TXT_HIGHLIGHTS) :
-                            focus_slot == 4u ? ui_lang_text(ZVC_TXT_FADE) :
-                            focus_slot == STRENGTH_SLOT ? ui_lang_text(ZVC_TXT_STRENGTH) : 0;
+        const char *title = focus_slot == 2u ? zvc_sd_lang_text(ZVC_TXT_HIGHLIGHTS) :
+                            focus_slot == 4u ? zvc_sd_lang_text(ZVC_TXT_FADE) :
+                            focus_slot == STRENGTH_SLOT ? zvc_sd_lang_text(ZVC_TXT_STRENGTH) : 0;
         if (title) {
             if (set_dir) set_dir(lb + 0x1D8u, title);
         } else if (focus_slot >= 1u && focus_slot <= SHARPNESS_SLOT) {
@@ -437,7 +426,7 @@ static void apply_dynamic_look_name(u32 view_obj, u32 sel) {
     u32 name_lbl = cast_lbl(getw(view_obj, spare == WID_NAME_LBL ? WID_NAME_LBL2 : WID_NAME_LBL));
     if (name_lbl) {
         typedef void (*fn_dir_t)(u32, const char *);
-        fn_dir_t set_dir = (fn_dir_t)(*(volatile u32 *)&lv_fn_label_set_text_direct);
+        fn_dir_t set_dir = (fn_dir_t)lv_fn_label_set_text_direct;
         if (set_dir) set_dir(name_lbl + 0x1D8u, g_lv.look_names[sel]);
     }
 }
@@ -482,7 +471,7 @@ static int read_previous_config(u32 path, uint8_t *buf, u32 max)
     return failed ? -5 : (int)done;
 }
 
-__attribute__((noinline, used)) static int save_config_atomic(u32 sel, const LvState *state)
+int lv_save_config(u32 sel, const LvState *state)
 {
     ZvcConfigState cfg;
     const u32 tmp = (u32)"/setting/zvc/zvc.cfg.new";
@@ -495,11 +484,11 @@ __attribute__((noinline, used)) static int save_config_atomic(u32 sel, const LvS
         cfg.looks[slot - 1].adjust = state->adjust[slot];
         cfg.sharpness[slot - 1] = state->sharpness[slot];
     }
+    cfg.flags = state->shortcut_enabled ? ZVC_CFG_LUT_SHORTCUT : 0u;
+    cfg.native_sharpness = 0;
     if (sel != 0u && zvc_sharpness_valid(state->native_sharpness)) {
-        cfg.reserved[0] = 1u;
-        cfg.reserved[1] = (uint8_t)(int8_t)state->native_sharpness;
-    } else {
-        cfg.reserved[0] = cfg.reserved[1] = 0u;
+        cfg.flags |= ZVC_CFG_NATIVE_SHARPNESS;
+        cfg.native_sharpness = (int8_t)state->native_sharpness;
     }
     zvc_cfg_seal(&cfg);
 
@@ -540,14 +529,28 @@ __attribute__((noinline, used)) static int save_config_atomic(u32 sel, const LvS
 void lv_settings_value(u32 button, u32 resid, void (*native)(u32, u32))
 {
     u32 sel = g_lv.saved_sel;
+    if (resid == ZVC_DYNAMIC_VALUE_RESID) {
+        if (g_lv.active == LV_OPENING) {
+            /* The originating menu resumed without the selector claiming it. */
+            g_lv.active = LV_IDLE;
+            restore_names_stock();
+        }
+        if (sel && sel < g_lv.num_slots && lv_sc3(4u, ZVC_FD_STAT, 0u, 1u) > 0)
+            sel = 0u;
+    }
     void (*set_dir)(u32, const char *) = (void (*)(u32, const char *))lv_fn_label_set_text_direct;
+    if (resid == ZVC_SHORTCUT_VALUE_RESID) {
+        native(button, g_lv.shortcut_enabled ? ZVC_SWITCH_ON_RESID : ZVC_SWITCH_OFF_RESID);
+        set_dir(button + 0x7C8u, zvc_sd_lang_text(ZVC_TXT_LUT_SHORTCUT));
+        return;
+    }
     native(button, (resid == ZVC_DYNAMIC_VALUE_RESID && (!sel || sel >= g_lv.num_slots)) ? NAME_OFF : resid);
     const char *text = 0;
     if (resid == ZVC_SD_VALUE_RESID) {
-        set_dir(button + 0x7C8u, ui_lang_text(ZVC_TXT_MENU_SD));
+        set_dir(button + 0x7C8u, zvc_sd_lang_text(ZVC_TXT_MENU_SD));
         text = "";
     } else if (resid == ZVC_DYNAMIC_VALUE_RESID) {
-        set_dir(button + 0x7C8u, ui_lang_text(ZVC_TXT_MENU_LUT));
+        set_dir(button + 0x7C8u, zvc_sd_lang_text(ZVC_TXT_MENU_LUT));
         if (sel && sel < g_lv.num_slots)
             text = g_lv.look_names[sel];
     }
@@ -575,7 +578,7 @@ static int commit_preview(void)
     u32 sel = g_lv.preview_sel;
     if (sel >= g_lv.num_slots || apply_selection(sel, g_lv.adjust[sel]))
         return -1;
-    g_lv.last_error = save_config_atomic(sel, &g_lv);
+    g_lv.last_error = lv_save_config(sel, &g_lv);
     if (g_lv.last_error)
         return -1;
     g_lv.saved_sel = sel;
@@ -603,40 +606,56 @@ static int restore_committed(u32 view_obj, int closing)
     return 0;
 }
 
-/* Intercepts 7th Tab "自定义 LUT" OK press (replaces hook_fn_enter in DA blob).
- * In DA Ctx: row is at offset +0x58 (2*4 + 2*40 = 88 = 0x58), sel is at +0x25C.
- * To avoid fragile struct offsets, we detect our row by checking leaf->props == da_ctx
- * and leaf->layer_depth == 4 (row node). */
+/* Arm the selector before openView, which may synchronously enter it. */
+static int prepare_selector(u32 da_ctx)
+{
+    if (!g_lv.num_slots || g_lv.num_slots > NUM_SLOTS ||
+        ensure_rw((void *)da_ctx) ||
+        ensure_rw((void *)(lv_view_base + 0x8CAFB0u)))
+        return 0;
+    g_lv.adj_page = 0u;
+    g_lv.last_error = g_lv.preview_error = 0;
+    if (g_lv.saved_sel == 0u || !zvc_sharpness_valid(g_lv.native_sharpness))
+        g_lv.native_sharpness = ZVC_SHARPNESS_NATIVE;
+    g_lv.preview_sel = g_lv.saved_sel;
+    for (u32 i = 0; i < NUM_SLOTS; i++) {
+        g_lv.saved_adjust[i] = g_lv.adjust[i];
+        g_lv.saved_sharpness[i] = g_lv.sharpness[i];
+    }
+    g_lv.confirmed = 0u;
+    g_lv.active = LV_REQUESTING;
+    patch_names_custom();
+    return 1;
+}
+
+static void open_creative_style(u32 cond, int prepared)
+{
+    ((void (*)(int, u32))lv_fn_open_view_int)(0x21, cond);
+    if (prepared && g_lv.active == LV_REQUESTING)
+        g_lv.active = LV_OPENING;
+}
+
+void lv_on_cs_custom_key(void)
+{
+    /* Custom keys (C1/Delete/etc. bound to Creative Style) enter ViewBase::openView(0x21).
+     * PP/PE and a failed status query leave the native view in charge. */
+    if (g_lv.shortcut_enabled && g_lv.active == LV_IDLE &&
+        lv_sc3(4u, ZVC_FD_STAT, 0u, 1u) == 0 && prepare_selector(lv_da_ctx_addr)) {
+        g_lv.active = LV_OPENING;
+    }
+}
+
 int lv_before_enter(u32 menu, u32 leaf_addr, u32 da_ctx) {
     if (leaf_addr && da_ctx) {
         u32 props = *(volatile u32 *)(leaf_addr + 0x0Cu);
         u32 depth = *(volatile u32 *)(leaf_addr + 0x14u);
         if (props == da_ctx && depth == 4u) {
-
-            if (g_lv.active || !g_lv.num_slots || g_lv.num_slots > NUM_SLOTS ||
-                ensure_rw(&g_lv) || ensure_rw((void *)da_ctx) ||
-                ensure_rw((void *)(lv_view_base + 0x8CAFB0u)))
+            if (g_lv.active != LV_IDLE)
                 return 0;
-            g_lv.adj_page = 0u;
-            g_lv.last_error = g_lv.preview_error = 0;
-            if (g_lv.saved_sel == 0u || !zvc_sharpness_valid(g_lv.native_sharpness))
-                g_lv.native_sharpness = ZVC_SHARPNESS_NATIVE;
-            g_lv.preview_sel = g_lv.saved_sel;
-            for (u32 i = 0; i < NUM_SLOTS; i++) {
-                g_lv.saved_adjust[i] = g_lv.adjust[i];
-                g_lv.saved_sharpness[i] = g_lv.sharpness[i];
-            }
-            g_lv.confirmed = 0u;
-            g_lv.active = 1u;
-            patch_names_custom();
-            u32 fn_open = lv_fn_open_view_int;
-            if (!fn_open) {
-                restore_names_stock();
-                g_lv.active = 0;
-                g_lv.last_error = -19;
-                return 0;
-            }
-            ((void (*)(int, int))fn_open)(0x21, 0);
+            long paused = lv_sc3(4u, ZVC_FD_STAT, 0u, 1u);
+            int prepared = paused == 0 && prepare_selector(da_ctx);
+            if (paused > 0 || prepared)
+                open_creative_style(0, prepared);
             return 0; /* consume popup event */
         }
     }
@@ -648,10 +667,10 @@ int lv_before_enter(u32 menu, u32 leaf_addr, u32 da_ctx) {
 /* Called from ViewCreativeStyle::Action hook (0x8CE9A4).
  * Returns 1 if handled (skip stock Action), 0 to run stock Action. */
 int lv_on_action(u32 view_obj, u32 action_id) {
-    if (!g_lv.active) {
-        if (g_lv.names_saved) restore_names_stock();
+    if (action_id == 0u && g_lv.active >= LV_OPENING)
+        g_lv.active = LV_ACTIVE;
+    if (g_lv.active != LV_ACTIVE)
         return 0;
-    }
     u32 vb = *(volatile u32 *)&lv_view_base;
 
     if (action_id == 0u) {
@@ -774,10 +793,10 @@ int lv_on_action(u32 view_obj, u32 action_id) {
  * Returns >= 0 (visible menu ID) when active to decouple initial cursor from
  * stock Creative Style; returns -1 when inactive so stock runs untouched. */
 i32 lv_on_cursor(u32 view_obj) {
-    if (!g_lv.active) {
-        if (g_lv.names_saved) restore_names_stock();
+    if (g_lv.active >= LV_OPENING)
+        g_lv.active = LV_ACTIVE;
+    if (g_lv.active != LV_ACTIVE)
         return -1;
-    }
     u32 vb = *(volatile u32 *)&lv_view_base;
     u32 util = *(volatile u32 *)(view_obj + 0x15Cu);
     if (util) {
@@ -788,7 +807,7 @@ i32 lv_on_cursor(u32 view_obj) {
 
 /* Called from ViewCreativeStyle::Exit hook (0x8CD3F0). */
 void lv_on_exit(u32 view_obj) {
-    if (!g_lv.active) return;
+    if (g_lv.active != LV_ACTIVE) return;
 
     /* S1 can close the view without an Action. If saving fails after
      * the view is already closing, discard the session's edits. */
@@ -799,6 +818,6 @@ void lv_on_exit(u32 view_obj) {
     }
     restore_strength_widget();
     restore_names_stock();
-    g_lv.active = 0u;
+    g_lv.active = LV_IDLE;
     g_lv.confirmed = 0u;
 }

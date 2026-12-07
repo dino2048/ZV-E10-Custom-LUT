@@ -115,7 +115,9 @@ typedef struct {
 #ifdef ZVC_CATALOG_UI
     u32 sd_enabled;
     Node sd_row, sd_option;
-    Node *sd_rows[2], *sd_child[1];
+    Node *sd_rows[3], *sd_child[2];
+    void (*shortcut_init)(Node *, Node *);
+    Node shortcut_row;
 #endif
 } Ctx;
 #ifdef ZVC_CATALOG_UI
@@ -396,9 +398,11 @@ static void build_nodes(Ctx *c) {
     Node *t = &c->tab, *p = &c->page, *r = &c->row;
     u32 i;
 #ifdef ZVC_CATALOG_UI
-    __asm__(".global da_sd_enabled, da_sd_row\n"
-            ".equ da_sd_enabled, %c0\n.equ da_sd_row, %c1"
-            :: "i"(offsetof(Ctx, sd_enabled)), "i"(offsetof(Ctx, sd_row)));
+    __asm__(".global da_sd_enabled, da_sd_row, da_shortcut_init, da_shortcut_row\n"
+            ".equ da_sd_enabled, %c0\n.equ da_sd_row, %c1\n"
+            ".equ da_shortcut_init, %c2\n.equ da_shortcut_row, %c3"
+            :: "i"(offsetof(Ctx, sd_enabled)), "i"(offsetof(Ctx, sd_row)),
+               "i"(offsetof(Ctx, shortcut_init)), "i"(offsetof(Ctx, shortcut_row)));
 #endif
     t->vtable = c->vtable; t->children = c->page_ptrs; t->child_count = 1;
     t->props = c; t->parent = 0; t->layer_depth = 2; t->selected_idx = 1;
@@ -433,6 +437,11 @@ static void build_nodes(Ctx *c) {
         c->sd_child[1] = &c->sd_option;
         p->children = c->sd_rows;
         p->child_count = 2;
+        if (c->shortcut_init) {
+            c->shortcut_init(&c->shortcut_row, p);
+            c->sd_rows[2] = &c->shortcut_row;
+            p->child_count = 3;
+        }
     }
 #endif
 }

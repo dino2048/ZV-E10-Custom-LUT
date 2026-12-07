@@ -3,9 +3,9 @@
 
 #define COORD_VA      0x63de876eu
 #define GRID_VA       0x63dec4a8u
-#define GAMMA_SITE_VA 0x63e28338u
-#define GAMMA_CAVE_VA 0x63e2e474u
-#define PGAMMA_VA     0x63e1a9b2u
+#define EC_GAMMA_VA   0x63be0182u
+#define EC_RETURN_VA  0x63be0598u
+#define STYLE_COPY_VA 0x635d1990u
 #if ZVC_HAS_CHROMA_READER
 #define FL24_VA       0x63b0085eu
 #define FL24_COORD_VA 0x63de8740u
@@ -14,7 +14,7 @@
 #define NR_WRITE      4
 #define FD_SEL        0x7E57u
 #define FD_MASK       0x7E58u
-#define FD_STAT       0x7E59u
+#define FD_STAT       ZVC_FD_STAT
 #define FD_ADJ        0x7E5Au
 #define FD_TONE       0x7E5Bu
 
@@ -54,11 +54,17 @@ static void (*fn_vfree)(const void *);
 static uint16_t grid_ready[MAX_DYN_LOOKS];
 
 volatile ZvcLiveSnapshot snapshots[2];
+volatile ZvcEcGammaRecord zvc_ec_gamma_std[ZVC_EC_GAMMA_SLOTS];
+volatile ZvcEcGammaRecord zvc_ec_gamma_g0s1[ZVC_EC_GAMMA_SLOTS];
+/* State: generation[31:8], style active[3], gamma slot[2:1], gamma active[0].
+ * Each guard uses the same generation with a reader count in [7:0].
+ * Zero invalidates a slot. */
+volatile uint32_t zvc_ec_gamma_state __attribute__((aligned(4)));
+volatile uint32_t zvc_ec_gamma_guards[ZVC_EC_GAMMA_SLOTS];
 #if ZVC_HAS_CHROMA_READER
 static volatile int16_t chroma_snapshots[2][24];
 #endif
 volatile uint32_t generation;
-volatile uint32_t zvc_photo_gamma_active;
 static volatile uint32_t load_busy;
 volatile uint32_t zvc_last_sampled[ZVC_HOOK_COUNT];
 
@@ -71,8 +77,10 @@ extern int stop_machine(int (*fn)(void *), void *data, const void *cpus);
 extern void on_each_cpu(void (*func)(void *), void *info, int wait);
 
 extern void stub_entry(void);
-extern void photo_gamma_entry(void);
-extern void preview_gamma_entry(void);
+extern void ec_gamma_entry(void);
+extern void ec_gamma_return(void);
+extern void style_copy_entry(void);
+extern int zvc_resample_gamma_g0s1(uint32_t dst_y[96], const uint32_t src_y[96]);
 extern void grid_adapter_entry(uint8_t *dest, const uint8_t *compact);
 #if ZVC_HAS_CHROMA_READER
 extern void reader_detour(void);
@@ -110,7 +118,7 @@ static inline void data_barrier(void)
     __asm__ volatile(".inst 0xf57ff05b" ::: "memory"); /* dmb ish */
 }
 
-static int try_lock_writer(void)
+int zvc_try_lock(volatile uint32_t *lock)
 {
     uint32_t old, failed;
     do {
@@ -125,13 +133,19 @@ static int try_lock_writer(void)
             "2:\n"
             ".arch armv5te\n"
             : "=&r"(old), "=&r"(failed)
-            : "r"(&load_busy), "r"(1u)
+            : "r"(lock), "r"(1u)
             : "cc", "memory");
         if (old)
             return 0;
     } while (failed);
     data_barrier();
     return 1;
+}
+
+void zvc_unlock(volatile uint32_t *lock)
+{
+    data_barrier();
+    *lock = 0;
 }
 
 void zvc_read_snapshot(ZvcLiveSnapshot *snapshot)
@@ -233,7 +247,6 @@ int zvc_read_grid_snapshot(ZvcGridSnapshot *out)
         out->generation = observed;
         out->sel = src->sel;
         out->mask = src->mask;
-        out->restore_grid = src->restore_grid;
         out->grid = src->grid;
         data_barrier();
         if (observed == generation)
@@ -242,7 +255,6 @@ int zvc_read_grid_snapshot(ZvcGridSnapshot *out)
     out->generation = generation;
     out->sel = 0;
     out->mask = 0;
-    out->restore_grid = 0;
     out->grid = ZERO_GRID_1620;
     return 0;
 }
@@ -298,7 +310,41 @@ static int is_test_fl(const ZvcLookSlotPacket *look)
 }
 #endif
 
-static void publish(uint32_t sel, uint32_t mask)
+/* The control lock serializes writers. Reserve before changing a catalog or
+ * adjustments, since a suspended EC reader can keep a slot pinned. */
+static int reserve_gamma_slot(uint32_t sel, uint32_t mask)
+{
+    if (!sel || !(mask & 4u))
+        return 0;
+    uint32_t state = zvc_ec_gamma_state;
+    unsigned int current = (state >> 1) & (ZVC_EC_GAMMA_SLOTS - 1u);
+    for (unsigned int i = 1; i <= ZVC_EC_GAMMA_SLOTS; i++) {
+        unsigned int slot = (current + i) & (ZVC_EC_GAMMA_SLOTS - 1u);
+        if ((state & 1u) && slot == current)
+            continue;
+        uint32_t guard, failed;
+        __asm__ volatile(
+            ".arch armv7-a\n"
+            "ldrex %0, [%2]\n"
+            "tst %0, #255\n"
+            "bne 1f\n"
+            "strex %1, %3, [%2]\n"
+            "b 2f\n"
+            "1: clrex\n"
+            "mov %1, #1\n"
+            "2:\n"
+            ".arch armv5te\n"
+            : "=&r"(guard), "=&r"(failed)
+            : "r"(&zvc_ec_gamma_guards[slot]), "r"(0u) : "cc", "memory");
+        if (!failed) {
+            data_barrier();
+            return (int)slot;
+        }
+    }
+    return -16;
+}
+
+static void publish(uint32_t sel, uint32_t mask, unsigned int gamma_slot)
 {
     uint32_t next = generation + 1;
     volatile ZvcLiveSnapshot *out = &snapshots[next & 1u];
@@ -335,9 +381,6 @@ static void publish(uint32_t sel, uint32_t mask)
         for (unsigned int i = 0; i < 24u; i++)
             chroma_snapshots[next & 1u][i] = coef24[i];
 #endif
-    out->restore_grid = snapshots[generation & 1u].restore_grid;
-    if (sel && (mask & 8u))
-        out->restore_grid = next ? next : 1u;
     out->grid = ZERO_GRID_1620;
 
     if (look) {
@@ -363,8 +406,36 @@ static void publish(uint32_t sel, uint32_t mask)
         out->gamma[i] = (uint32_t)y;
         prev = y;
     }
+
+    uint32_t gamma_state = next << 8;
+    if (sel && (mask & 4u)) {
+        static const uint32_t exps_std[9]  = { 2u, 2u, 3u, 4u, 4u, 4u, 4u, 3u, 3u };
+        static const uint32_t exps_g0s1[9] = { 2u, 2u, 3u, 4u, 4u, 4u, 3u, 3u, 4u };
+        uint32_t gamma10[96], g0s1_y[96];
+        for (unsigned int i = 0; i < 96; i++)
+            gamma10[i] = out->gamma[i];
+        int g0s1_ok = zvc_resample_gamma_g0s1(g0s1_y, gamma10);
+        volatile ZvcEcGammaRecord *rstd  = &zvc_ec_gamma_std[gamma_slot];
+        volatile ZvcEcGammaRecord *rg0s1 = &zvc_ec_gamma_g0s1[gamma_slot];
+        for (unsigned int i = 0; i < 96; i++) {
+            rstd->y[i]  = gamma10[i] << 6;
+            rg0s1->y[i] = (g0s1_ok ? g0s1_y[i] : gamma10[i]) << 6;
+        }
+        for (unsigned int i = 0; i < 9; i++) {
+            rstd->exps[i]  = exps_std[i];
+            rg0s1->exps[i] = exps_g0s1[i];
+        }
+        rstd->bit_depth = 12u;  rstd->gamma_id = 0u;  rstd->sub_flag = 1u;  rstd->tail_flag = 1u;
+        rg0s1->bit_depth = 12u; rg0s1->gamma_id = 0u; rg0s1->sub_flag = 0u; rg0s1->tail_flag = 1u;
+        data_barrier();
+        zvc_ec_gamma_guards[gamma_slot] = gamma_state;
+        gamma_state |= (gamma_slot << 1) | 1u;
+    }
+
+    if (sel)
+        gamma_state |= ZVC_STYLE_STD_ACTIVE;
     data_barrier();
-    zvc_photo_gamma_active = (sel && (mask & 4u)) ? 1u : 0u;
+    zvc_ec_gamma_state = gamma_state;
     generation = next;
 }
 
@@ -442,7 +513,7 @@ static long hot_catalog_control(unsigned long command, uint32_t arg)
             return -16;
         if ((!catalog_count && !catalog_empty) || catalog_digest != arg)
             return -22;
-        if (generation == UINT32_MAX)
+        if (generation == ZVC_EC_GAMMA_GENERATION_MAX)
             return -75;
         staging_count = command - ZVC_CATALOG_HOT_BEGIN;
         hot_staging = 1;
@@ -479,6 +550,10 @@ static long hot_catalog_control(unsigned long command, uint32_t arg)
     }
     if (command != ZVC_CATALOG_HOT_COMMIT || !hot_prepared)
         return -22;
+    uint32_t mask = snapshots[generation & 1u].mask;
+    int gamma_slot = reserve_gamma_slot(hot_selection, mask);
+    if (gamma_slot < 0)
+        return gamma_slot;
     for (unsigned int i = 0; i < staging_count; i++) {
         catalog[i] = staged_catalog[i];
         grid_ready[i] = 0;
@@ -492,7 +567,7 @@ static long hot_catalog_control(unsigned long command, uint32_t arg)
     adjust = hot_adjust;
     /* Publish first: the new snapshot must stop pointing at the bank that is
      * about to leave the current/previous window. */
-    publish(hot_selection, snapshots[generation & 1u].mask);
+    publish(hot_selection, mask, (unsigned int)gamma_slot);
     GridRow *old_previous = hot_previous;
     hot_previous = hot_current;
     hot_current = new_bank;
@@ -600,10 +675,13 @@ static long control(unsigned int fd, const void *buf, unsigned long count)
     }
     if (!zvc_adjust_valid(next))
         return -22;
-    if (generation == UINT32_MAX)
+    if (generation == ZVC_EC_GAMMA_GENERATION_MAX)
         return -75;
+    int gamma_slot = reserve_gamma_slot(sel, mask);
+    if (gamma_slot < 0)
+        return gamma_slot;
     adjust = next;
-    publish(sel, mask);
+    publish(sel, mask, (unsigned int)gamma_slot);
     return 0;
 }
 
@@ -611,11 +689,13 @@ long zvc_write_hook(unsigned int fd, const void *buf, unsigned long count)
 {
     if (fd < FD_SEL || fd > ZVC_FD_CATALOG)
         return ((long (*)(unsigned int, const void *, unsigned long))orig_write)(fd, buf, count);
-    if (!try_lock_writer())
+    if (fd == FD_STAT && count == 1u)
+        return (*(volatile uint32_t *)0x6448e5ccu ? ZVC_PAUSED_PP : 0u) |
+               (*(volatile uint32_t *)0x6448e528u ? ZVC_PAUSED_PE : 0u);
+    if (!zvc_try_lock(&load_busy))
         return -16;
     long result = control(fd, buf, count);
-    data_barrier();
-    load_busy = 0;
+    zvc_unlock(&load_busy);
     return result;
 }
 
@@ -625,14 +705,15 @@ static const unsigned char coord_orig[12] = {
 static const unsigned char grid_orig[12] = {
     0x38, 0xb5, 0x0c, 0x46, 0x05, 0x46, 0x50, 0xb1, 0x01, 0xf1, 0x99, 0x01
 };
-static const unsigned char cave_orig[12] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+static const unsigned char ec_gamma_orig[12] = {
+    0xdf, 0xf8, 0x30, 0x34, 0xea, 0x58, 0x13, 0x78, 0x09, 0x92, 0x00, 0x2b
 };
-static const unsigned char pgamma_orig[14] = {
-    0x21, 0x46, 0x4f, 0xf4, 0xc0, 0x72, 0xc7, 0xf8, 0x24, 0x04, 0x07, 0xf5, 0x1f, 0x70
+static const unsigned char ec_return_orig[8] = {
+    0x40, 0x46, 0x27, 0xb0, 0xbd, 0xe8, 0xf0, 0x8f
 };
-static const uint32_t gamma_site_orig  = 0xbe78f606u; /* 06 f6 78 be = b.w 0x66902c */
-static const uint32_t gamma_site_patch = 0xb89cf006u; /* 06 f0 9c b8 = b.w 0x63e2e474 */
+static const unsigned char style_copy_orig[12] = {
+    0x84, 0xf8, 0x2c, 0x10, 0x08, 0x0a, 0x84, 0xf8, 0x2d, 0x00, 0x08, 0x0c
+};
 #if ZVC_HAS_CHROMA_READER
 static const unsigned char fl24_orig[12] = {
     0x03, 0xf0, 0xab, 0xfb, 0x8f, 0x4b, 0x7c, 0x44, 0xe4, 0x58, 0xa3, 0x46
@@ -645,8 +726,9 @@ static const unsigned char fl24_coord_orig[12] = {
 
 static unsigned char coord_patch[12];
 static unsigned char grid_patch[12];
-static unsigned char cave_patch[12];
-static unsigned char pgamma_patch[14];
+static unsigned char ec_gamma_patch[12];
+static unsigned char ec_return_patch[8];
+static unsigned char style_copy_patch[12] = {[9] = 0xbf, [11] = 0xbf}; /* Thumb NOPs */
 
 static int bytes_equal(const unsigned char *a, const unsigned char *b, int n) {
     for (int i = 0; i < n; i++) if (a[i] != b[i]) return 0;
@@ -672,23 +754,23 @@ static void build_movwt_jump(unsigned char out[12], uint32_t target, int use_blx
     out[10] = nop; out[11] = nop >> 8;
 }
 
+/* The sites are word-aligned, so Thumb PC addresses the inline target. */
+static void build_literal_jump(unsigned char out[8], uint32_t target) {
+    out[0] = 0xdf; out[1] = 0xf8; out[2] = 0x00; out[3] = 0xf0; /* ldr.w pc,[pc] */
+    for (unsigned int i = 0; i < 4; i++)
+        out[4 + i] = (unsigned char)(target >> (8u * i));
+}
+
 static void build_all_patches(void) {
 #if ZVC_HAS_CHROMA_READER
     build_movwt_jump(coord_patch, (uint32_t)(uintptr_t)&zvc_fl24_coord_entry, 0);
 #else
-    build_movwt_jump(coord_patch,  (uint32_t)(uintptr_t)&stub_entry, 1);
+    build_movwt_jump(coord_patch, (uint32_t)(uintptr_t)&stub_entry, 1);
 #endif
-    build_movwt_jump(grid_patch,   (uint32_t)(uintptr_t)&grid_adapter_entry, 0);
-    build_movwt_jump(pgamma_patch, (uint32_t)(uintptr_t)&preview_gamma_entry, 0);
-    pgamma_patch[12] = 0x00; pgamma_patch[13] = 0xbf; /* nop to fill 14B */
-    /* cave at 0x63b86e68: ldr.w r12, [pc, #4]; bx r12; nop; .word photo_gamma_entry */
-    uint32_t pe = (uint32_t)(uintptr_t)&photo_gamma_entry;
-    cave_patch[0] = 0xdf; cave_patch[1] = 0xf8; cave_patch[2] = 0x04; cave_patch[3] = 0xc0;
-    cave_patch[4] = 0x60; cave_patch[5] = 0x47; cave_patch[6] = 0x00; cave_patch[7] = 0xbf;
-    cave_patch[8]  = (unsigned char)(pe);
-    cave_patch[9]  = (unsigned char)(pe >> 8);
-    cave_patch[10] = (unsigned char)(pe >> 16);
-    cave_patch[11] = (unsigned char)(pe >> 24);
+    build_movwt_jump(grid_patch,     (uint32_t)(uintptr_t)&grid_adapter_entry, 0);
+    build_movwt_jump(ec_gamma_patch, (uint32_t)(uintptr_t)&ec_gamma_entry, 0);
+    build_literal_jump(ec_return_patch, (uint32_t)(uintptr_t)&ec_gamma_return);
+    build_literal_jump(style_copy_patch, (uint32_t)(uintptr_t)&style_copy_entry);
 #if ZVC_HAS_CHROMA_READER
     build_movwt_jump(fl24_patch, (uint32_t)(uintptr_t)&reader_detour, 0);
 #endif
@@ -712,10 +794,6 @@ static void flush_patch_data(void);
 static void write_site(const PatchSite *site, const unsigned char *data)
 {
     volatile unsigned char *dest = (volatile unsigned char *)site->address;
-    if (site->address == GAMMA_SITE_VA) {
-        *(volatile uint32_t *)dest = *(const uint32_t *)data;
-        return;
-    }
     for (unsigned int i = 0; i < site->length; i++)
         dest[i] = data[i];
 }
@@ -724,7 +802,6 @@ static int do_patch_all(void *arg)
 {
     (void)arg;
     const PatchSite sites[] = {
-        {GAMMA_CAVE_VA, cave_orig, cave_patch, sizeof(cave_orig), 4u},
 #if ZVC_HAS_CHROMA_READER
         {FL24_COORD_VA, fl24_coord_orig, coord_patch, sizeof(fl24_coord_orig), 1u},
         {FL24_VA, fl24_orig, fl24_patch, sizeof(fl24_orig), 1u},
@@ -732,9 +809,9 @@ static int do_patch_all(void *arg)
         {COORD_VA, coord_orig, coord_patch, sizeof(coord_orig), 1u},
 #endif
         {GRID_VA, grid_orig, grid_patch, sizeof(grid_orig), 2u},
-        {PGAMMA_VA, pgamma_orig, pgamma_patch, sizeof(pgamma_orig), 8u},
-        {GAMMA_SITE_VA, (const unsigned char *)&gamma_site_orig,
-         (const unsigned char *)&gamma_site_patch, sizeof(gamma_site_orig), 4u},
+        {EC_RETURN_VA, ec_return_orig, ec_return_patch, sizeof(ec_return_orig), 4u},
+        {EC_GAMMA_VA, ec_gamma_orig, ec_gamma_patch, sizeof(ec_gamma_orig), 4u},
+        {STYLE_COPY_VA, style_copy_orig, style_copy_patch, sizeof(style_copy_orig), 8u},
     };
     const unsigned int count = sizeof(sites) / sizeof(sites[0]);
     for (unsigned int i = 0; i < count; i++)
@@ -770,11 +847,12 @@ static void flush_patch_data(void) {
     flush_line(COORD_VA + 11);
     flush_line(GRID_VA);
     flush_line(GRID_VA + 11);
-    flush_line(GAMMA_CAVE_VA);
-    flush_line(GAMMA_CAVE_VA + 11);
-    flush_line(GAMMA_SITE_VA);
-    flush_line(PGAMMA_VA);
-    flush_line(PGAMMA_VA + 13);
+    flush_line(EC_GAMMA_VA);
+    flush_line(EC_GAMMA_VA + 11);
+    flush_line(EC_RETURN_VA);
+    flush_line(EC_RETURN_VA + 7);
+    flush_line(STYLE_COPY_VA);
+    flush_line(STYLE_COPY_VA + sizeof(style_copy_orig) - 1);
 #if ZVC_HAS_CHROMA_READER
     flush_line(FL24_COORD_VA);
     flush_line(FL24_COORD_VA + 11);
@@ -807,7 +885,7 @@ int init_module(void)
         return -38;
 
     orig_write = syscall_table[NR_WRITE];
-    publish(0, 15);
+    publish(0, 15, 0);
     build_all_patches();
     int ret = stop_machine(do_patch_all, 0, 0);
     on_each_cpu(invalidate_instructions, 0, 1);

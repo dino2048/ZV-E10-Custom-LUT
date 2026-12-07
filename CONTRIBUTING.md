@@ -25,7 +25,7 @@ python -B src/zvc_boot/test_guard_offline.py
 python -B src/zvc_boot/test_sd_update_offline.py
 ```
 
-ARM 仿真另需在所用的 Python 环境中安装 Unicorn。将 `ZVC_ARM_FIXTURES` 指向参考资料目录，目录下需有自备的 ZV-E10 2.02 `ui/viewUnified2.so` 和 `ui/libObj.so`。回归用滤镜由测试生成。公开默认包的启动和成像检查从 `prebuilt/` 及 `looks/` 读取数据。仿真默认使用上面构建的 `src/`，也可将 `ZVC_ARM_BUILD` 指向同版本的另一份构建树。
+ARM 仿真另需 Unicorn。将 `ZVC_ARM_FIXTURES` 指向自备的 ZV-E10 2.02 参考资料目录，内含 `ui/viewUnified2.so`、`ui/libObj.so` 和 `av-cam.bin`。回归用滤镜由测试生成，公开默认包从 `ZVC_TEST_INSTALL_SET` 指定的安装套件读取，默认使用 `prebuilt/`。仿真默认使用 `src/` 的构建结果，也可通过 `ZVC_ARM_BUILD` 指向同版本的构建树。
 
 ```powershell
 python -B src/lut_view/test_lang_arm.py

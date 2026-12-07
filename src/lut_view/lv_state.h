@@ -24,8 +24,10 @@ typedef struct {
     u32 strength_text_position[2], strength_text_size[2];
     i32 preview_error, native_sharpness;
     uint8_t saved_child_count[NUM_SLOTS];
+    uint8_t shortcut_enabled;
 } LvState;
 
 _Static_assert(NUM_SLOTS == 19 && ZVC_VISIBLE_LOOKS <= MAX_DYN_LOOKS, "native row limit");
 _Static_assert(offsetof(LvState, orig_rows) == 36, "UI row snapshot offset");
+_Static_assert(offsetof(LvState, shortcut_enabled) == 1979, "shortcut state offset");
 _Static_assert(sizeof(LvState) == 1980, "UI state ABI");

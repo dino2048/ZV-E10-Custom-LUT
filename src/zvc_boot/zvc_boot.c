@@ -261,7 +261,10 @@ static u8 modbuf[KMOD_SIZE], da_img[DA_SIZE], lv_img[LV_SIZE];
 static LvState initial_view;
 
 _Static_assert(LV_SIZE <= 6880u && DA_SIZE <= 0x1000u, "native caves");
-_Static_assert(LV_OFF_G_LV + sizeof(LvState) <= LV_SIZE, "view state in payload");
+_Static_assert(UI_SO_BINDING >= UI_SO_RW_START &&
+               UI_SO_BINDING + sizeof(ZvcUiBinding) <= UI_SO_RW_FILE_END, "preload binding in writable file segment");
+_Static_assert(UI_SO_STATE >= UI_SO_RW_FILE_END &&
+               UI_SO_STATE + sizeof(LvState) <= UI_SO_RW_END, "view state in preload BSS");
 _Static_assert(DA_OFF_CTX + ZVC_DA_SELECTED + 4u <= DA_SIZE, "settings state in payload");
 
 
@@ -383,9 +386,12 @@ static void load_config(void)
             }
         }
     }
-    if (v5 && initial_view.saved_sel && cfg.reserved[0] == 1u &&
-        zvc_sharpness_valid((int8_t)cfg.reserved[1]))
-        initial_view.native_sharpness = (int8_t)cfg.reserved[1];
+    if (v5) {
+        initial_view.shortcut_enabled = (cfg.flags & ZVC_CFG_LUT_SHORTCUT) != 0;
+        if (initial_view.saved_sel && (cfg.flags & ZVC_CFG_NATIVE_SHARPNESS) &&
+            zvc_sharpness_valid(cfg.native_sharpness))
+            initial_view.native_sharpness = cfg.native_sharpness;
+    }
     initial_view.preview_sel = initial_view.saved_sel;
 }
 
@@ -451,8 +457,9 @@ static int guard_save(ZvcBootGuard *g) {
 typedef struct {
     u32 va, n, offset;
 } UndoWrite;
-static UndoWrite undo[14];
-static u8 original[DA_SIZE + LV_SIZE + sizeof(ZvcSdBinding) + 96];
+static UndoWrite undo[16];
+/* The native patch sites take 94 bytes, including ViewBase::openView (8 B). */
+static u8 original[DA_SIZE + LV_SIZE + sizeof(ZvcUiBinding) + sizeof(LvState) + 94];
 static u32 undo_count, undo_bytes;
 
 static int journal_write(long fd, u32 va, const u8 *buf, u32 n)
@@ -483,73 +490,69 @@ static void relocate(u8 *image, u32 displacement, const u16 *sites, u32 count)
         put32(image + sites[i], get32(image + sites[i]) + displacement);
 }
 
-static void bind_images(u32 view, u32 libobj, u32 cave, u32 lv_base)
+static void bind_images(u32 view, u32 libobj, u32 cave, u32 preload)
 {
     relocate(da_img, cave - DA_LINK, da_relocations, sizeof(da_relocations) / sizeof(*da_relocations));
     put32(da_img + DA_OFF_SET_RES1, view + 0x861EF9u);
     put32(da_img + DA_OFF_SET_RES2, view + 0x861F05u);
     put32(da_img + DA_OFF_ENT_RES, view + 0x862935u);
     put32(da_img + DA_OFF_FN_SET, cave + DA_OFF_PAY_SET + 1u);
-    put32(da_img + DA_OFF_FN_ENT, lv_base + LV_OFF_BEFORE_ENT + 1u);
+    put32(da_img + DA_OFF_FN_ENT, preload + SD_SO_ENTER);
     put32(da_img + DA_OFF_FN_LBL, libobj + 0x116575u);
     put32(da_img + DA_OFF_CTX + ZVC_DA_SELECTED, initial_view.saved_sel);
 
-    relocate(lv_img, lv_base - LV_LINK, lv_relocations, sizeof(lv_relocations) / sizeof(*lv_relocations));
-    put32(lv_img + LV_OFF_VIEW_BASE, view);
-    put32(lv_img + LV_OFF_OPEN_VIEW, libobj + 0x140FB9u);
-    put32(lv_img + LV_OFF_ORIG_ENT, cave + DA_OFF_PAY_ENT + 1u);
-    put32(lv_img + LV_OFF_DA_CTX, cave + DA_OFF_CTX);
-    put32(lv_img + LV_OFF_LBL_TXT, libobj + 0x116575u);
-    put32(lv_img + LV_OFF_LBL_DIR, libobj + 0x11573Fu);
-    put32(lv_img + LV_OFF_SET_DISP, libobj + 0x16239Du);
-    put32(lv_img + LV_OFF_SET_POS, libobj + 0x613711u);
-    put32(lv_img + LV_OFF_SET_SCL, libobj + 0x613765u);
-    put32(lv_img + LV_OFF_FN_ACT, lv_base + LV_OFF_ON_ACT + 1u);
-    put32(lv_img + LV_OFF_FN_EXT, lv_base + LV_OFF_ON_EXT + 1u);
-    put32(lv_img + LV_OFF_FN_CUR, lv_base + LV_OFF_ON_CUR + 1u);
+    put32(da_img + DA_OFF_CTX + DA_SD_ENABLED, 1);
+    put32(da_img + DA_OFF_CTX + DA_SHORTCUT_INIT, preload + SD_SO_SHORTCUT_INIT);
+    put32(da_img + DA_OFF_POPUP_RENDERER, preload + SD_SO_DRAW);
+    put32(da_img + DA_OFF_POPUP_CONFIRMER, preload + SD_SO_CONFIRM);
+    put32(lv_img + LV_OFF_FN_ACT, preload + LV_SO_ON_ACTION);
+    put32(lv_img + LV_OFF_FN_EXT, preload + LV_SO_ON_EXIT);
+    put32(lv_img + LV_OFF_FN_CUR, preload + LV_SO_ON_CURSOR);
+    put32(lv_img + LV_OFF_FN_VALUE, preload + LV_SO_SETTINGS_VALUE);
+    put32(lv_img + LV_OFF_FN_CS_KEY, preload + LV_SO_ON_CS_CUSTOM_KEY);
     put32(lv_img + LV_OFF_RES_ACT, view + 0x8CE9ADu);
     put32(lv_img + LV_OFF_RES_EXT, view + 0x8CD3FBu);
     put32(lv_img + LV_OFF_RES_CUR, view + 0x8CC119u);
-    memcp(lv_img + LV_OFF_G_LV, (const u8 *)&initial_view, sizeof(initial_view));
+    put32(lv_img + LV_OFF_RES_VALUE, view + 0x862293u);
+    put32(lv_img + LV_OFF_FN_OPEN_VB_IN, libobj + 0x139429u);
+    put32(lv_img + LV_OFF_RES_OPEN_VB, libobj + 0x1394B9u);
 }
 
-static int bind_sd_update(long fd, u32 view, u32 libobj, u32 cave, u32 lv_base, u32 preload)
+static int bind_preload_ui(long fd, u32 view, u32 libobj, u32 cave, u32 preload)
 {
     static u8 image[SD_SO_SIZE];
     if (!preload) {
-        log_s("sd_update: preload not mapped\n");
-        return 0;
+        log_s("ui: preload not mapped\n");
+        return -5;
     }
     int n = read_file_all("/setting/zvc/libzvc_preload.so", image, sizeof(image));
     if (n != SD_SO_SIZE || zvc_crc32(image, SD_SO_SIZE) != SD_SO_CRC) {
-        log_s("sd_update: preload file crc/size mismatch\n");
-        return 0;
+        log_s("ui: preload file crc/size mismatch\n");
+        return -5;
     }
     if (mem_rd(fd, preload, image, SD_TEXT_SIZE) || zvc_crc32(image, SD_TEXT_SIZE) != SD_TEXT_CRC) {
-        log_s("sd_update: preload text crc mismatch\n");
-        return 0;
+        log_s("ui: preload text crc mismatch\n");
+        return -5;
     }
-    u32 binding_addr = preload + SD_OFF_BINDING;
-    ZvcSdBinding original_binding;
+    u32 binding_addr = preload + UI_SO_BINDING;
+    u32 state_addr = preload + UI_SO_STATE;
+    static const ZvcUiBinding empty_binding = {.abi = ZVC_UI_ABI};
+    static const LvState empty_state;
+    ZvcUiBinding original_binding;
     if (mem_rd(fd, binding_addr, (u8 *)&original_binding, sizeof(original_binding)) ||
-        original_binding.abi != ZVC_SD_ABI || original_binding.view_base) {
-        log_s("sd_update: binding abi/state mismatch\n");
-        return 0;
+        !memeq((const u8 *)&original_binding, (const u8 *)&empty_binding, sizeof(empty_binding)) ||
+        mem_rd(fd, state_addr, image, sizeof(empty_state)) ||
+        !memeq(image, (const u8 *)&empty_state, sizeof(empty_state))) {
+        log_s("ui: preload binding ABI or initial state mismatch\n");
+        return -5;
     }
     u32 ctx = cave + DA_OFF_CTX;
-    ZvcSdBinding binding = {
-        ZVC_SD_ABI, view, ctx, ctx + DA_SD_ROW, lv_base + LV_OFF_G_LV,
-        lv_base + LV_OFF_BEFORE_ENT + 1u, libobj + 0x11573Fu,
-        lv_base + LV_OFF_SAVE_CONFIG_ATOMIC + 1u, libobj + 0x15ED0Du
+    ZvcUiBinding binding = {
+        ZVC_UI_ABI, view, libobj, ctx, ctx + DA_SD_ROW,
+        cave + DA_OFF_PAY_ENT + 1u, libobj + 0x15ED0Du, ctx + DA_SHORTCUT_ROW
     };
-    if (journal_write(fd, binding_addr, (const u8 *)&binding, sizeof(binding)))
-        return -5;
-    put32(da_img + DA_OFF_CTX + DA_SD_ENABLED, 1);
-    put32(da_img + DA_OFF_FN_ENT, preload + SD_OFF_ENTER);
-    put32(da_img + DA_OFF_POPUP_RENDERER, preload + SD_OFF_DRAW);
-    put32(da_img + DA_OFF_POPUP_CONFIRMER, preload + SD_OFF_CONFIRM);
-    put32(lv_img + LV_OFF_LANG_TEXT, preload + SD_OFF_LANG_TEXT);
-    return 1;  /* Caller installs the native popup branches. */
+    return journal_write(fd, binding_addr, (const u8 *)&binding, sizeof(binding)) ||
+           journal_write(fd, state_addr, (const u8 *)&initial_view, sizeof(initial_view));
 }
 
 typedef struct {
@@ -563,6 +566,9 @@ static const u8 orig_act[] = {0xb0,0xb5,0x04,0x46,0x00,0xaf,0x16,0x29};
 static const u8 orig_ext[] = {0xb0,0xb5,0x04,0x46,0x00,0xaf,0xd0,0xf8,0x54,0x01};
 static const u8 orig_cur[] = {0x98,0xb5,0x0c,0x46,0x00,0xaf,0x06,0x2a};
 static const u8 orig_value[] = {0xda,0xf8,0x00,0x30};
+static const u8 orig_open_vb[] = {
+    0x80,0xb5,0x00,0xaf,0xcf,0xf7,0x0a,0xe9,0xbd,0xe8,0x80,0x40,0xcf,0xf7,0x0c,0xbe
+};
 static const u8 orig_popup_draw[] = {0xff,0xf7,0x12,0xfa};
 static const u8 orig_popup_confirm[] = {0xfe,0xf7,0x2e,0xfa};
 static const u8 orig_bg_visible[] = {0x01,0x23};
@@ -581,7 +587,7 @@ static const Gate gates[] = {
     {0xA8B278u, sizeof(zero8), zero8}, {0xA8B2F8u, sizeof(zero8), zero8},
 };
 
-static int gate_sites(long fd, u32 view)
+static int gate_sites(long fd, u32 view, u32 libobj)
 {
     u8 cur[16];
     for (u32 i = 0; i < sizeof(gates) / sizeof(*gates); i++) {
@@ -589,6 +595,9 @@ static int gate_sites(long fd, u32 view)
         if (mem_rd(fd, view + g->rva, cur, g->n) || !memeq(cur, g->original, g->n))
             return -22;
     }
+    if (mem_rd(fd, libobj + 0x1394B0u, cur, sizeof(orig_open_vb)) ||
+        !memeq(cur, orig_open_vb, sizeof(orig_open_vb)))
+        return -22;
     return 0;
 }
 
@@ -599,7 +608,7 @@ static int install_jump(long fd, u32 physical, u32 target, u32 len)
     return journal_write(fd, physical, instruction, len);
 }
 
-static int install_value_branch(long fd, u32 site, u32 entry)
+static int install_thumb_branch(long fd, u32 site, u32 entry, int link)
 {
     i32 delta = (i32)(entry - (site + 4u));
     if ((delta & 1) || delta < -0x1000000 || delta >= 0x1000000)
@@ -610,7 +619,7 @@ static int install_value_branch(long fd, u32 site, u32 entry)
     u32 j2 = ((imm >> 22) & 1) ^ s ^ 1;
     u8 branch[4];
     put32(branch, (0xf000u | s << 10 | ((imm >> 12) & 1023u)) |
-                  ((0xd000u | j1 << 13 | j2 << 11 | ((imm >> 1) & 2047u)) << 16));
+                  (((link ? 0xd000u : 0x9000u) | j1 << 13 | j2 << 11 | ((imm >> 1) & 2047u)) << 16));
     return journal_write(fd, site, branch, sizeof(branch));
 }
 
@@ -619,23 +628,25 @@ static int install_ui(long fd, u32 view, u32 libobj, u32 preload)
     u32 cave = view + 0xA6EA30u;
     u32 lv_base = cave + 0x1400u;
     static const u8 rect7[] = {0x15,0x02,0,0,0x5b,0,0x42,0};
-    bind_images(view, libobj, cave, lv_base);
-    int sd = bind_sd_update(fd, view, libobj, cave, lv_base, preload);
-    if (sd < 0 ||
+    if (bind_preload_ui(fd, view, libobj, cave, preload))
+        return -5;
+    bind_images(view, libobj, cave, preload);
+    if (
         journal_write(fd, cave, da_img, DA_SIZE) ||
         journal_write(fd, lv_base, lv_img, LV_SIZE) ||
         journal_write(fd, view + 0xA8B278u, rect7, sizeof(rect7)) ||
         journal_write(fd, view + 0xA8B2F8u, rect7, sizeof(rect7)) ||
         /* Reuse the Sony header whose dividers align with the tab icons. */
         journal_write(fd, view + 0xA8AFD8u, tab_bg_six, sizeof(tab_bg_six)) ||
-        install_value_branch(fd, view + 0x862284u, lv_base + LV_OFF_VALUE) ||
-        (sd && (install_value_branch(fd, view + 0x88D99Cu, cave + DA_OFF_POPUP_DRAW) ||
-                install_value_branch(fd, view + 0x3038EEu, cave + DA_OFF_POPUP_CONFIRM))) ||
+        install_thumb_branch(fd, view + 0x862284u, lv_base + LV_OFF_VALUE, 1) ||
+        install_thumb_branch(fd, view + 0x88D99Cu, cave + DA_OFF_POPUP_DRAW, 1) ||
+        install_thumb_branch(fd, view + 0x3038EEu, cave + DA_OFF_POPUP_CONFIRM, 1) ||
         install_jump(fd, view + 0x8CE9A4u, lv_base + LV_OFF_TRAMP_ACT, sizeof(orig_act)) ||
         install_jump(fd, view + 0x8CD3F0u, lv_base + LV_OFF_TRAMP_EXT, sizeof(orig_ext)) ||
         install_jump(fd, view + 0x8CC110u, lv_base + LV_OFF_TRAMP_CUR, sizeof(orig_cur)) ||
         install_jump(fd, view + 0x861EE8u, cave + DA_OFF_HOOK_SET, sizeof(orig_set)) ||
-        install_jump(fd, view + 0x86292Cu, cave + DA_OFF_HOOK_ENT, sizeof(orig_ent)))
+        install_jump(fd, view + 0x86292Cu, cave + DA_OFF_HOOK_ENT, sizeof(orig_ent)) ||
+        install_jump(fd, libobj + 0x1394B0u, lv_base + LV_OFF_TRAMP_CS_KEY, 8u))
         return -5;
     return 0;
 }
@@ -761,7 +772,7 @@ int main(void)
     char memp[32];
     make_proc_path(memp, pid, "/mem");
     long fd = sc6(SYS_OPEN, (long)memp, 2, 0, 0, 0, 0);
-    if (fd < 0 || gate_sites(fd, view)) {
+    if (fd < 0 || gate_sites(fd, view, libobj)) {
         log_s("im.elf memory unavailable or original UI bytes differ\n");
         return 1;
     }
@@ -782,7 +793,8 @@ int main(void)
             msleep(20);
     }
     int active = 0;
-    if (frozen && !gate_sites(fd, view) && !init_catalog(digest) && !install_ui(fd, view, libobj, preload)) {
+    if (frozen && !gate_sites(fd, view, libobj) && !init_catalog(digest) &&
+        !install_ui(fd, view, libobj, preload)) {
         u32 sel = initial_view.saved_sel;
         if (!sc6(SYS_WRITE, ZVC_FD_APPLY, zvc_pack_adjust(initial_view.adjust[sel]), sel, 0, 0, 0)) {
             active = 1;

@@ -8,7 +8,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from arm_toolchain import arm_tool
-CC = arm_tool("gcc")
 AS = arm_tool("as")
 LD = arm_tool("ld")
 OC = arm_tool("objcopy")
@@ -23,15 +22,11 @@ def run(cmd):
 
 def main():
     OUT.mkdir(exist_ok=True)
-    obj_c = OUT / "lut_view.o"
     obj_s = OUT / "lut_view_hooks.o"
     elf = OUT / "lut_view.elf"
     blob = OUT / "lut_view.bin"
     ld_s = OUT / "link.ld"
 
-    run([CC, "-mthumb", "-march=armv7-a", "-mfpu=vfpv3", "-mfloat-abi=softfp", "-Os", "-fno-reorder-blocks",
-         "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-stack-protector", "-fno-exceptions",
-         "-c", HERE / "lut_view.c", "-o", obj_c])
     run([AS, "-march=armv7-a", "-o", obj_s, HERE / "lut_view_hooks.S"])
 
     ld_s.write_text(
@@ -44,7 +39,7 @@ def main():
         f"  .lv_data : {{ *(.lv_data) *(.data*) *(.rodata*) }}\n"
         f"  /DISCARD/ : {{ *(.ARM.attributes) *(.comment) }}\n"
         f"}}\n", encoding="ascii")
-    run([LD, "--emit-relocs", "-T", ld_s, "-e", "lv_tramp_action", "-o", elf, obj_c, obj_s])
+    run([LD, "-T", ld_s, "-e", "lv_tramp_action", "-o", elf, obj_s])
     run([OC, "-O", "binary", elf, blob])
 
     data = blob.read_bytes()
@@ -68,8 +63,9 @@ def main():
             "action": {"offset": "0x8ce9a4", "orig": "b0b5044600af1629"},
             "exit":   {"offset": "0x8cd3f0", "orig": "b0b5044600afd0f85401"},
             "settings_value": {"offset": "0x862284", "orig": "daf80030"},
+            "cs_custom_key": {"module": "libObj.so", "offset": "0x1394b0", "orig": "80b500afcff70ae9bde88040cff70cbe", "patch_size": 8},
         },
-        "symbols": {k: hex(v) for k, v in syms.items() if k.startswith(("lv_", "g_lv")) or k in ("refresh_preview", "save_config_atomic")},
+        "symbols": {k: hex(v) for k, v in syms.items() if k.startswith("lv_")},
     }
     (OUT / "manifest.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(info, indent=2))

@@ -18,7 +18,9 @@ enum {
     ZVC_TXT_SD_TITLE   = 7,
     ZVC_TXT_NO_BUNDLE  = 8,
     ZVC_TXT_CANCEL     = 9,
-    ZVC_TXT_COUNT      = 10
+    ZVC_TXT_LUT_SHORTCUT = 10,
+    ZVC_TXT_KEY_LUT_ON   = 11,
+    ZVC_TXT_COUNT        = 12
 };
 
 static inline const char *zvc_lang_pick(int mode, const char *zh_cn,

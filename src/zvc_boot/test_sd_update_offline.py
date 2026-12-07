@@ -32,7 +32,15 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.constant(name + "_CRC"), zlib.crc32(data))
 
     def test_cave_limit(self):
-        self.assertLessEqual(len(self.files["lut_view.bin"]), 6880)
+        cave = self.files["lut_view.bin"]
+        self.assertLessEqual(len(cave), 512)
+        self.assertLessEqual(len(self.files["style_menu.bin"]), 0x1000)
+        for suffix in ("FN_ACT", "FN_EXT", "FN_CUR", "FN_VALUE", "FN_CS_KEY",
+                       "FN_OPEN_VB_IN", "RES_ACT", "RES_EXT", "RES_CUR", "RES_VALUE", "RES_OPEN_VB"):
+            offset = self.constant("LV_OFF_" + suffix)
+            self.assertEqual(offset % 4, 0)
+            self.assertLessEqual(offset + 4, len(cave))
+            self.assertEqual(cave[offset:offset + 4], bytes(4))
 
     def test_installer_crcs(self):
         for prefix, filename in (
@@ -49,15 +57,28 @@ class ReleaseTest(unittest.TestCase):
                     for i in range(headers[10])]
         executable = next(ph for ph in segments if ph[0] == 1 and ph[6] & 1)
         writable = next(ph for ph in segments if ph[0] == 1 and ph[6] & 2)
+        self.assertEqual(executable[1:3], (0, 0))
+        self.assertEqual(executable[6] & 7, 5)
+        self.assertEqual(writable[6] & 7, 6)
         self.check_image("SD_TEXT", data[:executable[4]])
-        for suffix in ("ENTER", "DRAW", "CONFIRM", "LANG_TEXT"):
-            self.assertLess(self.constant("SD_OFF_" + suffix), executable[5])
-        binding = self.constant("SD_OFF_BINDING")
+        for symbol in ("SD_SO_ENTER", "SD_SO_DRAW", "SD_SO_CONFIRM", "SD_SO_LANG_TEXT", "SD_SO_SHORTCUT_INIT",
+                       "LV_SO_BEFORE_ENTER", "LV_SO_ON_ACTION", "LV_SO_ON_EXIT", "LV_SO_ON_CURSOR",
+                       "LV_SO_SETTINGS_VALUE", "LV_SO_ON_CS_CUSTOM_KEY"):
+            entry = self.constant(symbol)
+            self.assertEqual(entry % 4, 0)
+            self.assertLessEqual(entry + 4, executable[4], symbol)
+        binding = self.constant("UI_SO_BINDING")
         self.assertGreaterEqual(binding, writable[2])
-        self.assertLess(binding, writable[2] + writable[4])
+        self.assertLessEqual(binding + 32, writable[2] + writable[4])
+        offset = writable[1] + binding - writable[2]
+        self.assertEqual(data[offset:offset + 32], struct.pack("<I", 0x5a554937) + bytes(28))
+        state = self.constant("UI_SO_STATE")
+        self.assertEqual(state % 4, 0)
+        self.assertGreaterEqual(state, writable[2] + writable[4])
+        self.assertLessEqual(state + 1980, writable[2] + writable[5])
 
     def test_factory_pack_crcs(self):
-        data = (ROOT / "prebuilt/zve10_looks.bin").read_bytes()
+        data = self.files["zve10_looks.bin"]
         self.assertEqual(data, (ROOT / "looks/bundles/default-18-film.bin").read_bytes())
         magic, version, count, stride = struct.unpack_from("<8sIII", data)
         self.assertEqual((magic, version, count, stride), (b"ZVLOOK01", 2, 18, 2204))

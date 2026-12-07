@@ -1,10 +1,12 @@
 """Execute the published boot ELF with matching 2.02 fixtures in Unicorn.
 
-Set ZVC_ARM_FIXTURES to the directory containing the verified 2.02 UI libraries. Set ZVC_ARM_BUILD to the matching build tree (defaults to src/).
+Set ZVC_ARM_FIXTURES to the directory containing verified 2.02 UI libraries and av-cam.bin.
+Set ZVC_ARM_BUILD to the matching build tree (defaults to src/).
 The published prebuilt/ files are verified before use.
 """
 import json
 import os
+import re
 import struct
 import sys
 import zlib
@@ -43,22 +45,52 @@ def read_install_set():
     return read_payloads(Path(os.environ.get("ZVC_TEST_INSTALL_SET", PUBLISHED / "prebuilt")))
 
 VIEW = 0x20000000
+LIBOBJ = 0x30000000
+PRELOAD = 0x40000000
 PID = 123
 DATA = "/setting/zvc/"
 try:
     ORIGINAL = (BASE / "ui/viewUnified2.so").read_bytes()
+    LIBOBJ_ORIGINAL = (BASE / "ui/libObj.so").read_bytes()
 except FileNotFoundError as exc:
-    raise SystemExit("Set ZVC_ARM_FIXTURES to the verified 2.02 fixture directory") from exc
+    raise SystemExit(f"Set ZVC_ARM_FIXTURES to the verified 2.02 fixture directory: {exc.filename}") from exc
 IMAGES = {
     "zvc_fl4.ko": BUILD / "fl4_kmod/build/zvc_fl4.ko",
     "style_menu.bin": BUILD / "style_menu/build_DA/style_menu.bin",
     "lut_view.bin": BUILD / "lut_view/build/lut_view.bin",
 }
+CS_EXEC_PLAIN = 0x73B0EE
+OPEN_VB = 0x1394B0
+OPEN_VB_ORIGINAL = bytes.fromhex("80b500afcff70ae9bde88040cff70cbe")
 GATES = (0x861EE8, 0x86292C, 0x8CE9A4, 0x8CD3F0, 0x8CC110, 0x862284,
          0xA8AFD8, 0xA8B278, 0xA8B2F8)
 SELECT = 0x7E5D
 CATALOG = 0x7E5E
 LOAD = 0x7E5C
+
+
+def build_constants():
+    return {name: int(value, 0) for name, value in re.findall(
+        r"#define (\w+)\s+(0x[0-9a-f]+|[0-9]+)u", (HERE / "build/boot_cfg.h").read_text())}
+
+
+def map_preload(u, contents):
+    h = struct.unpack_from("<16sHHIIIIIHHHHHH", contents)
+    segments = [struct.unpack_from("<8I", contents, h[5] + i * h[9]) for i in range(h[10])]
+    span = max(va + mem for typ, _, va, _, _, mem, _, _ in segments if typ == 1)
+    u.mem_map(PRELOAD, (span + 4095) & ~4095)
+    dynamic = {}
+    for typ, offset, va, _, size, _, _, _ in segments:
+        if typ == 1:
+            u.mem_write(PRELOAD + va, contents[offset:offset + size])
+        if typ == 2:
+            dynamic = dict(struct.iter_unpack("<II", contents[offset:offset + size]))
+    for off in range(dynamic.get(17, 0), dynamic.get(17, 0) + dynamic.get(18, 0), 8):
+        addr, tag = struct.unpack("<II", u.mem_read(PRELOAD + off, 8))
+        assert tag == 23  # R_ARM_RELATIVE
+        addend, = struct.unpack("<I", u.mem_read(PRELOAD + addr, 4))
+        u.mem_write(PRELOAD + addr, struct.pack("<I", PRELOAD + addend))
+    return PRELOAD + span
 
 
 def dirent(name):
@@ -98,6 +130,16 @@ class Boot:
             b"20000000-21a00000 r-xp 00000000 00:00 1 /lib/viewUnified2.so\n"
             b"30000000-31200000 r-xp 00000000 00:00 2 /lib/libObj.so\n"
         )
+        self.cfg = build_constants()
+        self.state = PRELOAD + self.cfg["UI_SO_STATE"]
+        self.binding = PRELOAD + self.cfg["UI_SO_BINDING"]
+        preload_path = DATA + "libzvc_preload.so"
+        preload = (HERE / "build/libzvc_preload.so").read_bytes()
+        self.files[preload_path] = preload
+        text_end = PRELOAD + ((self.cfg["SD_TEXT_SIZE"] + 4095) & ~4095)
+        self.files[f"/proc/{PID}/maps"] += (
+            f"{PRELOAD:08x}-{text_end:08x} r-xp 00000000 00:01 3 {preload_path}\n".encode()
+        )
         self.dirs = {"/proc": dirent(str(PID)), f"/proc/{PID}/task": dirent(str(PID)) + dirent("124")}
         self.fds = {}
         self.stopped = False
@@ -106,6 +148,7 @@ class Boot:
         self.working = []
         self.applied = []
         self.memory = bytearray(ORIGINAL)
+        self.libobj_memory = bytearray(LIBOBJ_ORIGINAL)
         self.writes = 0
         self.fail_write = fail_write
         self.fail_load = fail_load
@@ -114,6 +157,7 @@ class Boot:
         self.result = None
         self.logs = bytearray()
         self.u, self.entry = load_elf((HERE / "build/zvc_boot.elf").read_bytes())
+        self.preload_end = map_preload(self.u, preload)
         self.u.hook_add(UC_HOOK_INTR, self.syscall)
 
     def text(self, address):
@@ -194,6 +238,8 @@ class Boot:
                 assert self.sealed is not None
                 self.applied.append((c, b))
                 return 0
+            if a == 0x7E59 and c == 1:
+                return 0
             path = self.fds[a][0]
             self.files[path] += bytes(u.mem_read(b, c))
             return c
@@ -223,22 +269,38 @@ class Boot:
             return 0
         if call in (180, 181):
             assert self.stopped or call == 180
-            off = e - VIEW
-            assert 0 <= off < len(self.memory) - c
-            if call == 180:
-                u.mem_write(b, bytes(self.memory[off:off + c]))
-            else:
+            if call == 181:
                 self.writes += 1
                 if self.writes == self.fail_write:
                     c //= 2
+            if PRELOAD <= e < self.preload_end:
+                if call == 180:
+                    u.mem_write(b, bytes(u.mem_read(e, c)))
+                else:
+                    u.mem_write(e, bytes(u.mem_read(b, c)))
+                return c
+            if LIBOBJ <= e < LIBOBJ + len(self.libobj_memory):
+                off = e - LIBOBJ
+                assert off + c <= len(self.libobj_memory), hex(e)
+                if call == 180:
+                    u.mem_write(b, bytes(self.libobj_memory[off:off + c]))
+                else:
+                    self.libobj_memory[off:off + c] = bytes(u.mem_read(b, c))
+                return c
+            off = e - VIEW
+            assert 0 <= off and off + c <= len(self.memory), hex(e)
+            if call == 180:
+                u.mem_write(b, bytes(self.memory[off:off + c]))
+            else:
                 self.memory[off:off + c] = bytes(u.mem_read(b, c))
             return c
         raise AssertionError(f"unexpected syscall {call} {a:#x} {b:#x} {c:#x}")
 
 
 
-def verify_ui(boot, manifest, state, kernel=None):
+def verify_ui(boot, manifest, kernel=None):
     u = boot.u
+    state = boot.state
     u.reg_write(UC_ARM_REG_C1_C0_2, u.reg_read(UC_ARM_REG_C1_C0_2) | 0x00F00000)
     u.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
     cave_offset = 0xA6EA30
@@ -289,6 +351,7 @@ def verify_ui(boot, manifest, state, kernel=None):
     preview_accepted = True
     refresh_requests = []
     refreshed = []
+    open_requests = []
     if kernel is not None:
         u.mem_map(0x71000000, 0x20000)
         u.mem_write(strength + 0x4C, struct.pack("<ff", 10, 20))
@@ -310,7 +373,8 @@ def verify_ui(boot, manifest, state, kernel=None):
             u.mem_write(label + 0x6F, b"\xff")
 
     def run_address(uc, address, size, data):
-        if (address < VIEW or VIEW + cave_offset <= address < VIEW + cave_offset + 12000
+        if (address < VIEW or PRELOAD <= address < PRELOAD + boot.cfg["SD_TEXT_SIZE"]
+                or VIEW + cave_offset <= address < VIEW + cave_offset + 12000
                 or any(libobj + start <= address < libobj + end for start, end in stock_scan)):
             return
         pc = address - VIEW
@@ -346,6 +410,8 @@ def verify_ui(boot, manifest, state, kernel=None):
                 return
             elif address == VIEW + 0x190C80:
                 result = preview_device
+            elif address == libobj + 0x140FB8:
+                open_requests.append((a, b))
             elif address == read_stock_msg:
                 assert (a, b) == (preview_device, 42)
                 style_ptr, box_ptr = (uc.reg_read(reg) for reg in (UC_ARM_REG_R2, UC_ARM_REG_R3))
@@ -368,6 +434,8 @@ def verify_ui(boot, manifest, state, kernel=None):
     base = int(manifest["link_base"], 16)
 
     def function(symbol):
+        if not symbol.startswith("lv_tramp_"):
+            return PRELOAD + boot.cfg["LV_SO_" + symbol.removeprefix("lv_").upper()]
         return lv_base + int(manifest["symbols"][symbol], 16) - base | 1
 
     def invoke(symbol, r0=0, r1=0, r2=0, r3=0):
@@ -383,7 +451,6 @@ def verify_ui(boot, manifest, state, kernel=None):
 
     owner, table, button = stack - 0x1200, stack - 0x800, stack - 0x4000
     if kernel is not None:
-        state += VIEW
         for offset, value in ((0x154, owner), (0x15C, owner), (0x160, table),
                               (0x194, -1), (0x17c, 2), (0x184, -2), (0x188, 3), (0x18c, -4)):
             u.mem_write(button + offset, struct.pack("<i", value))
@@ -406,13 +473,23 @@ def verify_ui(boot, manifest, state, kernel=None):
         def adjust(slot=selected):
             return struct.unpack("<4b2B", u.mem_read(adjust_offset + slot * 6, 6))
 
-        def open_selector():
-            assert bytes(u.mem_read(row_table, len(stock_rows))) == stock_rows
-            da_ctx = struct.unpack("<I", u.mem_read(function("lv_da_ctx_addr") & ~1, 4))[0]
+        def request_selector():
+            da_ctx = VIEW + cave_offset + boot.cfg["DA_OFF_CTX"]
             leaf = stack - 0x1100
             u.mem_write(leaf + 0x0C, struct.pack("<III", da_ctx, 0, 4))
             invoke("lv_before_enter", button, leaf, da_ctx)
+
+        def open_selector():
+            assert bytes(u.mem_read(row_table, len(stock_rows))) == stock_rows
+            previous = len(open_requests)
+            request_selector()
+            assert struct.unpack("<I", u.mem_read(state + 4, 4))[0] == 2
+            request_selector()
+            assert len(open_requests) == previous + 1 and open_requests[-1] == (0x21, 0)
+            invoke("lv_on_cursor", button)
+            request_selector()
             assert struct.unpack("<I", u.mem_read(state + 4, 4))[0] == 1
+            assert len(open_requests) == previous + 1
 
         def generation():
             return kernel.call("test_generation")
@@ -579,6 +656,50 @@ def verify_ui(boot, manifest, state, kernel=None):
 
         # Regression from the phone-disconnect crash: row 13 originally has
         # 13 children, but all 19 custom rows must be leaves.
+        for pp, pe in ((1, 0), (0, 1), (1, 1)):
+            kernel.u.mem_write(0x6448E5CC, struct.pack("<I", pp))
+            kernel.u.mem_write(0x6448E528, struct.pack("<I", pe))
+            old_state = bytes(u.mem_read(state, 1980))
+            previous = len(open_requests)
+            request_selector()
+            assert len(open_requests) == previous + 1 and open_requests[-1] == (0x21, 0)
+            assert bytes(u.mem_read(state, 1980)) == old_state
+            assert bytes(u.mem_read(row_table, len(stock_rows))) == stock_rows
+            kernel.u.mem_write(0x6448E5CC, bytes(4))
+            kernel.u.mem_write(0x6448E528, bytes(4))
+            # Jump from the warning straight back to shooting, then use Fn.
+            # The seventh-tab renderer has not been called in between.
+            invoke("lv_on_cursor", button)
+            assert u.reg_read(UC_ARM_REG_R0) == 0xffffffff
+            invoke("lv_on_action", button, 0)
+            assert u.reg_read(UC_ARM_REG_R0) == 0
+            assert bytes(u.mem_read(state, 1980)) == old_state
+        print("PASS: PP/PE native warnings leave Fn Creative Style stock without a seventh-tab redraw")
+
+        lang_addr = libobj + 0x15ED0C
+        saved_sel = bytes(u.mem_read(state + 12, 4))
+        assert int.from_bytes(saved_sel, "little") != 0
+        for lang in (7, 8, 0):
+            u.mem_write(lang_addr, struct.pack("<HH", 0x2000 | lang, 0x4770))
+            u.ctl_remove_cache(lang_addr, lang_addr + 4)
+            for pp, pe in ((1, 0), (0, 1), (1, 1)):
+                kernel.u.mem_write(0x6448E5CC, struct.pack("<I", pp))
+                kernel.u.mem_write(0x6448E528, struct.pack("<I", pe))
+                first = len(called)
+                invoke("lv_settings_value", button, 0x0204E95B, native | 1)
+                assert called[first] == (native, button, 0x0204E970)
+                assert len(called) == first + 2  # Only native Off and the left-hand menu label.
+        u.mem_write(state + 12, bytes(4))
+        invoke("lv_settings_value", button, 0x0204E95B, native | 1)
+        assert called[-2] == (native, button, 0x0204E970)
+        u.mem_write(state + 12, saved_sel)
+        kernel.u.mem_write(0x6448E5CC, bytes(4))
+        kernel.u.mem_write(0x6448E528, bytes(4))
+        u.mem_write(lang_addr, struct.pack("<I", 0x47702007))
+        u.ctl_remove_cache(lang_addr, lang_addr + 4)
+        invoke("lv_settings_value", button, 0x0204E95B, native | 1)
+        assert called[-1][:2] == (0x3011573e, button + 0xB60) and called[-1][2].startswith("Fixture ")
+        print("PASS: PP/PE uses the native Off resource in all languages; releasing it restores the saved Look name")
         open_selector()
         row_13 = row_table + 13 * 40
         cursor_scan = (libobj + 0x15C284) | 1
@@ -678,7 +799,6 @@ def verify_ui(boot, manifest, state, kernel=None):
     u.emu_start(function("lv_tramp_settings_value"), VIEW + 0x862292, count=100000)
     assert called[-1] == (0x3011573e, button + 0xB60, "\u98ce" * 9 + "\U0001f305")
 
-    state += VIEW
     boot.result = None
     u.mem_write(button + 0x154, struct.pack("<I", owner))
     adjust = state + 36 + 19 * 20
@@ -741,8 +861,7 @@ def test_adjustments():
     kernel = KernelReplay(boot, dynamic_chroma=True)
     assert boot.run() == 0, boot.logs
     manifest = json.loads((BUILD / "lut_view/build/manifest.json").read_text())
-    state = 0xA6EA30 + 0x1400 + int(manifest["symbols"]["g_lv"], 16) - int(manifest["link_base"], 16)
-    verify_ui(boot, manifest, state, kernel)
+    verify_ui(boot, manifest, kernel)
     # Swap the records and their sharpness bytes to prove boot matches by ID.
     persisted = bytearray(boot.files[DATA + "zvc.cfg"])
     a, b, end = (40 + index * 38 for index in (16, 17, 18))
@@ -753,13 +872,241 @@ def test_adjustments():
     restored_kernel = KernelReplay(restarted, dynamic_chroma=True)
     assert restarted.run() == 0, restarted.logs
     assert restored_kernel.outputs() == kernel.outputs()
-    assert struct.unpack_from("<II", restarted.memory, state + 12) == (17, 17)
-    assert struct.unpack_from("<b", restarted.memory, state + 1896 + 17)[0] == -2
-    adjustments = state + 36 + 19 * 20
-    assert struct.unpack_from("<4b2B", restarted.memory, adjustments + 17 * 6) == (1, 0, 0, 0, 0, 9)
-    assert struct.unpack_from("<4b2B", restarted.memory, adjustments + 18 * 6) == (1, -1, 1, -1, 1, 1)
-    assert struct.unpack_from("<b", restarted.memory, state + 1896 + 18)[0] == -3
+    state = restarted.u.mem_read(restarted.state, 1980)
+    assert struct.unpack_from("<II", state, 12) == (17, 17)
+    assert struct.unpack_from("<b", state, 1896 + 17)[0] == -2
+    adjustments = 36 + 19 * 20
+    assert struct.unpack_from("<4b2B", state, adjustments + 17 * 6) == (1, 0, 0, 0, 0, 9)
+    assert struct.unpack_from("<4b2B", state, adjustments + 18 * 6) == (1, -1, 1, -1, 1, 1)
+    assert struct.unpack_from("<b", state, 1896 + 18)[0] == -3
     print("PASS: ARM boot migrates v4 and restores all seven values by Look ID")
+
+
+def test_creative_style_shortcut():
+    from test_sd_update_arm import Camera, LABEL, LIBOBJ, OBJECT, POPUP, SCRATCH, SD
+
+    recipe = fixture_recipes()[0]
+    look_id = recipe["id"]
+    bundle = pack_bundle([recipe])
+    settings = (3, -2, 1, -1, 2, 7)
+    cfg_v4 = pack_config(look_id, look_id, settings)
+
+    def seal(body):
+        return bytes(body) + struct.pack("<I", zlib.crc32(body))
+
+    body = bytearray(cfg_v4[:724] + bytes(20))
+    struct.pack_into("<I", body, 4, 5)
+    struct.pack_into("<b", body, 724, -3)
+    struct.pack_into("<Bb", body, 742, 1, -4)
+    cfg_v5 = seal(body)
+    cfg_path = DATA + "zvc.cfg"
+    shortcut_offset = 1979
+    row_table = VIEW + 0xDA62DC
+    row_table_size = 19 * 40
+    adjustment = 36 + 19 * 20 + 6
+
+    def saved_controls(boot, sharpness):
+        state = boot.u.mem_read(boot.state, 1980)
+        assert struct.unpack_from("<I", state, 12)[0] == 1
+        assert struct.unpack_from("<4b2B", state, adjustment) == settings
+        assert struct.unpack_from("<b", state, 1897)[0] == sharpness
+
+    legacy = Boot(bundle, cfg_v4)
+    assert legacy.run() == 0
+    saved_controls(legacy, 127)
+    assert legacy.u.mem_read(legacy.state + shortcut_offset, 1) == b"\0"
+
+    cam = Camera(bundle, cfg_v5)
+    table_offset = row_table - VIEW - 0x8000
+    table = bytearray(ORIGINAL[table_offset:table_offset + row_table_size])
+    for offset in range(0, len(table), 40):
+        ptr, = struct.unpack_from("<I", table, offset)
+        if ptr:
+            struct.pack_into("<I", table, offset, VIEW + ptr)
+    cam.u.mem_write(row_table, bytes(table))
+    saved_controls(cam, -3)
+    assert cam.u.mem_read(cam.state + shortcut_offset, 1) == b"\0"
+    assert cam.word(cam.shortcut_row + 0x18) == 1
+    assert cam.word(cam.child(cam.shortcut_row, 0) + 0x24) == 2
+    assert cam.word(cam.child(cam.shortcut_row, 1) + 0x24) == 1
+
+    # Exercise the Sony popup's resource and draw paths in all three languages.
+    lang_addr = LIBOBJ + 0x15ED0C
+    for mode, title, on in (
+        (7, "\u81ea\u5b9a\u4e49\u952e\u542f\u52a8LUT", "\u5f00 (\u7ed1\u5b9a\u521b\u610f\u98ce\u683c)"),
+        (8, "\u81ea\u8a02\u9375\u555f\u52d5LUT", "\u958b (\u7d81\u5b9a\u5275\u610f\u98a8\u683c)"),
+        (0, "Custom Key LUT", "On (Creative Style key)"),
+    ):
+        cam.u.mem_write(lang_addr, struct.pack("<HH", 0x2000 | mode, 0x4770))
+        cam.u.ctl_remove_cache(lang_addr, lang_addr + 4)
+        cam.enter(cam.shortcut_row)
+        cam.u.mem_write(POPUP + 0x6494, struct.pack("<I", 1))
+        for index, resource in enumerate((0x0204E071, 0x0204E070)):
+            assert cam.call(VIEW + 0x88D54D, POPUP, index) == 0xFFFFFFFF
+            assert cam.call(VIEW + 0x88D36D, POPUP, index) == resource
+            cam.texts.pop(LABEL, None)
+            cam.draw(resource)
+            assert cam.events[-1] == ("native-label", LABEL, resource)
+            assert cam.texts[POPUP + 0x60D8] == title
+            assert cam.texts.get(LABEL) == (on if index else None)
+        cam.cancel()
+        assert cam.files[cfg_path] == cfg_v5
+    cam.u.mem_write(lang_addr, struct.pack("<I", 0x47702007))
+    cam.u.ctl_remove_cache(lang_addr, lang_addr + 4)
+
+    # The main menu uses the DA row's current child and vtable to identify the value.
+    assert cam.vcall(cam.shortcut_row, 10, SCRATCH) == 1
+    assert cam.vcall(cam.word(SCRATCH), 32, 0, SCRATCH + 4) == 1
+    marker = cam.word(SCRATCH + 4)
+    assert marker == 0x7F5A0001
+    value_calls = []
+    renderer = VIEW + 0x1000
+
+    def render_value(u, address, size, _):
+        value_calls.append((u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)))
+        u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+    cam.u.hook_add(UC_HOOK_CODE, render_value, begin=renderer, end=renderer)
+
+    def assert_tab_value(resource):
+        entry = PRELOAD + cam.cfg["LV_SO_SETTINGS_VALUE"]
+        cam.call(entry, OBJECT, marker, renderer | 1)
+        assert value_calls[-1] == (OBJECT, resource)
+        assert cam.texts[OBJECT + 0x7C8] == "\u81ea\u5b9a\u4e49\u952e\u542f\u52a8LUT"
+        assert OBJECT + 0xB60 not in cam.texts
+
+    assert_tab_value(0x0204E071)
+
+    # The preceding conditional entry is the stock Fn OK function.
+    conditional = CS_EXEC_PLAIN - 14
+    assert cam.memory[conditional:CS_EXEC_PLAIN] == ORIGINAL[conditional:CS_EXEC_PLAIN]
+    cam.u.mem_write(VIEW + conditional, bytes(cam.memory[conditional:CS_EXEC_PLAIN]))
+
+    def assert_native():
+        before = bytes(cam.u.mem_read(cam.state, 1980))
+        names = bytes(cam.u.mem_read(row_table, row_table_size))
+        n = len(cam.open_requests)
+        assert cam.call((VIEW + conditional) | 1, OBJECT, 3) == 1
+        assert cam.open_requests[n:] == [(0x21, 3)]
+        assert bytes(cam.u.mem_read(cam.state, 1980)) == before
+        assert bytes(cam.u.mem_read(row_table, row_table_size)) == names
+
+    assert_native()
+    cam.fail_config_sync = True
+    cam.enter(cam.shortcut_row)
+    cam.select(1)
+    assert cam.files[cfg_path] == cfg_v5 and cfg_path + ".new" not in cam.files
+    assert_tab_value(0x0204E071)
+    assert_native()
+
+    cam.fail_config_sync = False
+    cam.enter(cam.shortcut_row)
+    cam.select(1)
+    assert_tab_value(0x0204E070)
+    enabled = cam.files[cfg_path]
+    assert len(enabled) == 748 and enabled[742:744] == bytes([3, 252])
+    assert enabled[8:40] == cfg_v5[8:40] and enabled[72:78] == cfg_v5[72:78]
+    assert enabled == seal(enabled[:-4])
+    assert cam.word(cam.shortcut_row + 0x18) == 2
+    assert cam.word(cam.child(cam.shortcut_row, 1) + 0x24) == 2
+
+    restarted = Camera(bundle, enabled)
+    saved_controls(restarted, -3)
+    assert restarted.u.mem_read(restarted.state + shortcut_offset, 1) == b"\x01"
+    assert restarted.word(restarted.shortcut_row + 0x18) == 2
+    assert struct.unpack("<i", restarted.u.mem_read(restarted.state + 1956, 4))[0] == -4
+
+    assert_native()  # Fn OK stays stock with the custom key switch on.
+
+    cam.enter(cam.shortcut_row)
+    cam.select(0)
+    assert_tab_value(0x0204E071)
+    assert_native()
+    disabled = cam.files[cfg_path]
+    assert disabled[:742] == enabled[:742] and disabled[742] == 1
+    assert disabled == seal(disabled[:-4])
+    off_restart = Boot(bundle, disabled)
+    assert off_restart.run() == 0
+    saved_controls(off_restart, -3)
+    assert off_restart.u.mem_read(off_restart.state + shortcut_offset, 1) == b"\0"
+
+    another = pack_bundle([fixture_recipes()[1]])
+    restarted.files[SD + "New.bin"] = another
+    restarted.enter()
+    restarted.select(0)
+    assert restarted.u.mem_read(restarted.state + shortcut_offset, 1) == b"\x01"
+    assert restarted.word(restarted.state + 12) == 0
+    assert restarted.files[cfg_path][742] == 2
+    print("PASS: native Custom Key LUT row, radio popup, failed save rollback, v4/v5 compatibility, restart and SD swap")
+    print("PASS: stock Fn OK retains condition and return with the custom key switch both off and on")
+
+
+def test_creative_style_plain_exec():
+    from test_sd_update_arm import Camera, OBJECT
+
+    bundle = pack_bundle(fixture_recipes()[:1])
+    cam = Camera(bundle, None)
+    u = cam.u
+    site = LIBOBJ + OPEN_VB
+    inner = LIBOBJ + 0x139428
+    unset_mute = LIBOBJ + 0x1394BC
+    u.mem_write(site, bytes(cam.libobj_memory[OPEN_VB:OPEN_VB + 16]))
+    u.ctl_remove_cache(site, site + 16)
+
+    calls = []
+
+    def stub_inner(uc, address, size, _):
+        calls.append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1),
+                      uc.reg_read(UC_ARM_REG_R2), uc.reg_read(UC_ARM_REG_R3)))
+        uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+    def stub_unset_mute(uc, address, size, _):
+        uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+    u.hook_add(UC_HOOK_CODE, stub_inner, begin=inner, end=inner)
+    u.hook_add(UC_HOOK_CODE, stub_unset_mute, begin=unset_mute, end=unset_mute)
+
+    state, row_table = cam.state, VIEW + 0xDA62DC
+    table_offset = row_table - VIEW - 0x8000
+    stock = bytearray(ORIGINAL[table_offset:table_offset + 19 * 40])
+    for offset in range(0, len(stock), 40):
+        ptr, = struct.unpack_from("<I", stock, offset)
+        if ptr:
+            struct.pack_into("<I", stock, offset, VIEW + ptr)
+    u.mem_write(row_table, bytes(stock))
+
+    def run_vb(view_id, cond=0, flag=1):
+        n = len(calls)
+        cam.call(site | 1, OBJECT, view_id, cond, flag)
+        assert u.reg_read(UC_ARM_REG_SP) == 0x700FFFF0
+        assert calls[n:] == [(OBJECT, view_id, cond, flag)]
+
+    def run_native(view_id=0x21):
+        before = bytes(u.mem_read(state, 1980))
+        run_vb(view_id)
+        assert u.mem_read(state, 1980) == before
+        assert u.mem_read(row_table, len(stock)) == stock
+
+    run_native(0x21)  # Default off.
+    cam.enter(cam.shortcut_row)
+    cam.select(1)
+    assert cam.word(state + 12) == 0  # An off LUT can still open the selector.
+    run_native(0x22)  # Unrelated view ID stays untouched.
+    for pp, pe in ((1, 0), (0, 2), (1, 2)):
+        cam.kernel.u.mem_write(0x6448E5CC, struct.pack("<I", pp))
+        cam.kernel.u.mem_write(0x6448E528, struct.pack("<I", pe))
+        run_native(0x21)
+    cam.kernel.u.mem_write(0x6448E5CC, bytes(4))
+    cam.kernel.u.mem_write(0x6448E528, bytes(4))
+    for active in (1, 2, 3):
+        u.mem_write(state + 4, struct.pack("<I", active))
+        run_native(0x21)
+    u.mem_write(state + 4, bytes(4))
+
+    run_vb(0x21)
+    assert cam.word(state + 4) == 2 and cam.word(state + 16) == 0
+    assert u.mem_read(row_table, len(stock)) != stock
+    print("PASS: real libObj+0x1394B0 preserves args/SP, ignores non-0x21/PP/PE, and arms LUT for custom keys")
 
 
 def test_public_recipe_payload():
@@ -835,6 +1182,31 @@ def test_install_paths():
     print("PASS: full flat install, generation install, fallback, wrong same-size menu and split set")
 
 
+def test_preload_gate():
+    bundle = pack_bundle(fixture_recipes()[:1])
+    path = DATA + "libzvc_preload.so"
+    for variant, reason in (("missing", b"preload not mapped"),
+                            ("file", b"preload file crc/size mismatch"),
+                            ("mapped", b"preload text crc mismatch"),
+                            ("binding", b"preload binding ABI or initial state mismatch"),
+                            ("state", b"preload binding ABI or initial state mismatch")):
+        boot = Boot(bundle)
+        if variant == "missing":
+            maps = f"/proc/{PID}/maps"
+            boot.files[maps] = b"".join(line for line in boot.files[maps].splitlines(keepends=True)
+                                        if not line.rstrip().endswith(b"/libzvc_preload.so"))
+        elif variant == "file":
+            data = boot.files[path]
+            boot.files[path] = data[:-1] + bytes([data[-1] ^ 1])
+        else:
+            addr = {"mapped": PRELOAD + boot.cfg["LV_SO_BEFORE_ENTER"],
+                    "binding": boot.binding, "state": boot.state}[variant]
+            first = boot.u.mem_read(addr, 1)[0]
+            boot.u.mem_write(addr, bytes([first ^ 1]))
+        assert boot.run() != 0 and reason in boot.logs, (variant, boot.logs)
+        assert not boot.writes and not boot.applied and bytes(boot.memory) == ORIGINAL
+    print("PASS: preload mapping, file/text CRC, binding ABI and dirty state gate all native UI writes")
+
 
 def test():
     recipes = fixture_recipes()
@@ -854,35 +1226,49 @@ def test():
     assert struct.unpack_from("<I", good.files[DATA + "boot.guard"], 12)[0] == 0
 
     manifest = json.loads((BUILD / "lut_view/build/manifest.json").read_text())
-    lv = 0xA6EA30 + 0x1400
-    state = lv + int(manifest["symbols"]["g_lv"], 16) - int(manifest["link_base"], 16)
-    assert struct.unpack_from("<III", good.memory, state + 12) == (1, 1, 3)
-    name = state + 1252 + 32
-    assert bytes(good.memory[name:name + 32]).split(b"\0")[0].decode() == "\u98ce" * 9 + "\U0001f305"
+    assert struct.unpack("<III", good.u.mem_read(good.state + 12, 12)) == (1, 1, 3)
+    name = good.state + 1252 + 32
+    assert bytes(good.u.mem_read(name, 32)).split(b"\0")[0].decode() == "\u98ce" * 9 + "\U0001f305"
     assert struct.unpack_from("<I", good.memory, 0xA6EA30 + 0x900 + 0x260)[0] == 1
 
-    verify_ui(good, manifest, state)
+    verify_ui(good, manifest)
 
     inverse = Boot(pack_bundle(records[::-1]), cfg)
     assert inverse.run() == 0 and inverse.applied[0][0] == 2
     missing = Boot(pack_bundle([first]), cfg)
     assert missing.run() == 0 and missing.applied[0][0] == 0
+    print("PASS: cold boot injects the UI with only the startup modules mapped")
     print("PASS: real ARM boot restores IDs across reorder/removal, UI/DA agree, UTF-8 is complete")
 
-    for i in range(1, 12):
+    open_vb_end = OPEN_VB + len(OPEN_VB_ORIGINAL)
+    assert LIBOBJ_ORIGINAL[OPEN_VB:open_vb_end] == OPEN_VB_ORIGINAL
+    assert good.libobj_memory[OPEN_VB:OPEN_VB + 4] == b"\xdf\xf8\x00\xf0"
+    assert good.libobj_memory[OPEN_VB + 8:open_vb_end] == LIBOBJ_ORIGINAL[OPEN_VB + 8:open_vb_end]
+    assert good.memory[CS_EXEC_PLAIN:CS_EXEC_PLAIN + 12] == ORIGINAL[CS_EXEC_PLAIN:CS_EXEC_PLAIN + 12]
+    assert good.memory[0x85720C:0x857210] == ORIGINAL[0x85720C:0x857210]
+    assert good.writes == 16
+    for i in range(1, good.writes + 1):
         fault = Boot(bundle, cfg, fail_write=i)
+        initial_ui = bytes(fault.u.mem_read(fault.binding, 32)), bytes(fault.u.mem_read(fault.state, 1980))
         assert fault.run() != 0 and not fault.stopped, (i, fault.logs)
-        assert bytes(fault.memory) == ORIGINAL and fault.applied == [], i
+        assert bytes(fault.memory) == ORIGINAL, i
+        assert bytes(fault.libobj_memory) == LIBOBJ_ORIGINAL, i
+        assert fault.applied == [], i
+        assert (bytes(fault.u.mem_read(fault.binding, 32)), bytes(fault.u.mem_read(fault.state, 1980))) == initial_ui
     for offset in (0x86126A, 0xA8AFD4, 0xA8AFD8):
         bad = Boot(bundle, cfg)
         bad.memory[offset] ^= 1
         assert bad.run() != 0 and not bad.kmod and not bad.writes, offset
+    for offset in (OPEN_VB, OPEN_VB + 15):
+        bad = Boot(bundle, cfg)
+        bad.libobj_memory[offset] ^= 1
+        assert bad.run() != 0 and not bad.kmod and not bad.writes, offset
     partial = Boot(bundle, cfg, fail_load=1)
     assert partial.run() != 0 and not partial.working and partial.sealed is None
-    assert bytes(partial.memory) == ORIGINAL and not partial.applied and not partial.stopped
+    assert bytes(partial.memory) == ORIGINAL and bytes(partial.libobj_memory) == LIBOBJ_ORIGINAL and not partial.applied and not partial.stopped
     for ordinal in (1, 2):
         bad = Boot(bundle, cfg, fail_guard=ordinal)
-        assert bad.run() != 0 and not bad.stopped and bytes(bad.memory) == ORIGINAL
+        assert bad.run() != 0 and not bad.stopped and bytes(bad.memory) == ORIGINAL and bytes(bad.libobj_memory) == LIBOBJ_ORIGINAL
         if ordinal == 1:
             assert not bad.kmod and not bad.applied
         else:
@@ -893,12 +1279,15 @@ def test():
         assert bad.run() != 0 and not bad.kmod and not bad.writes
     bad_crc = Boot(bundle[:-1] + bytes([bundle[-1] ^ 1]), cfg)
     assert bad_crc.run() != 0 and not bad_crc.kmod and not bad_crc.writes
-    print("PASS: real ARM boot rolls back all 11 injected short writes, rejects malformed release/catalog and guard write failures")
+    print(f"PASS: libObj+0x1394B0 gate {OPEN_VB_ORIGINAL.hex(' ')}; all 16 short writes roll back")
 
 
 if __name__ == "__main__":
     test_install_paths()
+    test_preload_gate()
     test_full_packets()
     test()
     test_adjustments()
+    test_creative_style_shortcut()
+    test_creative_style_plain_exec()
     test_public_recipe_payload()

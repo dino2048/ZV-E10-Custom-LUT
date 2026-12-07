@@ -1,4 +1,5 @@
-"""Offline unit tests for zvc_guard.h (CRC32, atomic guard, fuse trip) and prebuilt artifacts."""
+"""Offline unit tests for zvc_guard.h and the selected install set."""
+import os
 import struct
 import zlib
 from pathlib import Path
@@ -46,10 +47,10 @@ def test_guard_layout_and_fuse():
 
 
 def test_build_outputs():
-    prebuilt = HERE.parents[1] / "prebuilt"
-    boot_elf = prebuilt / "zvc_boot.elf"
-    preload_so = prebuilt / "libzvc_preload.so"
-    lv_bin = prebuilt / "lut_view.bin"
+    install_set = Path(os.environ.get("ZVC_TEST_INSTALL_SET", HERE.parents[1] / "prebuilt"))
+    boot_elf = install_set / "zvc_boot.elf"
+    preload_so = install_set / "libzvc_preload.so"
+    lv_bin = install_set / "lut_view.bin"
     assert boot_elf.exists() and boot_elf.stat().st_size > 0
     assert preload_so.exists() and preload_so.stat().st_size > 0
     assert lv_bin.exists() and 0 < lv_bin.stat().st_size <= 6880, f"lut_view.bin size={lv_bin.stat().st_size}"
