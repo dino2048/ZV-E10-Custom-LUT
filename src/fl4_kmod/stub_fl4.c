@@ -326,11 +326,6 @@ __attribute__((naked, noinline)) void ec_gamma_return(void)
     );
 }
 
-/* The adapter can identify the engine descriptor and the handoff, but cannot
- * acknowledge ISP consumption. Track only descriptors given a nonzero LUT grid. */
-static uint8_t *grid_pending[16];
-static volatile uint32_t grid_pending_lock;
-
 void grid_adapter_entry(uint8_t *dest, const uint8_t *compact)
 {
     if (!dest || !compact)
@@ -338,47 +333,26 @@ void grid_adapter_entry(uint8_t *dest, const uint8_t *compact)
     for (unsigned int i = 0; i < 18; i++)
         dest[i] = compact[0x99 + i];
 
-    uint32_t native = (uint32_t)compact[0xac] | (uint32_t)compact[0xad] << 8 |
-                      (uint32_t)compact[0xae] << 16 | (uint32_t)compact[0xaf] << 24;
-    uint32_t pointer = native;
+    uint32_t pointer = (uint32_t)compact[0xac] | (uint32_t)compact[0xad] << 8 |
+                       (uint32_t)compact[0xae] << 16 | (uint32_t)compact[0xaf] << 24;
     uint8_t enabled = compact[0xb0];
     int bypass = zvc_should_bypass();
     ZvcGridSnapshot live;
     int ok = zvc_read_grid_snapshot(&live);
     if (!bypass)
         zvc_last_sampled[ZVC_GRID] = live.generation;
-    int locked = ok && zvc_try_lock(&grid_pending_lock);
-    if (locked) {
-        uint8_t **dirty = 0, **free = 0;
-        for (unsigned int i = 0; i < sizeof(grid_pending) / sizeof(grid_pending[0]); i++) {
-            if (grid_pending[i] == dest) {
-                dirty = &grid_pending[i];
-                break;
-            }
-            if (!grid_pending[i] && !free)
-                free = &grid_pending[i];
-        }
-        if (!bypass && live.sel && (live.mask & 8u)) {
-            int nonzero = live.grid != ZERO_GRID_1620;
-            if (!nonzero || dirty || free) {
-                pointer = (uint32_t)(uintptr_t)live.grid;
-                enabled = 1;
-                if (nonzero)
-                    *(dirty ? dirty : free) = dest;
-            }
-        } else if (dirty) {
-            if (!native) {
-                pointer = (uint32_t)(uintptr_t)ZERO_GRID_1620;
-                enabled = 1;
-            }
-            if (enabled)
-                *dirty = 0;
-        }
+    if (ok && !bypass && live.sel && (live.mask & 8u)) {
+        pointer = (uint32_t)(uintptr_t)live.grid;
+        enabled = 1;
+    } else if (zvc_grid_was_selected && (!pointer || !enabled)) {
+        /* A fresh descriptor can feed an ISP slot that still has a LUT grid.
+         * The consumer skips the upload unless both fields are nonzero.
+         * Keep supplying a neutral grid whenever stock supplies no upload. */
+        pointer = (uint32_t)(uintptr_t)ZERO_GRID_1620;
+        enabled = 1;
     }
     *(volatile uint32_t *)(dest + 0x14) = pointer;
     dest[0x18] = enabled;
-    if (locked)
-        zvc_unlock(&grid_pending_lock);
 }
 
 #if ZVC_HAS_CHROMA_READER

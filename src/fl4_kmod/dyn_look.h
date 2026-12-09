@@ -143,6 +143,7 @@ extern volatile uint32_t zvc_ec_gamma_state;
 extern volatile uint32_t zvc_ec_gamma_guards[ZVC_EC_GAMMA_SLOTS];
 
 extern volatile uint32_t zvc_last_sampled[ZVC_HOOK_COUNT];
+extern volatile uint32_t zvc_grid_was_selected;
 int zvc_try_lock(volatile uint32_t *lock);
 void zvc_unlock(volatile uint32_t *lock);
 void zvc_read_snapshot(ZvcLiveSnapshot *snapshot);

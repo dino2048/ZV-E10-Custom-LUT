@@ -54,6 +54,9 @@ static void (*fn_vfree)(const void *);
 static uint16_t grid_ready[MAX_DYN_LOOKS];
 
 volatile ZvcLiveSnapshot snapshots[2];
+/* Publish before the grid can reach a descriptor. There is no ISP
+ * acknowledgement that would let a reader safely clear this flag. */
+volatile uint32_t zvc_grid_was_selected;
 volatile ZvcEcGammaRecord zvc_ec_gamma_std[ZVC_EC_GAMMA_SLOTS];
 volatile ZvcEcGammaRecord zvc_ec_gamma_g0s1[ZVC_EC_GAMMA_SLOTS];
 /* State: generation[31:8], style active[3], gamma slot[2:1], gamma active[0].
@@ -393,6 +396,8 @@ static void publish(uint32_t sel, uint32_t mask, unsigned int gamma_slot)
                 grid_ready[sel - 1] |= bit;
             }
             out->grid = grid;
+            if (mask & 8u)
+                zvc_grid_was_selected = 1;
         }
     }
 

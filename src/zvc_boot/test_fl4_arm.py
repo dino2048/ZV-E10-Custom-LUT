@@ -150,14 +150,14 @@ int test_main(unsigned run_patch)
     load_busy = 0;
     compact[0xac] = 4;
     grid_adapter_entry((uint8_t *)out, compact);
-    CHECK(out[5] == 4 && out[6] == 0);
+    CHECK(out[5] == (uint32_t)(uintptr_t)ZERO_GRID_1620 && out[6] == 1);
     compact[0xac] = 0;
     grid_adapter_entry((uint8_t *)unrelated, compact);
-    CHECK(unrelated[5] == 0 && unrelated[6] == 0);
+    CHECK(unrelated[5] == (uint32_t)(uintptr_t)ZERO_GRID_1620 && unrelated[6] == 1);
     grid_adapter_entry((uint8_t *)out, compact);
     CHECK(out[5] == (uint32_t)(uintptr_t)ZERO_GRID_1620 && out[6] == 1);
     grid_adapter_entry((uint8_t *)out, compact);
-    CHECK(out[5] == 0 && out[6] == 0);
+    CHECK(out[5] == (uint32_t)(uintptr_t)ZERO_GRID_1620 && out[6] == 1);
     *(volatile uint32_t *)0x6448e5ccu = 0;
     grid_adapter_entry((uint8_t *)out, compact);
     CHECK(out[5] == (uint32_t)(uintptr_t)two.grid);
@@ -255,6 +255,11 @@ static int boot_import(uint32_t digest, unsigned slots)
     }
     return (int)zvc_write_hook(ZVC_FD_CATALOG, (void *)(uintptr_t)digest,
                                ZVC_CATALOG_COMMIT);
+}
+
+int test_load_live_view_look(void)
+{
+    return boot_import(123, 1);
 }
 
 static int hot_import(uint32_t digest, unsigned slots, unsigned grid, int marker)
@@ -771,6 +776,118 @@ def test_bw_copies():
     print("PASS: BW/SE/Sunset style normalization stays coherent across preview/still aliases, secondary copies and stage-6 flags")
 
 
+def test_live_view_off():
+    stock = KernelReplay(dynamic_chroma=True, patched=False)
+    patched = KernelReplay(dynamic_chroma=True)
+    assert patched.call("test_load_live_view_look") == 0
+    neutral = (10 << 24) | sum(9 << shift for shift in (0, 5, 10, 15))
+    matrix = struct.pack("<9h", 1031, -10, 3, 8, 1007, 9, -6, 7, 1023)
+    chroma = struct.pack("<24h", -1, 2, -3, 4, 126, 129, 130, 125, *range(16))
+    native_grid = struct.pack("<405I", *([0x00020703] * 405))
+
+    def capture_frames(replay):
+        u = replay.u
+        c, b, root, task, b0, desc, cache, table, compact, grid, isp = (
+            replay.SCRATCH + offset for offset in
+            (0, 0x20, 0x100, 0x400, 0x800, 0x900, 0xA00, 0xB00, 0xC00, 0x4000, 0x5000)
+        )
+        u.mem_write(c, struct.pack("<2I", root, task))
+        u.mem_write(b, struct.pack("<5I", b0, 0, 0, desc, cache))
+        u.mem_write(b0, struct.pack("<I", task))
+        u.mem_write(grid, native_grid)
+        u.mem_write(isp, bytes(1620))
+        reader_context = None
+        coord_return = RETURN_PC + 4
+        matrix_indices = (0, 3, 6, 1, 4, 7, 2, 5, 8)
+        transposed = struct.pack("<9h", *(struct.unpack("<9h", matrix)[i] for i in matrix_indices))
+
+        # Supply native stage inputs and capture their outputs at the patched
+        # coordinator's boundaries. Run the reader gate itself with its native
+        # frame layout so the regression checks all 24 coefficients.
+        def stage(uc, address, size, _):
+            nonlocal reader_context
+            lr = uc.reg_read(UC_ARM_REG_LR)
+            if address == 0x63B02F4C:
+                uc.mem_write(desc, bytes(11))
+            elif address == 0x63B00AA4:
+                reader_context = uc.context_save()
+                sp = uc.reg_read(UC_ARM_REG_SP) - 440
+                uc.mem_write(sp + 132, struct.pack("<I", 0x63B00C97))
+                uc.mem_write(sp + 436, struct.pack("<I", lr))
+                for reg, value in ((UC_ARM_REG_SP, sp), (UC_ARM_REG_R0, table),
+                                   (UC_ARM_REG_R1, 4), (UC_ARM_REG_R2, c), (UC_ARM_REG_R4, 0)):
+                    uc.reg_write(reg, value)
+                uc.reg_write(UC_ARM_REG_PC, 0x63B0085F)
+                return
+            elif address == 0x63B03FB8:
+                uc.mem_write(uc.reg_read(UC_ARM_REG_R0), chroma)
+            elif address == 0x63B024B4:
+                uc.mem_write(uc.reg_read(UC_ARM_REG_R0), bytes(16))
+            elif address == 0x63B0086A:
+                uc.mem_write(desc + 0x36, bytes(uc.mem_read(table, 16)))
+                uc.context_restore(reader_context)
+                lr = uc.reg_read(UC_ARM_REG_LR)
+            elif address == 0x63B01A04:
+                uc.mem_write(desc + 0x50, matrix)
+                uc.mem_write(task + 0xAE, transposed)
+            elif address == 0x63E278D0:
+                uc.reg_write(UC_ARM_REG_R0, isp)
+            elif address == 0x63D122BC:
+                source = replay.word(uc.reg_read(UC_ARM_REG_R1) + 4)
+                uc.mem_write(isp, bytes(uc.mem_read(source, 1620)))
+            uc.reg_write(UC_ARM_REG_PC, lr)
+
+        for address in (0x63B02F4C, 0x63B00AA4, 0x63B03FB8, 0x63B024B4, 0x63B0086A,
+                        0x63B01A04, 0x63AFF918, 0x63AFFC98, 0x63B02268,
+                        0x63D94B64, 0x63E278D0, 0x63D121DC, 0x63D122BC):
+            u.hook_add(UC_HOOK_CODE, stage, begin=address, end=address)
+
+        def frame(dest_index=0, *, native_pointer=False, enabled=False, pp=0, pe=0):
+            rc, gamma, axis = replay.gamma_result(*replay.gamma_call(pp=pp, pe=pe))
+            assert rc == 0
+            dest = compact + 0x100 + 0x20 * dest_index
+            u.mem_write(compact + 0xAC, struct.pack("<IB", grid if native_pointer else 0, enabled))
+            sp = 0x700FFFF0
+            for address, end, args in (
+                (0x63DE8740, coord_return, (c, b)),
+                (0x63DEC4A8, RETURN_PC, (dest, compact)),
+                # Execute the actual LiveView consumer's pointer/enable checks.
+                (0x63C2F28C, 0x63C2F338, (0, 0, root, dest)),
+            ):
+                u.mem_write(sp, bytes(8))
+                u.reg_write(UC_ARM_REG_SP, sp)
+                u.reg_write(UC_ARM_REG_LR, end | 1)
+                for reg, value in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), args):
+                    u.reg_write(reg, value)
+                u.emu_start(address | 1, end, count=50000)
+                assert u.reg_read(UC_ARM_REG_PC) == end, hex(address)
+            return (bytes(u.mem_read(desc + 0x50, 18)), bytes(u.mem_read(task + 0xAE, 18)),
+                    bytes(u.mem_read(table, 48)), bytes(u.mem_read(desc + 0x36, 16)),
+                    (gamma, axis), bytes(u.mem_read(isp, 1620)))
+
+        return frame
+
+    native = capture_frames(stock)
+    live = capture_frames(patched)
+    baseline = native()
+    channels = ("matrix", "task matrix", "24-coefficient chroma", "output chroma",
+                "EC Gamma and axis", "grid")
+    for dest_index, pp, pe, native_pointer in ((1, 0, 0, False), (0, 0, 0, True),
+                                              (2, 1, 0, False), (3, 0, 1, False)):
+        mode = dict(pp=pp, pe=pe, native_pointer=native_pointer)
+        assert patched.call("zvc_write_hook", 0x7E5D, neutral, 1) == 0
+        styled = live()
+        for channel, actual, expected in zip(channels, styled, baseline):
+            assert actual != expected, (channel, "strong LUT did not change the output")
+        if not (pp or pe):
+            assert patched.call("zvc_write_hook", 0x7E5D, neutral, 0) == 0
+        for index in (dest_index, dest_index + 4):
+            for channel, actual, expected in zip(channels, live(index, **mode), native(**mode)):
+                assert actual == expected, (channel, mode, index)
+        assert live(dest_index, native_pointer=True, enabled=True, pp=pp, pe=pe)[-1] == native_grid
+    print("PASS: strong LUT to Off/PP/PE restores LiveView matrix, 24-coefficient chroma, EC Gamma and 1620-byte grid on the first handoff")
+
+
 def test():
     elf, _ = build_kernel_elf()
     assert (result := call(elf)) == 0, f"kernel C check at line {result}"
@@ -795,6 +912,7 @@ def test():
     test_ec_gamma()
     test_style_copy()
     test_bw_copies()
+    test_live_view_off()
 
 
 if __name__ == "__main__":
