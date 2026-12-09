@@ -9,6 +9,7 @@
 #include "zvc_lang.h"
 #include "../zvc_boot/zvc_guard.h"
 #include "../zvc_boot/sd_update.h"
+#include "../zvc_boot/pack_store.h"
 
 #define NAME_TITLE    0x0204E0DEu  /* 原厂: 自定义 / Custom (原 0x0204E95B 为空槽) */
 #define STOCK_TITLE   0x0204E0E7u  /* 创意风格 */
@@ -471,26 +472,12 @@ static int read_previous_config(u32 path, uint8_t *buf, u32 max)
     return failed ? -5 : (int)done;
 }
 
-int lv_save_config(u32 sel, const LvState *state)
+static int save_config(u32 sel, const LvState *state, int remember)
 {
     ZvcConfigState cfg;
     const u32 tmp = (u32)"/setting/zvc/zvc.cfg.new";
     const u32 dst = (u32)"/setting/zvc/zvc.cfg";
-    for (u32 i = 0; i < ZVC_LOOK_ID_BYTES; i++)
-        cfg.selected_id[i] = state->look_ids[sel][i];
-    for (u32 slot = 1; slot < NUM_SLOTS; slot++) {
-        for (u32 i = 0; i < ZVC_LOOK_ID_BYTES; i++)
-            cfg.looks[slot - 1].id[i] = state->look_ids[slot][i];
-        cfg.looks[slot - 1].adjust = state->adjust[slot];
-        cfg.sharpness[slot - 1] = state->sharpness[slot];
-    }
-    cfg.flags = state->shortcut_enabled ? ZVC_CFG_LUT_SHORTCUT : 0u;
-    cfg.native_sharpness = 0;
-    if (sel != 0u && zvc_sharpness_valid(state->native_sharpness)) {
-        cfg.flags |= ZVC_CFG_NATIVE_SHARPNESS;
-        cfg.native_sharpness = (int8_t)state->native_sharpness;
-    }
-    zvc_cfg_seal(&cfg);
+    zvc_config_from_view(&cfg, state, sel);
 
     uint8_t previous[sizeof(cfg) + 1u];
     int old_size = read_previous_config(dst, previous, sizeof(previous));
@@ -504,9 +491,10 @@ int lv_save_config(u32 sel, const LvState *state)
     int rc = -5;
     if (!lv_sc3(118u, (u32)dir, 0, 0) && !write_config_temp(tmp, &cfg, sizeof(cfg)) &&
         !lv_sc3(38u, tmp, dst, 0)) {
-        if (!lv_sc3(118u, (u32)dir, 0, 0)) {
-            rc = 0;
-        } else {
+        rc = (int)lv_sc3(118u, (u32)dir, 0, 0);
+        if (!rc && remember)
+            rc = zvc_remember_adjustments(state, sel);
+        if (rc) {
             /* If the last durability check fails, compensate before reporting
              * failure. Never restore a truncated copy of an oversize file. */
             int restored = -5;
@@ -522,6 +510,11 @@ int lv_save_config(u32 sel, const LvState *state)
     if (rc)
         lv_sc3(10u, tmp, 0, 0);
     return rc;
+}
+
+int lv_save_config(u32 sel, const LvState *state)
+{
+    return save_config(sel, state, 0);
 }
 
 /* Called only from the native settings value renderer, with its live button. */
@@ -544,6 +537,12 @@ void lv_settings_value(u32 button, u32 resid, void (*native)(u32, u32))
         set_dir(button + 0x7C8u, zvc_sd_lang_text(ZVC_TXT_LUT_SHORTCUT));
         return;
     }
+    if (resid == ZVC_MANAGE_VALUE_RESID) {
+        native(button, NAME_OFF);
+        set_dir(button + 0x7C8u, zvc_sd_lang_text(ZVC_TXT_MENU_MANAGE));
+        set_dir(button + 0xB60u, zvc_current_pack_label());
+        return;
+    }
     native(button, (resid == ZVC_DYNAMIC_VALUE_RESID && (!sel || sel >= g_lv.num_slots)) ? NAME_OFF : resid);
     const char *text = 0;
     if (resid == ZVC_SD_VALUE_RESID) {
@@ -558,7 +557,7 @@ void lv_settings_value(u32 button, u32 resid, void (*native)(u32, u32))
         set_dir(button + 0xB60u, text);
 }
 
-static void sync_da_menu_sel(u32 sel) {
+void lv_sync_da_menu_sel(u32 sel) {
     if (sel >= NUM_SLOTS) sel = 0u;
     u32 da_ctx = *(volatile u32 *)&lv_da_ctx_addr;
     u32 option = sel ? 1 : 0;
@@ -578,11 +577,12 @@ static int commit_preview(void)
     u32 sel = g_lv.preview_sel;
     if (sel >= g_lv.num_slots || apply_selection(sel, g_lv.adjust[sel]))
         return -1;
-    g_lv.last_error = lv_save_config(sel, &g_lv);
+    g_lv.last_error = save_config(sel, &g_lv, 1);
     if (g_lv.last_error)
         return -1;
     g_lv.saved_sel = sel;
-    sync_da_menu_sel(sel);
+    zvc_remember_pack_selection(&g_lv);
+    lv_sync_da_menu_sel(sel);
     return 0;
 }
 

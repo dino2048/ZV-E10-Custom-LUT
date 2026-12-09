@@ -3,10 +3,12 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -290,6 +292,31 @@ class FastUploadTest(unittest.TestCase):
         run.assert_not_called()
         self.assertTrue(any("printf %s" in call.args[0]
                             for call in shell.call_args_list))
+
+
+    def test_v2_upgrade_preserves_valid_active_pack_and_crc_memory(self):
+        camera = MemoryCamera()
+        path = f"{DEVICE_DIR}/{BUNDLE}"
+        data = camera.bundled[BUNDLE]
+        # A valid single-look pack differs from the bundled 18-look catalog.
+        body = data[:12] + struct.pack("<I", 1) + data[16:20 + 2204]
+        camera.files[path] = body + struct.pack("<I", zlib.crc32(body))
+        memory = f"{DEVICE_DIR}/look_adj.bin"
+        camera.files[memory] = b"saved adjustment data"
+        install(camera, camera.bundled)
+        self.assertNotIn(path, camera.promotions)
+        self.assertEqual(camera.files[memory], b"saved adjustment data")
+
+    def test_explicit_replacement_updates_named_stored_pack(self):
+        camera = MemoryCamera()
+        active = f"{DEVICE_DIR}/{BUNDLE}"
+        stored = f"{DEVICE_DIR}/packs/My Look.bin"
+        camera.files[f"{DEVICE_DIR}/last-sd-lut"] = b"My Look.bin"
+        camera.files[active] = camera.files[stored] = b"old look"
+        install(camera, camera.bundled, replace_bundle=True)
+        self.assertEqual(camera.files[active], camera.bundled[BUNDLE])
+        self.assertEqual(camera.files[stored], camera.bundled[BUNDLE])
+        self.assertIn(b"old look", [v for k, v in camera.files.items() if k.endswith("/stored-pack.bin")])
 
 
 if __name__ == "__main__":

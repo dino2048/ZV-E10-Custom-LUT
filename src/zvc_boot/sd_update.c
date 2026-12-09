@@ -1,32 +1,13 @@
 /* Runs on the same UI thread as the existing custom LUT actions. */
 #include "sd_update.h"
-#include "look_bundle.h"
-#include "zvc_guard.h"
+#include "pack_store.h"
 #include "../lut_view/zvc_lang.h"
 
-static inline long sd_call(long n, long a, long b, long c, long d, long e)
-{
-    register long r0 __asm__("r0") = a;
-    register long r1 __asm__("r1") = b;
-    register long r2 __asm__("r2") = c;
-    register long r3 __asm__("r3") = d;
-    register long r4 __asm__("r4") = e;
-    register long r7 __asm__("r7") = n;
-    __asm__ volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r7) : "memory");
-    return r0;
-}
-
-#define CALL(n, a, b, c) sd_call((n), (long)(a), (long)(b), (long)(c), 0, 0)
-#define O_NONBLOCK 0x800
-#define O_DIRECTORY 0x4000 /* ARM EABI */
-#define O_NOFOLLOW 0x8000
-#define O_NOATIME 0x40000
+#define CALL PACK_CALL
 #define SD_DIRECTORY (O_DIRECTORY | O_NOFOLLOW | O_NOATIME)
 #define SD_MOUNT "/tmp/zvc-sd"
 #define SD_DEVICE "/dev/mmca1"
-#define LOOK_TMP ZVC_LOOK_PATH ".tmp"
-#define CONFIG_PATH "/setting/zvc/zvc.cfg"
-#define CONFIG_TMP CONFIG_PATH ".new"
+#define CONFIG_TMP ZVC_CONFIG_PATH ".new"
 
 __attribute__((visibility("hidden"))) ZvcUiBinding zvc_ui_binding = {ZVC_UI_ABI};
 
@@ -42,34 +23,12 @@ __attribute__((visibility("hidden")))
 const char *zvc_sd_lang_text(u32 id)
 {
     int mode = ui_lang_mode();
+    if (id == ZVC_TXT_SD_TITLE)
+        id = ZVC_TXT_MENU_SD;
     switch (id) {
-    case ZVC_TXT_HIGHLIGHTS:
-        return zvc_lang_pick(mode, "高光", "高光", "Highlights");
-    case ZVC_TXT_FADE:
-        return zvc_lang_pick(mode, "褪色", "褪色", "Fade");
-    case ZVC_TXT_STRENGTH:
-        return zvc_lang_pick(mode, "强度", "強度", "Strength");
-    case ZVC_TXT_MENU_SD:
-    case ZVC_TXT_SD_TITLE:
-        return zvc_lang_pick(mode, "从SD卡导入LUT", "從SD卡匯入LUT", "Import LUT from SD");
-    case ZVC_TXT_MENU_LUT:
-        return zvc_lang_pick(mode, "自定义 LUT", "自訂 LUT", "Custom LUT");
-    case ZVC_TXT_LUT_SHORTCUT:
-        return zvc_lang_pick(mode, "自定义键启动LUT", "自訂鍵啟動LUT", "Custom Key LUT");
-    case ZVC_TXT_KEY_LUT_ON:
-        return zvc_lang_pick(mode, "开 (绑定创意风格)",
-                             "開 (綁定創意風格)", "On (Creative Style key)");
-    case ZVC_TXT_NEEDS_24:
-        return zvc_lang_pick(mode, "LUT 格式过旧，需 24 项系数",
-                             "LUT 格式過舊，需 24 項係數", "LUT needs 24 coefficients");
-    case ZVC_TXT_GRID_FULL:
-        return zvc_lang_pick(mode, "网格缓冲已满，重启相机后可继续导入",
-                             "網格緩衝已滿，重新啟動相機後可繼續匯入", "Grid buffer full; restart camera");
-    case ZVC_TXT_NO_BUNDLE:
-        return zvc_lang_pick(mode, "未找到可导入的 24 项滤镜包",
-                             "未找到可匯入的 24 項濾鏡包", "No 24-coef bundle found");
-    case ZVC_TXT_CANCEL:
-        return zvc_lang_pick(mode, "取消", "取消", "Cancel");
+#define PACK_TEXT(id, cn, tw, en) case ZVC_TXT_##id: return zvc_lang_pick(mode, cn, tw, en);
+    ZVC_UI_STRINGS(PACK_TEXT)
+#undef PACK_TEXT
     default:
         return "";
     }
@@ -83,38 +42,12 @@ static struct {
     uint8_t previous[BUNDLE_MAX];
 } preview;
 
-static int read_all(long fd, uint8_t *buf, u32 limit)
-{
-    if (fd < 0)
-        return (int)fd;
-    u32 total = 0;
-    long n = 0;
-    while (total < limit) {
-        n = CALL(3, fd, buf + total, limit - total);
-        if (n == -4)
-            continue;
-        if (n <= 0)
-            break;
-        total += (u32)n;
-    }
-    if (total == limit) {
-        uint8_t extra;
-        do {
-            n = CALL(3, fd, &extra, 1);
-        } while (n == -4);
-        if (n > 0)
-            n = -27;
-    }
-    long closed = CALL(6, fd, 0, 0);
-    return n < 0 ? (int)n : closed < 0 ? (int)closed : (int)total;
-}
-
 static int sd_mount_path(char path[256])
 {
     /* A service may already have mounted mmca1. Only accept the SD
      * partition, never an eMMC /dev/mmcca* volume or an arbitrary mount. */
     char mounts[8192];
-    int n = read_all(CALL(5, "/proc/mounts", 0, 0), (uint8_t *)mounts, sizeof(mounts));
+    int n = zvc_read_all(CALL(5, "/proc/mounts", 0, 0), (uint8_t *)mounts, sizeof(mounts));
     if (n < 0)
         return n;
     for (int start = 0, end = 0; end < n; start = ++end) {
@@ -150,7 +83,7 @@ static long pread_at(long fd, void *buf, u32 len, uint64_t off)
 {
     /* ARM EABI _llseek(fd, hi, lo, &res, SEEK_SET=0) = syscall 140 */
     uint64_t res = 0;
-    long r = sd_call(140, fd, (long)(off >> 32), (long)(off & 0xffffffffu), (long)&res, 0);
+    long r = pack_call(140, fd, (long)(off >> 32), (long)(off & 0xffffffffu), (long)&res, 0);
     if (r < 0)
         return r;
     u32 done = 0;
@@ -163,153 +96,75 @@ static long pread_at(long fd, void *buf, u32 len, uint64_t off)
     return (long)done;
 }
 
-#define MAX_PACKS 12u
-#define NAME_BYTES 766u /* exFAT maximum: 255 UTF-16 code units */
-#define SD_LABEL_BASE 0x5A560100u
-#define SD_LABEL_ERROR (SD_LABEL_BASE + MAX_PACKS)
+#define NAME_BYTES ZVC_PACK_NAME_BYTES
 
-static char names[MAX_PACKS][NAME_BYTES];
-static u32 pack_count;
-static u32 total_valid_packs;
-static u32 selected_pack;
-static u32 has_selected_pack;
-static char last_pack_name[NAME_BYTES];
-static u32 active_pack_size, active_pack_crc;
-static int last_pack_matches;
-#define LAST_PACK_PATH "/setting/zvc/last-sd-lut"
-#define LAST_PACK_TMP "/setting/zvc/.last-sd-lut.new"
+typedef char PackName[NAME_BYTES];
+static PackName initial_names[ZVC_PACK_LIMIT];
+static PackName *names = initial_names;
+static u32 name_capacity = ZVC_PACK_LIMIT, pack_count;
+static char current_name[NAME_BYTES];
+static int current_name_loaded;
+
+const char *zvc_current_pack_label(void)
+{
+    if (!current_name_loaded) {
+        zvc_active_name(current_name);
+        current_name_loaded = 1;
+    }
+    return current_name;
+}
 
 static int same_name(const char *a, const char *b)
 {
     while (*a && *a == *b) {
-        a++;
-        b++;
+        ++a;
+        ++b;
     }
     return *a == *b;
 }
 
 static int is_bundle(const char *name, uint64_t size)
 {
-    if (!name[0] || name[0] == '.')
+    return size >= BUNDLE_HEADER + BUNDLE_ENTRY + 4 && size <= BUNDLE_MAX &&
+           zvc_pack_name_valid(name);
+}
+
+static void *alloc_pages(u32 size)
+{
+    register long r0 __asm__("r0") = 0;
+    register long r1 __asm__("r1") = size;
+    register long r2 __asm__("r2") = 3;
+    register long r3 __asm__("r3") = 0x22; /* MAP_PRIVATE | MAP_ANONYMOUS */
+    register long r4 __asm__("r4") = -1;
+    register long r5 __asm__("r5") = 0;
+    register long r7 __asm__("r7") = 192; /* mmap2 */
+    __asm__ volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5), "r"(r7) : "memory");
+    return (u32)r0 >= (u32)-4095 ? 0 : (void *)r0;
+}
+
+static int add_pack(const char *name, int size)
+{
+    if (zvc_validate_pack(preview.bytes, size))
         return 0;
-    if (size < BUNDLE_HEADER + BUNDLE_ENTRY + 4 || size > BUNDLE_MAX)
-        return 0;
-    u32 len = 0;
-    while (name[len])
-        len++;
-    return len > 4 && name[len - 4] == '.' &&
-           (name[len - 3] | 32) == 'b' && (name[len - 2] | 32) == 'i' &&
-           (name[len - 1] | 32) == 'n';
-}
-
-static int is_ascii_digit(unsigned char c)
-{
-    return c >= '0' && c <= '9';
-}
-
-static unsigned char fold_ascii_lower(unsigned char c)
-{
-    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + 32u) : c;
-}
-
-/* Natural sort (numeric runs by value) + case-insensitive ASCII + unsigned UTF-8 byte order. */
-static int compare_pack_name(const char *a, const char *b)
-{
-    const unsigned char *pa = (const unsigned char *)a;
-    const unsigned char *pb = (const unsigned char *)b;
-    while (*pa && *pb) {
-        if (is_ascii_digit(*pa) && is_ascii_digit(*pb)) {
-            const unsigned char *za = pa, *zb = pb;
-            while (*pa == '0') pa++;
-            while (*pb == '0') pb++;
-            const unsigned char *da = pa, *db = pb;
-            while (is_ascii_digit(*pa)) pa++;
-            while (is_ascii_digit(*pb)) pb++;
-            u32 la = (u32)(pa - da), lb = (u32)(pb - db);
-            if (la != lb)
-                return la < lb ? -1 : 1;
-            for (u32 i = 0; i < la; ++i) {
-                if (da[i] != db[i])
-                    return da[i] < db[i] ? -1 : 1;
-            }
-            u32 zla = (u32)(da - za), zlb = (u32)(db - zb);
-            if (zla != zlb)
-                return zla < zlb ? -1 : 1;
-            continue;
-        }
-        unsigned char ca = fold_ascii_lower(*pa);
-        unsigned char cb = fold_ascii_lower(*pb);
-        if (ca != cb)
-            return ca < cb ? -1 : 1;
-        pa++;
-        pb++;
+    if (pack_count == name_capacity) {
+        if (name_capacity > 0x7fffffffu / (2u * sizeof(PackName)))
+            return -12;
+        PackName *bigger = alloc_pages(2u * name_capacity * sizeof(PackName));
+        if (!bigger)
+            return -12;
+        zvc_copy(bigger, names, pack_count * sizeof(PackName));
+        if (names != initial_names)
+            CALL(91, names, name_capacity * sizeof(PackName), 0);
+        names = bigger;
+        name_capacity *= 2;
     }
-    if (*pa != *pb)
-        return *pa < *pb ? -1 : 1;
-    /* Final case-sensitive unsigned tiebreak for deterministic ordering. */
-    pa = (const unsigned char *)a;
-    pb = (const unsigned char *)b;
-    while (*pa && *pa == *pb) {
-        pa++;
-        pb++;
-    }
-    return (int)*pa - (int)*pb;
-}
-
-static int can_enter_list(const char *name)
-{
-    return pack_count < MAX_PACKS || compare_pack_name(name, names[MAX_PACKS - 1]) < 0;
-}
-
-static void add_pack(const char *name, int size)
-{
-    u32 digest;
-    if (zvc_parse_bundle(preview.bytes, size, &preview.next, &digest))
-        return;
-    total_valid_packs++;
-    if (!can_enter_list(name))
-        return;
-    /* Equal-length CRC-sealed entries can give distinct bundles the same
-     * trailing CRC. Confirm the bytes before marking the active bundle. */
-    if ((u32)size == active_pack_size && digest == active_pack_crc && same_name(name, last_pack_name))
-        last_pack_matches = zvc_bytes_equal(preview.bytes, preview.previous, (u32)size);
-    u32 i = pack_count < MAX_PACKS ? pack_count++ : MAX_PACKS - 1;
-    while (i && compare_pack_name(name, names[i - 1]) < 0) {
-        zvc_copy(names[i], names[i - 1], NAME_BYTES);
+    u32 i = pack_count++;
+    while (i && zvc_pack_compare(name, names[i - 1]) < 0) {
+        zvc_copy(names[i], names[i - 1], zvc_name_length(names[i - 1]) + 1);
         --i;
     }
-    char *dest = names[i];
-    do { *dest++ = *name; } while (*name++);
-}
-
-static void read_last_pack_reference(void)
-{
-    last_pack_matches = 0;
-    active_pack_size = 0;
-    int n = read_all(CALL(5, LAST_PACK_PATH, O_NOFOLLOW, 0),
-                     (uint8_t *)last_pack_name, sizeof(last_pack_name));
-    if (n <= 0 || n >= (int)sizeof(last_pack_name))
-        return;
-    last_pack_name[n] = 0;
-    int size = read_all(CALL(5, ZVC_LOOK_PATH, O_NOFOLLOW, 0), preview.previous, sizeof(preview.previous));
-    if (size < 0 || !zvc_bundle_stride(preview.previous, (u32)size))
-        return;
-    active_pack_crc = zvc_le32(preview.previous + size - 4);
-    if (zvc_crc32(preview.previous, (u32)size - 4) == active_pack_crc)
-        active_pack_size = (u32)size;
-}
-
-static void locate_last_pack(void)
-{
-    if (!last_pack_matches)
-        return;
-    for (u32 i = 0; i < pack_count; ++i) {
-        if (same_name(names[i], last_pack_name)) {
-            selected_pack = i;
-            has_selected_pack = 1;
-            break;
-        }
-    }
+    zvc_copy(names[i], name, zvc_name_length(name) + 1);
+    return 0;
 }
 
 typedef struct {
@@ -380,8 +235,9 @@ static int walk_exfat(const Exfat *fs, ExfatEntry dir, ExfatVisit visit, void *a
     ExfatEntry entry;
     u32 state = 0, len = 0, got = 0, remain = 0;
     u32 n = dir.cluster;
+    u32 checkpoint = n, window = 1, steps = 0;
     uint64_t left = dir.size;
-    for (u32 seen = 0; seen < 64 && left && valid_cluster(fs, n); seen++) {
+    while (left && valid_cluster(fs, n)) {
         u32 bytes = left < fs->cluster_size ? (u32)left : fs->cluster_size;
         uint64_t base = cluster_offset(fs, n);
         for (u32 off = 0; off + sizeof(sector) <= bytes; off += sizeof(sector)) {
@@ -420,8 +276,16 @@ static int walk_exfat(const Exfat *fs, ExfatEntry dir, ExfatVisit visit, void *a
             }
         }
         left -= bytes;
-        if (left)
+        if (left) {
             n = advance_cluster(fs, n, dir.contiguous);
+            if (n == checkpoint)
+                return -5;
+            if (++steps == window) {
+                checkpoint = n;
+                window <<= 1;
+                steps = 0;
+            }
+        }
     }
     return 0;
 }
@@ -455,9 +319,7 @@ static int visit_exfat_pack(const Exfat *fs, const ExfatEntry *entry, const char
     }
     if (selected)
         return done == size ? (int)size : -5;
-    if (done == size)
-        add_pack(name, (int)size);
-    return 0;
+    return done == size ? add_pack(name, (int)size) : 0;
 }
 
 static int read_raw_exfat(const char *selected)
@@ -494,21 +356,11 @@ done:
     return rc;
 }
 
-static long open_pack(long dir, const char *name)
+static int scan_pack(long dir, const char *name, void *arg)
 {
-    return sd_call(322, dir, (long)name, O_NOFOLLOW | O_NOATIME | O_NONBLOCK, 0, 0);
-}
-
-static void check_mounted_pack(long dir, const char *name)
-{
-    long fd = open_pack(dir, name);
-    if (fd < 0)
-        return;
-    uint64_t size;
-    if (!sd_call(140, fd, 0, 0, (long)&size, 2) && is_bundle(name, size) &&
-        pread_at(fd, preview.bytes, (u32)size, 0) == size)
-        add_pack(name, (int)size);
-    CALL(6, fd, 0, 0);
+    if (arg && same_name(name, arg))
+        return 0;
+    return add_pack(name, zvc_read_pack(dir, name, preview.bytes));
 }
 
 static int mounted_bundle(const char *path, const char *selected)
@@ -516,45 +368,11 @@ static int mounted_bundle(const char *path, const char *selected)
     long root = CALL(5, path, SD_DIRECTORY, 0);
     if (root < 0)
         return (int)root;
-    long dir = sd_call(322, root, (long)"ZVC", SD_DIRECTORY, 0, 0);
+    long dir = pack_call(322, root, (long)"ZVC", SD_DIRECTORY, 0, 0);
     CALL(6, root, 0, 0);
     if (dir < 0)
         return (int)dir;
-    int rc = 0;
-    if (selected) {
-        rc = read_all(open_pack(dir, selected), preview.bytes, BUNDLE_MAX);
-    } else {
-        uint8_t buf[1024];
-        for (;;) {
-            long n = CALL(217, dir, buf, sizeof(buf));
-            if (n == -4)
-                continue;
-            if (n <= 0) {
-                rc = (int)n;
-                break;
-            }
-            for (long off = 0; off + 20 <= n;) {
-                u32 len = buf[off + 16] | (u32)buf[off + 17] << 8;
-                if (len < 20 || off + len > n) {
-                    rc = -5;
-                    break;
-                }
-                const uint8_t *name = buf + off + 19;
-                u32 cap = len - 19;
-                u32 size = 0;
-                while (size < cap && name[size])
-                    size++;
-                uint8_t type = buf[off + 18]; /* DT_REG or DT_UNKNOWN */
-                if ((type == 8 || !type) && size < cap && size < NAME_BYTES &&
-                    !zvc_entry_text(name, size + 1, 0) &&
-                    is_bundle((const char *)name, BUNDLE_MAX))
-                    check_mounted_pack(dir, (const char *)name);
-                off += len;
-            }
-            if (rc)
-                break;
-        }
-    }
+    int rc = selected ? zvc_read_pack(dir, selected, preview.bytes) : zvc_walk_dir(dir, scan_pack, 0);
     CALL(6, dir, 0, 0);
     return rc;
 }
@@ -574,7 +392,7 @@ static int sd_bundle(const char *selected)
     if (rc < 0)
         return rc;
     const long flags = 1 | 2 | 4 | 8 | 1024; /* ro,nosuid,nodev,noexec,noatime */
-    rc = (int)sd_call(21, (long)SD_DEVICE, (long)SD_MOUNT, (long)"vfat", flags, (long)"utf8=1");
+    rc = (int)pack_call(21, (long)SD_DEVICE, (long)SD_MOUNT, (long)"vfat", flags, (long)"utf8=1");
     if (!rc) {
         rc = mounted_bundle(SD_MOUNT, selected);
         if (CALL(52, SD_MOUNT, 2, 0))
@@ -582,31 +400,6 @@ static int sd_bundle(const char *selected)
     }
     CALL(40, SD_MOUNT, 0, 0);
     return rc;
-}
-
-static int replace_file(const char *path, const char *tmp, const uint8_t *bytes, u32 size)
-{
-    long removed = CALL(10, tmp, 0, 0);
-    if (removed && removed != -2)
-        return (int)removed;
-    long fd = CALL(5, tmp, 1 | 0x40 | 0x80 | O_NOFOLLOW, 0600);
-    if (fd < 0)
-        return (int)fd;
-    u32 done = 0;
-    while (done < size) {
-        long n = CALL(4, fd, bytes + done, size - done);
-        if (n == -4)
-            continue;
-        if (n <= 0)
-            break;
-        done += (u32)n;
-    }
-    int failed = done != size || CALL(118, fd, 0, 0);
-    failed |= CALL(6, fd, 0, 0) != 0;
-    if (!failed && !CALL(38, tmp, path, 0))
-        return 0;
-    CALL(10, tmp, 0, 0);
-    return -5;
 }
 
 static int sync_install(long dir)
@@ -632,13 +425,20 @@ static long bridge(u32 fd, uintptr_t arg, u32 command)
     return rc;
 }
 
-static int install(const char *name)
+static int restore_file(const char *path, const char *tmp, const void *bytes, int size)
 {
-    long dir = CALL(5, "/setting/zvc", O_DIRECTORY | O_NOFOLLOW, 0);
+    if (size != -2)
+        return zvc_replace_file(path, tmp, bytes, (u32)size);
+    int rc = (int)CALL(10, path, 0, 0);
+    return rc == -2 ? 0 : rc;
+}
+
+static int activate(const char *name)
+{
+    long dir = CALL(5, ZVC_SETTINGS, O_DIRECTORY | O_NOFOLLOW, 0);
     if (dir < 0)
         return (int)dir;
-    long fd = CALL(5, ZVC_LOOK_PATH, O_NOFOLLOW, 0);
-    int old_size = read_all(fd, preview.previous, BUNDLE_MAX);
+    int old_size = zvc_read_all(CALL(5, ZVC_LOOK_PATH, O_NOFOLLOW, 0), preview.previous, BUNDLE_MAX);
     int rc = -22;
     if (old_size < (int)(BUNDLE_HEADER + 4))
         goto done;
@@ -646,11 +446,9 @@ static int install(const char *name)
     if (zvc_crc32(preview.previous, (u32)old_size - 4) != old_crc)
         goto done;
 
-    /* Save the prior configuration for rollback if staging the reset or
-     * publishing the new catalog fails. */
     uint8_t old_config[sizeof(ZvcConfigState)];
-    int old_config_size = read_all(CALL(5, CONFIG_PATH, O_NOFOLLOW, 0),
-                                   old_config, sizeof(old_config));
+    int old_config_size = zvc_read_all(CALL(5, ZVC_CONFIG_PATH, O_NOFOLLOW, 0),
+                                      old_config, sizeof(old_config));
     if (old_config_size < 0 && old_config_size != -2) {
         rc = old_config_size;
         goto done;
@@ -658,55 +456,123 @@ static int install(const char *name)
     LvState *next = &preview.next;
     next->shortcut_enabled = g_lv.shortcut_enabled;
     next->sharpness[0] = ZVC_SHARPNESS_NATIVE;
-    for (u32 i = 1; i < next->num_slots; i++)
-        next->adjust[i] = (ZvcLookAdjust){.strength10 = 10};
+    next->native_sharpness = ZVC_SHARPNESS_NATIVE;
+    zvc_restore_adjustments(next, 0, 0);
+    u32 selected = g_lv.num_slots > 1 && g_lv.pack_fingerprint == next->pack_fingerprint
+                 ? g_lv.saved_sel : zvc_recall_pack_selection(next);
+    if (selected >= next->num_slots)
+        selected = 0;
+    next->saved_sel = next->preview_sel = selected;
+
     u32 count = next->num_slots - 1;
     rc = (int)bridge(ZVC_FD_CATALOG, old_crc, ZVC_CATALOG_HOT_BEGIN + count);
     if (rc)
         goto done;
-    rc = replace_file(ZVC_LOOK_PATH, LOOK_TMP, preview.bytes, (u32)preview.size);
-    if (rc)
-        goto abort;
-    rc = sync_install(dir);
     for (u32 i = 0; !rc && i < count; i++) {
         ZvcLookSlotPacket24 pkt;
         u32 packet_size = zvc_bundle_packet(preview.bytes, i, &pkt);
         rc = (int)bridge(ZVC_FD_LOAD, (uintptr_t)&pkt, packet_size);
     }
     if (!rc)
-        rc = (int)bridge(ZVC_FD_CATALOG, zvc_pack_adjust(next->adjust[0]), ZVC_CATALOG_HOT_SELECT);
+        rc = (int)bridge(ZVC_FD_CATALOG, zvc_pack_adjust(next->adjust[selected]),
+                         ZVC_CATALOG_HOT_SELECT + selected);
+    int wrote_pack = 0, wrote_config = 0, wrote_name = 0;
     if (!rc) {
-        rc = lv_save_config(0, next);
-        if (!rc) {
-            rc = (int)bridge(ZVC_FD_CATALOG, preview.digest, ZVC_CATALOG_HOT_COMMIT);
-            if (!rc) {
-                u32 length = 0;
-                while (name[length])
-                    ++length;
-                if (!replace_file(LAST_PACK_PATH, LAST_PACK_TMP, (const uint8_t *)name, length))
-                    CALL(118, dir, 0, 0);
-                goto done;
-            }
-            int restore = old_config_size == -2 ?
-                (int)CALL(10, CONFIG_PATH, 0, 0) :
-                replace_file(CONFIG_PATH, CONFIG_TMP, old_config, (u32)old_config_size);
-            if (restore || sync_install(dir))
-                rc = -117;
-        }
+        rc = zvc_replace_file(ZVC_LOOK_PATH, ZVC_LOOK_TMP, preview.bytes, (u32)preview.size);
+        wrote_pack = !rc;
     }
-    /* A failure after rename requires restoring the exact prior bundle. */
-    if (replace_file(ZVC_LOOK_PATH, LOOK_TMP, preview.previous, (u32)old_size) || sync_install(dir))
-        rc = -117;
-abort:
-    if (bridge(ZVC_FD_CATALOG, 0, ZVC_CATALOG_HOT_ABORT))
-        rc = -117;
+    if (!rc) {
+        rc = lv_save_config(selected, next);
+        wrote_config = !rc;
+    }
+    if (!rc) {
+        rc = zvc_write_active_name(name);
+        wrote_name = !rc;
+    }
+    if (!rc)
+        rc = sync_install(dir);
+    if (!rc)
+        rc = (int)bridge(ZVC_FD_CATALOG, preview.digest, ZVC_CATALOG_HOT_COMMIT);
+    if (rc) {
+        int failed = 0;
+        if (wrote_name)
+            failed |= zvc_write_active_name(zvc_current_pack_label()) != 0;
+        if (wrote_config)
+            failed |= restore_file(ZVC_CONFIG_PATH, CONFIG_TMP, old_config, old_config_size) != 0;
+        if (wrote_pack)
+            failed |= restore_file(ZVC_LOOK_PATH, ZVC_LOOK_TMP, preview.previous, old_size) != 0;
+        failed |= sync_install(dir) != 0;
+        failed |= bridge(ZVC_FD_CATALOG, 0, ZVC_CATALOG_HOT_ABORT) != 0;
+        if (failed)
+            rc = -117;
+        goto done;
+    }
+
+    current_name_loaded = 1;
+    zvc_copy(current_name, name, zvc_name_length(name) + 1);
+    zvc_remember_pack_switch(&g_lv, next);
+    zvc_copy(&g_lv, next, sizeof(g_lv));
+    lv_sync_da_menu_sel(selected);
+    zvc_restore_adjustments(next, 0, 1);
+
 done:
     CALL(6, dir, 0, 0);
     return rc;
 }
 
-/* The SD row starts with the same layout as the other DA nodes. Only its
- * popup-specific vtable methods and temporary children live in preload RAM. */
+static int read_selection(long dir, const char *name)
+{
+    for (u32 i = 0; i < sizeof(preview.next); i++)
+        ((uint8_t *)&preview.next)[i] = 0;
+    preview.size = dir < 0 ? sd_bundle(name) : zvc_read_pack(dir, name, preview.bytes);
+    if (preview.size < 0)
+        return preview.size;
+    int rc = zvc_parse_bundle(preview.bytes, preview.size, &preview.next, &preview.digest);
+    if (!rc)
+        preview.next.pack_fingerprint = zvc_bundle_fingerprint(preview.bytes);
+    return rc;
+}
+
+/* Capacity tracks valid packs only. Keep the prior file for hot-load rollback. */
+static uint8_t prior_stored[BUNDLE_MAX];
+static int count_pack(long dir, const char *name, void *arg)
+{
+    if (!zvc_validate_pack(prior_stored, zvc_read_pack(dir, name, prior_stored)))
+        ++*(u32 *)arg;
+    return 0;
+}
+
+#define STORE_FULL (-122) /* Distinct from the kernel's grid-buffer ENOSPC. */
+
+static int import_pack(long dir, const char *name, u32 *count, int make_active)
+{
+    int rc = read_selection(-1, name);
+    if (rc)
+        return rc;
+    int size = zvc_read_pack(dir, name, prior_stored);
+    int new_pack = zvc_validate_pack(prior_stored, size) != 0;
+    if (new_pack && *count >= ZVC_PACK_LIMIT)
+        return STORE_FULL;
+    if (size < 0 && size != -2)
+        return size;
+    rc = zvc_write_pack(name, preview.bytes, (u32)preview.size);
+    if (rc)
+        return rc;
+    rc = zvc_sync_directory(ZVC_PACK_DIR);
+    if (!rc && (make_active || !zvc_current_pack_label()[0] ||
+                same_name(name, zvc_current_pack_label())))
+        rc = activate(name);
+    if (rc) {
+        int undo = size == -2 ? zvc_delete_pack(name) : zvc_write_pack(name, prior_stored, (u32)size);
+        if (undo || zvc_sync_directory(ZVC_PACK_DIR))
+            rc = -117;
+    } else {
+        *count += (u32)new_pack;
+    }
+    return rc;
+}
+
+/* Use the existing level-two popup only for the custom-key switch. */
 typedef struct MenuNode {
     uintptr_t *vtable;
     struct MenuNode **children;
@@ -718,38 +584,8 @@ typedef struct MenuNode {
 
 _Static_assert(sizeof(MenuNode) == 0x28, "DA node ABI");
 
-static uintptr_t row_vtable[72], option_vtable[72];
 static uintptr_t shortcut_vtable[72], shortcut_option_vtable[72];
 static MenuNode shortcut_items[2], shortcut_marker, *shortcut_children[2];
-static MenuNode items[MAX_PACKS], *children[MAX_PACKS], *value_marker;
-static u32 popup_ready, confirming, popup_title;
-#define NEEDS_24 zvc_sd_lang_text(ZVC_TXT_NEEDS_24)
-#define GRID_FULL zvc_sd_lang_text(ZVC_TXT_GRID_FULL)
-
-static int current_marker(MenuNode *row, MenuNode **out)
-{
-    (void)row;
-    *out = value_marker; /* Keeps the main menu's right-hand value blank. */
-    return 1;
-}
-
-static int option_resid(MenuNode *node, i32 prop, u32 *out)
-{
-    if (prop != 0 && prop != 2 && prop != 35)
-        return 0;
-    *out = SD_LABEL_BASE + node->index - 1;
-    return 1;
-}
-
-static int child_resid(MenuNode *row, i32 index, i32 prop, u32 *out)
-{
-    /* PAS_MenuListPopup uses child property 2 to detect option images.
-     * Leave it absent so native layout keeps the radio dot and omits the
-     * extra image column. Properties 0 and 35 carry the option text. */
-    if (prop == 2 || index < 1 || index > row->child_count)
-        return 0;
-    return option_resid(row->children[index - 1], prop, out);
-}
 
 static int child_int(MenuNode *row, i32 index, i32 prop, i32 *out)
 {
@@ -818,7 +654,7 @@ void zvc_sd_shortcut_init(MenuNode *row, MenuNode *page)
     shortcut_vtable[32] = (uintptr_t)shortcut_row_resid;
     shortcut_vtable[34] = (uintptr_t)shortcut_child_resid;
     shortcut_option_vtable[32] = (uintptr_t)shortcut_option_resid;
-    *row = (MenuNode){shortcut_vtable, shortcut_children, 2, page->props, page, 4, 1, 3, 3, 1};
+    *row = (MenuNode){shortcut_vtable, shortcut_children, 2, page->props, page, 4, 1, 4, 4, 1};
     shortcut_marker = (MenuNode){shortcut_option_vtable, 0, 0, page->props, row, 5, 1, 0, 0, 1};
     for (u32 i = 0; i < 2; i++) {
         u32 index = i + 1;
@@ -828,187 +664,618 @@ void zvc_sd_shortcut_init(MenuNode *row, MenuNode *page)
     sync_shortcut_popup(row);
 }
 
-static int choose_index(MenuNode *row, i32 index)
-{
-    const ZvcUiBinding *b = &zvc_ui_binding;
-    if ((u32)row != b->sd_row || !confirming || !popup_ready || index < 1 || (u32)index > pack_count)
-        return 1;
-    popup_ready = 0;
-    LvState *live = &g_lv;
-    uint8_t *state = (uint8_t *)&preview.next;
-    for (u32 i = 0; i < sizeof(preview.next); i++)
-        state[i] = 0;
-    preview.size = sd_bundle(names[index - 1]);
-    int rc = zvc_parse_bundle(preview.bytes, preview.size, &preview.next, &preview.digest);
-    if (rc) {
-        live->last_error = rc;
-        return rc;
-    }
-    rc = install(names[index - 1]);
-    if (rc) {
-        live->last_error = rc;
-        return 1;
-    }
-
-    zvc_copy(live, &preview.next, sizeof(*live));
-    *(u32 *)(b->da_ctx + ZVC_DA_SELECTED) = 0;
-    *(u32 *)(b->da_ctx + ZVC_DA_ROW_SELECTED) = 1;
-    for (u32 i = 0; i < 3; i++)
-        *(u32 *)(b->da_ctx + ZVC_DA_OPTION_STATE + i * ZVC_DA_OPTION_STRIDE) = i == 0 ? 2 : 1;
-    return 1;
-}
-
-static void populate(MenuNode *row)
-{
-    if (!value_marker) {
-        value_marker = row->children[0];
-        zvc_copy(row_vtable, row->vtable, sizeof(row_vtable));
-        zvc_copy(option_vtable, value_marker->vtable, sizeof(option_vtable));
-        row_vtable[10] = (uintptr_t)current_marker;
-        row_vtable[25] = (uintptr_t)child_int;
-        row_vtable[34] = (uintptr_t)child_resid;
-        row_vtable[47] = (uintptr_t)choose_index;
-        option_vtable[32] = (uintptr_t)option_resid;
-        row->vtable = row_vtable;
-    }
-    row->children = children;
-    /* Sony's ViewSettingMenu requires child_count >= 2 to open Level 2 popup. */
-    u32 total = pack_count >= 2 ? pack_count : 2;
-    u32 sel = (has_selected_pack && selected_pack < pack_count) ? selected_pack : 0u;
-    row->child_count = (i32)total;
-    row->selected = sel + 1u;
-    for (u32 i = 0; i < total; i++) {
-        u32 index = (i < pack_count) ? (i + 1) : (i == 0 ? MAX_PACKS + 1 : MAX_PACKS + 2);
-        u32 state = (has_selected_pack && i == sel) ? 2u : 1u;
-        items[i] = (MenuNode){option_vtable, 0, 0, row->props, row, 5, 1, index, index, state};
-        children[i] = &items[i];
-    }
-}
-
 int zvc_sd_enter(u32 menu, u32 leaf, u32 ctx)
 {
     const ZvcUiBinding *b = &zvc_ui_binding;
-    if (ctx == b->da_ctx && leaf == b->shortcut_row) {
-        sync_shortcut_popup((MenuNode *)leaf);
-        return -1;
+    if (ctx == b->da_ctx) {
+        if (leaf == b->shortcut_row) {
+            sync_shortcut_popup((MenuNode *)leaf);
+            return -1;
+        }
+        if (leaf == b->sd_row || leaf == b->manage_row)
+            return 0;
     }
-    if (ctx != b->da_ctx || leaf != b->sd_row)
-        return lv_before_enter(menu, leaf, ctx);
-    popup_ready = 0;
-    popup_title = 0;
-    pack_count = 0;
-    total_valid_packs = 0;
-    selected_pack = 0;
-    has_selected_pack = 0;
-    read_last_pack_reference();
-    if (sd_bundle(0) < 0)
-        pack_count = total_valid_packs = 0;
-    locate_last_pack();
-    populate((MenuNode *)leaf);
-    popup_ready = 1;
-    return -1; /* Replay the original prologue and openLevel2Popup body. */
+    return lv_before_enter(menu, leaf, ctx);
 }
 
-static const char *bundle_title(void)
+static void set_text(u32 label, const char *text)
 {
-    const char *label = zvc_sd_lang_text(ZVC_TXT_SD_TITLE);
-    if (total_valid_packs <= MAX_PACKS)
-        return label;
-    static char title[96];
-    char *out = title;
-    while (*label)
-        *out++ = *label++;
-    static const char count_prefix[] = " (12/";
-    zvc_copy(out, count_prefix, sizeof(count_prefix) - 1);
-    out += sizeof(count_prefix) - 1;
-    char reverse[10];
-    unsigned int n = 0;
-    for (u32 count = total_valid_packs; count;) {
-        /* Unsigned division by ten without a freestanding runtime helper. */
-        u32 quotient = (u32)(((uint64_t)count * 0xcccccccdu) >> 35);
-        reverse[n++] = (char)('0' + count - quotient * 10u);
-        count = quotient;
-    }
-    while (n)
-        *out++ = reverse[--n];
-    *out++ = ')';
-    *out = 0;
-    return title;
+    ((void (*)(u32, const char *))(zvc_ui_binding.libobj_base + 0x11573Fu))(label, text);
 }
 
 void zvc_sd_draw(u32 popup, u32 label, const u32 *resid)
 {
     const ZvcUiBinding *b = &zvc_ui_binding;
-    void (*native)(u32, u32, const u32 *) = (void (*)(u32, u32, const u32 *))(b->view_base + 0x88CDC5u);
-    u32 id = *resid;
+    ((void (*)(u32, u32, const u32 *))(b->view_base + 0x88CDC5u))(popup, label, resid);
     if (b->shortcut_row && *(const u32 *)(popup + 0x6490u) == b->shortcut_row) {
-        native(popup, label, resid);
-        void (*set_text)(u32, const char *) = (void (*)(u32, const char *))(b->libobj_base + 0x11573Fu);
         set_text(popup + 0x60D8u, zvc_sd_lang_text(ZVC_TXT_LUT_SHORTCUT));
-        if (id == ZVC_SWITCH_ON_RESID)
+        if (*resid == ZVC_SWITCH_ON_RESID)
             set_text(label, zvc_sd_lang_text(ZVC_TXT_KEY_LUT_ON));
-        return;
     }
-    u32 index = id - SD_LABEL_BASE;
-    if (index >= pack_count && id != SD_LABEL_ERROR && id != SD_LABEL_ERROR + 1) {
-        native(popup, label, resid);
-        return;
-    }
-    const u32 placeholder = 0x0204E970u;
-    native(popup, label, &placeholder);
-    /* Set popup header title (PAS_MenuListPopup + 0x60D8) to match menu entry. */
-    popup_title = popup + 0x60D8u;
-    const LvState *live = &g_lv;
-    ((void (*)(u32, const char *))(b->libobj_base + 0x11573Fu))(popup_title,
-        live->last_error == -28 ? GRID_FULL :
-        live->num_slots == 1 || live->last_error == ZVC_BUNDLE_NEEDS_24 ? NEEDS_24 :
-        bundle_title());
-    const char *text = id == SD_LABEL_ERROR ?
-        zvc_sd_lang_text(ZVC_TXT_NO_BUNDLE) :
-        id == SD_LABEL_ERROR + 1 ? zvc_sd_lang_text(ZVC_TXT_CANCEL) : names[index];
-    ((void (*)(u32, const char *))(b->libobj_base + 0x11573Fu))(label, text);
 }
 
-/* ViewSettingMenu's OK handler has already resolved the highlighted child.
- * Slot 46 also runs during normal menu navigation, so import only here. */
 int zvc_sd_confirm(u32 view, MenuNode *row, MenuNode *item)
 {
     const ZvcUiBinding *b = &zvc_ui_binding;
-    if (b->shortcut_row && (u32)row == b->shortcut_row) {
-        if (item && item->parent == row && item->index >= 1 && item->index <= 2 &&
-            row->children[item->index - 1] == item) {
-            u32 previous = g_lv.shortcut_enabled;
-            g_lv.shortcut_enabled = item->index - 1u;
-            if (previous != g_lv.shortcut_enabled) {
-                int rc = lv_save_config(g_lv.saved_sel, &g_lv);
-                if (rc) {
-                    g_lv.shortcut_enabled = previous;
-                    g_lv.last_error = rc;
-                }
-            }
-            sync_shortcut_popup(row);
-        }
-        ((void (*)(u32))(b->view_base + 0x2F43F5u))(view);
-        return 0;
-    }
-    if ((u32)row != b->sd_row)
+    if ((u32)row != b->shortcut_row)
         return ((int (*)(u32, MenuNode *, MenuNode *))(b->view_base + 0x301D4Fu))(view, row, item);
-
-    if (item && item->parent == row && item->index >= 1 &&
-        item->index <= pack_count && row->children[item->index - 1] == item) {
-        confirming = 1;
-        int result = ((int (*)(MenuNode *, i32))row->vtable[47])(row, (i32)item->index);
-        confirming = 0;
-        const LvState *live = &g_lv;
-        if ((result == ZVC_BUNDLE_NEEDS_24 || live->last_error == -28) && popup_title) {
-            ((void (*)(u32, const char *))(b->libobj_base + 0x11573Fu))(popup_title,
-                result == ZVC_BUNDLE_NEEDS_24 ? NEEDS_24 : GRID_FULL);
-            return 0; /* Keep warning visible until OK or MENU dismisses it. */
+    if (item && item->parent == row && item->index >= 1 && item->index <= 2 &&
+        row->children[item->index - 1] == item) {
+        u32 previous = g_lv.shortcut_enabled;
+        g_lv.shortcut_enabled = item->index - 1u;
+        if (previous != g_lv.shortcut_enabled) {
+            int rc = lv_save_config(g_lv.saved_sel, &g_lv);
+            if (rc) {
+                g_lv.shortcut_enabled = previous;
+                g_lv.last_error = rc;
+            }
         }
+        sync_shortcut_popup(row);
     }
-    popup_ready = 0;
-    /* Native closeLevel2Popup path restores ViewSettingMenu state 2 -> 1.
-     * Return zero to skip the normal Sony setting-change processing. */
     ((void (*)(u32))(b->view_base + 0x2F43F5u))(view);
     return 0;
+}
+
+/* PAS_MenuListTab and its owning ViewSettingMenu fields used by the native
+ * Action, setRoot, position update and redraw paths. */
+#define MENU_ACTION_OK 1u
+#define MENU_ACTION_RIGHT 4u
+#define MENU_ACTION_LEFT 5u
+#define MENU_ACTION_BACK 15u
+#define VIEW_LIST_MODE 0x164u
+#define VIEW_SETTING_ROOT 0x1B8u
+#define MENU_WIDGET_ID 0xA056F604u
+#define MENU_ROOT 0x186ACu
+#define MENU_TAB_FOCUS 0x1D8u
+#define MENU_TITLE_LABEL 0x5470u
+#define MENU_PAGE_LABEL 0x77E8u
+#define MENU_PAGE_COUNT_LABEL 0x7B80u
+#define MENU_LEFT_ARROW 0x7F18u
+#define MENU_RIGHT_ARROW 0x8138u
+#define MENU_FIRST_BUTTON 0x9350u
+#define MENU_BUTTON_STRIDE 0x1118u
+#define BUTTON_NAME_LABEL 0x7C8u
+#define BUTTON_VALUE_LABEL 0xB60u
+#define LABEL_POS_X 0x4Cu
+#define LABEL_WIDTH 0x164u
+#define LABEL_HEIGHT 0x168u
+#define MENU_ROWS 6u
+
+enum PackPage { ROOT, MANAGE, IMPORT, DELETE_LIST, DELETE_CONFIRM, NOTICE };
+enum RowAction { PACK, IMPORT_ALL, DELETE, CANCEL, CONFIRM, ACK };
+
+typedef struct {
+    enum PackPage page;
+    u32 slice, cursor;
+} PageFrame;
+
+typedef struct {
+    enum RowAction action;
+    u32 index, text_id;
+} PackRow;
+
+typedef struct {
+    float width, height;
+} LabelSize;
+
+static struct {
+    u32 view, menu, depth;
+    MenuNode *page, **root_rows;
+    i32 root_count, root_cursor;
+    PageFrame frames[4]; /* Manage, delete list, confirmation, optional error. */
+    MenuNode nodes[MENU_ROWS], *children[MENU_ROWS];
+    PackRow rows[MENU_ROWS];
+    LabelSize widths[MENU_ROWS];
+    u32 widened, row_count, page_count, notice_id, notice_count;
+    char delete_name[NAME_BYTES];
+} browser;
+
+static char count_text[96];
+
+static const char *format_count(u32 id, u32 count)
+{
+    const char *text = zvc_sd_lang_text(id);
+    char digits[10], *dest = count_text;
+    u32 n = 0;
+    do {
+        u32 q = count / 10u;
+        digits[n++] = (char)('0' + count - q * 10u);
+        count = q;
+    } while (count);
+    while (*text && *text != '%')
+        *dest++ = *text++;
+    while (n)
+        *dest++ = digits[--n];
+    if (*text)
+        text += 2; /* The language table uses a single %u. */
+    while ((*dest++ = *text++))
+        ;
+    return count_text;
+}
+
+static int scan_internal(const char *excluded)
+{
+    long dir = zvc_open_pack_store(0);
+    if (dir < 0)
+        return dir == -2 ? 0 : (int)dir;
+    int rc = zvc_walk_dir(dir, scan_pack, (void *)excluded);
+    CALL(6, dir, 0, 0);
+    if (pack_count > ZVC_PACK_LIMIT) {
+        for (u32 i = ZVC_PACK_LIMIT; i < pack_count; i++)
+            if (same_name(names[i], zvc_current_pack_label())) {
+                zvc_copy(names[ZVC_PACK_LIMIT - 1], names[i], zvc_name_length(names[i]) + 1);
+                break;
+            }
+        pack_count = ZVC_PACK_LIMIT;
+    }
+    return rc;
+}
+
+static int scan_page(enum PackPage page)
+{
+    pack_count = 0;
+    int rc = page == IMPORT ? sd_bundle(0) :
+             scan_internal(page == DELETE_LIST ? zvc_current_pack_label() : 0);
+    if (rc)
+        pack_count = 0;
+    return rc;
+}
+
+static MenuNode *pack_page(void)
+{
+    return ((MenuNode *)zvc_ui_binding.manage_row)->parent;
+}
+
+static MenuNode *menu_root(u32 menu)
+{
+    return *(MenuNode **)(menu + MENU_ROOT);
+}
+
+static u32 menu_widget(u32 view)
+{
+    u32 base = zvc_ui_binding.view_base;
+    u32 menu = ((u32 (*)(u32, u32))(base + 0x186DB0u))(view, MENU_WIDGET_ID);
+    return ((u32 (*)(u32))(base + 0x18DA6Cu))(menu);
+}
+
+static int is_custom_tab(MenuNode *root, MenuNode *page)
+{
+    if (!root || !page || !page->parent || root != page->parent->parent)
+        return 0;
+    MenuNode *tab = 0;
+    ((int (*)(MenuNode *, MenuNode **))root->vtable[10])(root, &tab);
+    return tab == page->parent;
+}
+
+static u32 row_label(u32 menu, u32 row)
+{
+    return menu + MENU_FIRST_BUTTON + row * MENU_BUTTON_STRIDE + BUTTON_NAME_LABEL;
+}
+
+static void set_label_size(u32 label, float width, float height)
+{
+    ((void (*)(u32, float, float))(zvc_ui_binding.libobj_base + 0x1161F1u))(label, width, height);
+}
+
+static void size_rows(u32 menu)
+{
+    for (u32 i = 0; i < MENU_ROWS; i++) {
+        u32 label = row_label(menu, i);
+        LabelSize *size = &browser.widths[i];
+        size->width = *(const float *)(label + LABEL_WIDTH);
+        size->height = *(const float *)(label + LABEL_HEIGHT);
+        u32 value = label + BUTTON_VALUE_LABEL - BUTTON_NAME_LABEL;
+        float width = *(const float *)(value + LABEL_POS_X) - *(const float *)(label + LABEL_POS_X)
+                      + *(const float *)(value + LABEL_WIDTH);
+        if (width > size->width && width <= 720.0f && size->height > 0) {
+            set_label_size(label, width, size->height);
+            browser.widened |= 1u << i;
+        }
+    }
+}
+
+static void reset_pages(int restore_labels)
+{
+    if (!browser.depth)
+        return;
+    browser.page->children = browser.root_rows;
+    browser.page->child_count = browser.root_count;
+    browser.page->selected = browser.root_cursor;
+    if (restore_labels)
+        for (u32 i = 0; i < MENU_ROWS; i++)
+            if (browser.widened & (1u << i))
+                set_label_size(row_label(browser.menu, i), browser.widths[i].width, browser.widths[i].height);
+    browser.depth = browser.widened = 0;
+    browser.view = browser.menu = 0;
+}
+
+u32 zvc_sd_set_root(u32 menu, u32 root, u32 ctx)
+{
+    if (browser.depth && (menu == browser.menu || root == (u32)browser.page->parent->parent))
+        reset_pages(menu == browser.menu);
+    return ((u32 (*)(u32, u32, u32))zvc_ui_binding.stock_set_root)(menu, root, ctx);
+}
+
+void zvc_sd_menu_exit(u32 view)
+{
+    if (browser.depth && view == browser.view)
+        reset_pages(menu_widget(view) == browser.menu);
+}
+
+static PageFrame *frame(void)
+{
+    return &browser.frames[browser.depth - 1];
+}
+
+static const char *heading(enum PackPage page)
+{
+    switch (page) {
+    case DELETE_LIST: return zvc_sd_lang_text(ZVC_TXT_DELETE_PACK);
+    case DELETE_CONFIRM: return browser.delete_name;
+    case NOTICE: page = browser.frames[0].page; break;
+    default: break;
+    }
+    return zvc_sd_lang_text(page == IMPORT ? ZVC_TXT_MENU_SD : ZVC_TXT_MENU_MANAGE);
+}
+
+static const char *row_text(PackRow row, char active[NAME_BYTES + 2])
+{
+    if (row.action == PACK) {
+        const char *name = names[row.index];
+        if (frame()->page != MANAGE || !same_name(name, zvc_current_pack_label()))
+            return name;
+        active[0] = '*';
+        active[1] = ' ';
+        zvc_copy(active + 2, name, zvc_name_length(name) + 1);
+        return active;
+    }
+    if (row.action == IMPORT_ALL)
+        return format_count(ZVC_TXT_IMPORT_ALL, pack_count);
+    if (row.text_id == ZVC_TXT_IMPORTED || row.text_id == ZVC_TXT_IMPORTED_FULL ||
+        row.text_id == ZVC_TXT_IMPORT_FAILED)
+        return format_count(row.text_id, browser.notice_count);
+    return zvc_sd_lang_text(row.text_id);
+}
+
+static void set_page_number(u32 label, u32 number)
+{
+    u32 base = zvc_ui_binding.view_base;
+    u32 variant[4]; /* VariantInfoArray, passed indirectly to GEN_Label::setVariantInfo. */
+    ((void (*)(u32 *))(base + 0x188CC8u))(variant);
+    ((void (*)(u32 *, const char *, u32))(base + 0x18E16Cu))(variant, "v1", number);
+    ((void (*)(u32, u32 *))(base + 0x187D90u))(label, variant);
+    ((void (*)(u32 *))(base + 0x1867ACu))(variant);
+}
+
+static void draw_page_indicator(u32 menu)
+{
+    u32 current = frame()->slice + 1;
+    set_page_number(menu + MENU_PAGE_LABEL, current);
+    set_page_number(menu + MENU_PAGE_COUNT_LABEL, browser.page_count);
+    /* The native redraw has already positioned both arrow widgets. */
+    void (*set_mode)(u32, u32) = (void *)(zvc_ui_binding.view_base + 0x18E24Cu);
+    set_mode(menu + MENU_LEFT_ARROW, current > 1 ? 2 : 3);
+    set_mode(menu + MENU_RIGHT_ARROW, current < browser.page_count ? 2 : 3);
+}
+
+void zvc_sd_menu_redraw(u32 menu, u32 flags)
+{
+    if (browser.depth && menu == browser.menu && !is_custom_tab(menu_root(menu), browser.page))
+        reset_pages(1);
+    ((void (*)(u32, u32))zvc_ui_binding.stock_menu_redraw)(menu, flags);
+    if (browser.depth && menu == browser.menu) {
+        char active[NAME_BYTES + 2];
+        set_text(menu + MENU_TITLE_LABEL, heading(frame()->page));
+        draw_page_indicator(menu);
+        for (u32 i = 0; i < browser.row_count; i++)
+            set_text(row_label(menu, i), row_text(browser.rows[i], active));
+    }
+}
+
+static void append_row(enum RowAction action, u32 index, u32 text_id)
+{
+    browser.rows[browser.row_count++] = (PackRow){action, index, text_id};
+}
+
+static void make_list(PageFrame *current)
+{
+    enum PackPage page = current->page;
+    if (!pack_count) {
+        append_row(ACK, 0, page == IMPORT ?
+                   (g_lv.num_slots == 1 ? ZVC_TXT_NEEDS_24 : ZVC_TXT_NO_BUNDLE) :
+                   ZVC_TXT_NO_INTERNAL_PACK);
+        return;
+    }
+
+    u32 prefix = page == IMPORT;
+    u32 total = prefix + pack_count + (page == MANAGE && pack_count >= 2);
+    browser.page_count = (total + MENU_ROWS - 1) / MENU_ROWS;
+    if (current->slice >= browser.page_count)
+        current->slice = browser.page_count - 1;
+
+    u32 first = current->slice * MENU_ROWS;
+    for (u32 i = first; i < total && i < first + MENU_ROWS; i++) {
+        if (i < prefix)
+            append_row(IMPORT_ALL, 0, 0);
+        else if (i < prefix + pack_count)
+            append_row(PACK, i - prefix, 0);
+        else
+            append_row(DELETE, 0, ZVC_TXT_DELETE_PACK);
+    }
+}
+
+static void display_page(u32 menu)
+{
+    if (browser.depth) {
+        PageFrame *current = frame();
+        browser.row_count = 0;
+        browser.page_count = 1;
+        if (current->page == DELETE_CONFIRM) {
+            append_row(CANCEL, 0, ZVC_TXT_CANCEL);
+            append_row(CONFIRM, 0, ZVC_TXT_CONFIRM_DELETE);
+        } else if (current->page == NOTICE) {
+            append_row(ACK, 0, browser.notice_id);
+        } else {
+            make_list(current);
+        }
+
+        MenuNode *page = browser.page;
+        for (u32 i = 0; i < browser.row_count; i++) {
+            MenuNode *row = &browser.nodes[i];
+            *row = (MenuNode){page->vtable, 0, 0, page->props, page, 4, 1, i + 1, i + 1, 1};
+            browser.children[i] = row;
+        }
+        if (current->cursor >= browser.row_count)
+            current->cursor = browser.row_count - 1;
+        page->children = browser.children;
+        page->child_count = (i32)browser.row_count;
+        page->selected = current->cursor + 1;
+    }
+    zvc_sd_menu_redraw(menu, 1);
+}
+
+static void push_page(enum PackPage page)
+{
+    browser.frames[browser.depth++] = (PageFrame){page, 0, 0};
+}
+
+static void notice(u32 id, u32 count)
+{
+    browser.notice_id = id;
+    browser.notice_count = count;
+    push_page(NOTICE);
+}
+
+static void go_back(void)
+{
+    enum PackPage leaving = frame()->page;
+    if (browser.depth == 1) {
+        reset_pages(1);
+    } else {
+        --browser.depth;
+        if (leaving == DELETE_LIST)
+            scan_page(MANAGE);
+    }
+}
+
+static u32 error_text(int rc)
+{
+    g_lv.last_error = rc;
+    switch (rc) {
+    case STORE_FULL: return ZVC_TXT_STORAGE_FULL;
+    case -28: return ZVC_TXT_GRID_FULL;
+    case ZVC_BUNDLE_NEEDS_24: return ZVC_TXT_NEEDS_24;
+    default: return ZVC_TXT_PACK_FAILED;
+    }
+}
+
+static void confirm_import(int all, u32 index)
+{
+    int dir = zvc_open_pack_store(1);
+    u32 stored_count = 0, imported = 0;
+    int rc = dir < 0 ? dir : zvc_walk_dir(dir, count_pack, &stored_count);
+    if (!rc && all) {
+        for (; imported < pack_count; imported++) {
+            rc = import_pack(dir, names[imported], &stored_count, 0);
+            if (rc)
+                break;
+        }
+    } else if (!rc) {
+        rc = import_pack(dir, names[index], &stored_count, 1);
+        imported = !rc;
+    }
+    if (dir >= 0)
+        CALL(6, dir, 0, 0);
+
+    u32 message = ZVC_TXT_IMPORTED;
+    if (rc) {
+        if (all && rc == STORE_FULL)
+            message = ZVC_TXT_IMPORTED_FULL;
+        else if (imported)
+            message = ZVC_TXT_IMPORT_FAILED;
+        else
+            message = error_text(rc);
+    }
+    notice(message, imported);
+}
+
+static int delete_selected(void)
+{
+    char active[NAME_BYTES];
+    if (zvc_active_name(active) < 0 || same_name(active, browser.delete_name) ||
+        same_name(zvc_current_pack_label(), browser.delete_name))
+        return -22;
+    int dir = zvc_open_pack_store(0);
+    if (dir < 0)
+        return dir;
+    u32 count = 0;
+    int rc = zvc_walk_dir(dir, count_pack, &count);
+    if (!rc && count < 2)
+        rc = -22;
+    if (!rc)
+        rc = zvc_validate_pack(prior_stored, zvc_read_pack(dir, browser.delete_name, prior_stored));
+    if (!rc)
+        rc = zvc_delete_pack(browser.delete_name);
+    if (!rc) {
+        zvc_forget_pack_state(prior_stored);
+        rc = zvc_sync_directory(ZVC_PACK_DIR);
+    }
+    CALL(6, dir, 0, 0);
+    return rc;
+}
+
+
+static void select_pack(u32 index)
+{
+    if (frame()->page == IMPORT) {
+        confirm_import(0, index);
+    } else if (frame()->page == DELETE_LIST) {
+        zvc_copy(browser.delete_name, names[index], zvc_name_length(names[index]) + 1);
+        push_page(DELETE_CONFIRM);
+    } else if (!same_name(names[index], zvc_current_pack_label())) {
+        int dir = zvc_open_pack_store(0);
+        int rc = dir < 0 ? dir : read_selection(dir, names[index]);
+        if (dir >= 0)
+            CALL(6, dir, 0, 0);
+        if (!rc)
+            rc = activate(names[index]);
+        if (rc)
+            notice(error_text(rc), 0);
+    }
+}
+
+static void choose_row(u32 index)
+{
+    PageFrame *current = frame();
+    current->cursor = index;
+    PackRow row = browser.rows[index];
+    switch (row.action) {
+    case PACK:
+        select_pack(row.index);
+        break;
+    case IMPORT_ALL:
+        confirm_import(1, 0);
+        break;
+    case DELETE:
+        if (scan_page(DELETE_LIST)) {
+            scan_page(MANAGE);
+            notice(ZVC_TXT_PACK_FAILED, 0);
+        } else {
+            push_page(DELETE_LIST);
+        }
+        break;
+    case CONFIRM: {
+        int rc = delete_selected();
+        if (rc) {
+            notice(error_text(rc), 0);
+        } else {
+            browser.depth = 1;
+            scan_page(MANAGE);
+        }
+        break;
+    }
+    case CANCEL:
+    case ACK:
+        go_back();
+        break;
+    }
+}
+
+static void enter_pages(u32 view, u32 menu, MenuNode *page, enum PackPage entry)
+{
+    browser.view = view;
+    browser.menu = menu;
+    browser.page = page;
+    browser.root_rows = page->children;
+    browser.root_count = page->child_count;
+    browser.root_cursor = (i32)page->selected;
+    zvc_current_pack_label();
+    size_rows(menu);
+    push_page(entry);
+    int rc = scan_page(entry);
+    if (rc && rc != -2 && rc != -19)
+        notice(error_text(rc), 0);
+    if (!rc && entry == MANAGE) {
+        u32 slice = 0, cursor = 0;
+        for (u32 i = 0; i < pack_count; i++) {
+            if (same_name(names[i], current_name)) {
+                frame()->slice = slice;
+                frame()->cursor = cursor;
+                break;
+            }
+            if (++cursor == MENU_ROWS) {
+                cursor = 0;
+                slice++;
+            }
+        }
+    }
+}
+
+static u32 active_menu(u32 view, MenuNode *page)
+{
+    if (*(const u32 *)(view + VIEW_LIST_MODE) != 1)
+        return 0;
+    MenuNode *root = *(MenuNode **)(view + VIEW_SETTING_ROOT);
+    if (!is_custom_tab(root, page))
+        return 0;
+
+    u32 menu = menu_widget(view);
+    if (!menu || menu_root(menu) != root)
+        return 0;
+    if (browser.depth && (view != browser.view || menu != browser.menu))
+        return 0;
+    return menu;
+}
+
+/* Event 5 checks the selected row before emitting Action(1). Native popup
+ * rows have property 12 == 0 and at least two options. Our subpage rows are
+ * leaves, so allow only the selected leaf of the active browser through. */
+int zvc_sd_menu_ok(u32 view)
+{
+    if (!browser.depth || view != browser.view || !active_menu(view, browser.page))
+        return 0;
+    return !*(const unsigned char *)(browser.menu + MENU_TAB_FOCUS) &&
+           browser.page->children == browser.children &&
+           browser.page->selected - 1 < browser.row_count;
+}
+
+/* Keep native Action dispatch for stock menus and single-page directions. */
+int zvc_sd_menu_action(u32 view, u32 action)
+{
+    int flip = action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT;
+    if (action != MENU_ACTION_OK &&
+        (!browser.depth || (action != MENU_ACTION_BACK && (!flip || browser.page_count < 2))))
+        return 0;
+    MenuNode *page = pack_page();
+    u32 menu = active_menu(view, page);
+    if (!menu)
+        return 0;
+    if (action == MENU_ACTION_OK && *(const unsigned char *)(menu + MENU_TAB_FOCUS))
+        return 0;
+
+    u32 index = page->selected - 1;
+    if (action == MENU_ACTION_BACK) {
+        go_back();
+    } else if (flip) {
+        PageFrame *current = frame();
+        if (action == MENU_ACTION_LEFT)
+            current->slice = current->slice ? current->slice - 1 : browser.page_count - 1;
+        else
+            current->slice = current->slice + 1 == browser.page_count ? 0 : current->slice + 1;
+        current->cursor = 0;
+    } else if (browser.depth) {
+        if (index < browser.row_count)
+            choose_row(index);
+    } else {
+        if (index >= (u32)page->child_count)
+            return 0;
+        u32 row = (u32)page->children[index];
+        if (row != zvc_ui_binding.manage_row && row != zvc_ui_binding.sd_row)
+            return 0;
+        enter_pages(view, menu, page, row == zvc_ui_binding.manage_row ? MANAGE : IMPORT);
+    }
+
+    *(unsigned char *)(menu + MENU_TAB_FOCUS) = 0;
+    display_page(menu);
+    return 1;
 }

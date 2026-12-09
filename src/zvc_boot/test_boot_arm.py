@@ -49,6 +49,10 @@ LIBOBJ = 0x30000000
 PRELOAD = 0x40000000
 PID = 123
 DATA = "/setting/zvc/"
+PACKS = DATA + "packs/"
+MEMORY = DATA + "look_adj.bin"
+PACK_SELECTIONS = DATA + "pack_sel.bin"
+ACTIVE = DATA + "last-sd-lut"
 try:
     ORIGINAL = (BASE / "ui/viewUnified2.so").read_bytes()
     LIBOBJ_ORIGINAL = (BASE / "ui/libObj.so").read_bytes()
@@ -63,7 +67,7 @@ CS_EXEC_PLAIN = 0x73B0EE
 OPEN_VB = 0x1394B0
 OPEN_VB_ORIGINAL = bytes.fromhex("80b500afcff70ae9bde88040cff70cbe")
 GATES = (0x861EE8, 0x86292C, 0x8CE9A4, 0x8CD3F0, 0x8CC110, 0x862284,
-         0xA8AFD8, 0xA8B278, 0xA8B2F8)
+         0x30412A, 0x2FB2A0, 0x2FF988, 0x8629F8, 0xA8AFD8, 0xA8B278, 0xA8B2F8)
 SELECT = 0x7E5D
 CATALOG = 0x7E5E
 LOAD = 0x7E5C
@@ -93,9 +97,10 @@ def map_preload(u, contents):
     return PRELOAD + span
 
 
-def dirent(name):
-    size = (20 + len(name) + 7) & ~7
-    return (struct.pack("<QqHB", 1, 0, size, 4) + name.encode()).ljust(size, b"\0")
+def dirent(name, kind=4):
+    leaf = name.encode()
+    size = (20 + len(leaf) + 7) & ~7
+    return (struct.pack("<QqHB", 1, 0, size, kind) + leaf).ljust(size, b"\0")
 
 
 def pack_config(selected, entry_id, adjustment):
@@ -120,7 +125,8 @@ def load_elf(data):
 
 
 class Boot:
-    def __init__(self, bundle, config=None, fail_write=None, fail_load=None, fail_guard=None):
+    def __init__(self, bundle, config=None, fail_write=None, fail_load=None, fail_guard=None,
+                 *, storage=None):
         self.files = {DATA + k: p.read_bytes() for k, p in IMAGES.items()}
         self.files[DATA + "zve10_looks.bin"] = bundle
         if config is not None:
@@ -141,6 +147,9 @@ class Boot:
             f"{PRELOAD:08x}-{text_end:08x} r-xp 00000000 00:01 3 {preload_path}\n".encode()
         )
         self.dirs = {"/proc": dirent(str(PID)), f"/proc/{PID}/task": dirent(str(PID)) + dirent("124")}
+        if storage is not None:
+            self.dirs[PACKS.rstrip("/")] = b""
+            self.files.update(storage)
         self.fds = {}
         self.stopped = False
         self.kmod = False
@@ -170,7 +179,7 @@ class Boot:
             address += 1
 
     def run(self):
-        self.u.emu_start(self.entry, 0, count=15000000)
+        self.u.emu_start(self.entry, 0, count=100000000)
         assert self.result is not None, self.logs.decode()
         return self.result
 
@@ -199,11 +208,37 @@ class Boot:
             fd = next(x for x in range(3, 100) if x not in self.fds)
             self.fds[fd] = [path, 0]
             return fd
+        if call == 39 and self.text(a) == PACKS.rstrip("/"):
+            path = self.text(a)
+            if path in self.dirs:
+                return -17
+            self.dirs[path] = b""
+            return 0
+        if call == 322 and self.fds[a][0] == PACKS.rstrip("/"):
+            path = PACKS + self.text(b)
+            if path not in self.files:
+                return -2
+            fd = next(x for x in range(3, 100) if x not in self.fds)
+            self.fds[fd] = [path, 0]
+            return fd
         if call == 6:
             del self.fds[a]
             return 0
         if call in (3, 217):
             path, pos = self.fds[a]
+            if call == 217 and path in (PACKS.rstrip("/"), "/card/ZVC"):
+                prefix = path + "/"
+                records = [dirent(name[len(prefix):], 8) for name in self.files
+                           if name.startswith(prefix) and "/" not in name[len(prefix):]]
+                piece = bytearray()
+                for record in records[pos:]:
+                    if len(piece) + len(record) > c:
+                        break
+                    piece.extend(record)
+                    self.fds[a][1] += 1
+                if piece:
+                    u.mem_write(b, bytes(piece))
+                return len(piece)
             if path.endswith("/status"):
                 data = b"State:\tT (stopped)\n" if self.stopped else b"State:\tS (sleeping)\n"
             else:
@@ -726,7 +761,7 @@ def verify_ui(boot, manifest, kernel=None):
         action(16)
         assert struct.unpack("<I", u.mem_read(state + 16, 4))[0] == 17
         assert adjust(17) == (0, 0, 0, 0, 0, 10)
-        assert refreshed[-1][-2] == -4
+        assert refreshed[-1][-2] == 0
         action(5)
         action(7)
         for _ in range(5):
@@ -753,7 +788,7 @@ def verify_ui(boot, manifest, kernel=None):
         assert persisted[8:40].split(b"\0")[0] == b"fixture-17"
         record = 40 + (17 - 1) * 38
         assert struct.unpack_from("<4b2B", persisted, record + 32) == (1, 0, 0, 0, 0, 9)
-        assert struct.unpack_from("<b", persisted, 724 + 17 - 1)[0] == -2
+        assert struct.unpack_from("<b", persisted, 724 + 17 - 1)[0] == 2
         assert zlib.crc32(persisted[:-4]) == struct.unpack_from("<I", persisted, 744)[0]
         print("PASS: S1 commits each Look independently; switching recalls its own draft values")
 
@@ -868,18 +903,20 @@ def test_adjustments():
     persisted[a:b], persisted[b:end] = persisted[b:end], persisted[a:b]
     persisted[740], persisted[741] = persisted[741], persisted[740]
     struct.pack_into("<I", persisted, 744, zlib.crc32(persisted[:744]))
-    restarted = Boot(bundle, bytes(persisted))
+    restarted = Boot(bundle, bytes(persisted), storage={
+        PACKS + "Default.bin": bundle, ACTIVE: b"Default.bin", MEMORY: boot.files[MEMORY],
+    })
     restored_kernel = KernelReplay(restarted, dynamic_chroma=True)
     assert restarted.run() == 0, restarted.logs
     assert restored_kernel.outputs() == kernel.outputs()
     state = restarted.u.mem_read(restarted.state, 1980)
     assert struct.unpack_from("<II", state, 12) == (17, 17)
-    assert struct.unpack_from("<b", state, 1896 + 17)[0] == -2
+    assert struct.unpack_from("<b", state, 1896 + 17)[0] == 2
     adjustments = 36 + 19 * 20
     assert struct.unpack_from("<4b2B", state, adjustments + 17 * 6) == (1, 0, 0, 0, 0, 9)
     assert struct.unpack_from("<4b2B", state, adjustments + 18 * 6) == (1, -1, 1, -1, 1, 1)
     assert struct.unpack_from("<b", state, 1896 + 18)[0] == -3
-    print("PASS: ARM boot migrates v4 and restores all seven values by Look ID")
+    print("PASS: ARM boot migrates v4, restores committed selection and recalls both edited looks by CRC32")
 
 
 def test_creative_style_shortcut():
@@ -1033,7 +1070,7 @@ def test_creative_style_shortcut():
     another = pack_bundle([fixture_recipes()[1]])
     restarted.files[SD + "New.bin"] = another
     restarted.enter()
-    restarted.select(0)
+    restarted.select(1)
     assert restarted.u.mem_read(restarted.state + shortcut_offset, 1) == b"\x01"
     assert restarted.word(restarted.state + 12) == 0
     assert restarted.files[cfg_path][742] == 2
@@ -1229,7 +1266,8 @@ def test():
     assert struct.unpack("<III", good.u.mem_read(good.state + 12, 12)) == (1, 1, 3)
     name = good.state + 1252 + 32
     assert bytes(good.u.mem_read(name, 32)).split(b"\0")[0].decode() == "\u98ce" * 9 + "\U0001f305"
-    assert struct.unpack_from("<I", good.memory, 0xA6EA30 + 0x900 + 0x260)[0] == 1
+    ctx = 0xA6EA30 + good.cfg["DA_OFF_CTX"]
+    assert struct.unpack_from("<I", good.memory, ctx + 0x260)[0] == 1
 
     verify_ui(good, manifest)
 
@@ -1246,20 +1284,20 @@ def test():
     assert good.libobj_memory[OPEN_VB + 8:open_vb_end] == LIBOBJ_ORIGINAL[OPEN_VB + 8:open_vb_end]
     assert good.memory[CS_EXEC_PLAIN:CS_EXEC_PLAIN + 12] == ORIGINAL[CS_EXEC_PLAIN:CS_EXEC_PLAIN + 12]
     assert good.memory[0x85720C:0x857210] == ORIGINAL[0x85720C:0x857210]
-    assert good.writes == 16
+    assert good.writes == 20
     for i in range(1, good.writes + 1):
         fault = Boot(bundle, cfg, fail_write=i)
-        initial_ui = bytes(fault.u.mem_read(fault.binding, 32)), bytes(fault.u.mem_read(fault.state, 1980))
+        initial_ui = bytes(fault.u.mem_read(fault.binding, 44)), bytes(fault.u.mem_read(fault.state, 2060))
         assert fault.run() != 0 and not fault.stopped, (i, fault.logs)
         assert bytes(fault.memory) == ORIGINAL, i
         assert bytes(fault.libobj_memory) == LIBOBJ_ORIGINAL, i
         assert fault.applied == [], i
-        assert (bytes(fault.u.mem_read(fault.binding, 32)), bytes(fault.u.mem_read(fault.state, 1980))) == initial_ui
-    for offset in (0x86126A, 0xA8AFD4, 0xA8AFD8):
+        assert (bytes(fault.u.mem_read(fault.binding, 44)), bytes(fault.u.mem_read(fault.state, 2060))) == initial_ui
+    for offset in (0x86126A, 0xA8AFD4, 0xA8AFD8, 0x30412A, 0x2FB2A0, 0x2FF988, 0x8629F8):
         bad = Boot(bundle, cfg)
         bad.memory[offset] ^= 1
         assert bad.run() != 0 and not bad.kmod and not bad.writes, offset
-    for offset in (OPEN_VB, OPEN_VB + 15):
+    for offset in (OPEN_VB, OPEN_VB + 15, 0x1161F0):
         bad = Boot(bundle, cfg)
         bad.libobj_memory[offset] ^= 1
         assert bad.run() != 0 and not bad.kmod and not bad.writes, offset
@@ -1279,7 +1317,7 @@ def test():
         assert bad.run() != 0 and not bad.kmod and not bad.writes
     bad_crc = Boot(bundle[:-1] + bytes([bundle[-1] ^ 1]), cfg)
     assert bad_crc.run() != 0 and not bad_crc.kmod and not bad_crc.writes
-    print(f"PASS: libObj+0x1394B0 gate {OPEN_VB_ORIGINAL.hex(' ')}; all 16 short writes roll back")
+    print(f"PASS: libObj+0x1394B0 gate {OPEN_VB_ORIGINAL.hex(' ')}; all {good.writes} short writes roll back")
 
 
 if __name__ == "__main__":

@@ -4,7 +4,8 @@ import unittest
 import zlib
 
 from test_boot_arm import (
-    DATA, ORIGINAL, PRELOAD, VIEW, Boot, build_constants, fixture_recipes, pack_bundle, pack_config,
+    ACTIVE, DATA, MEMORY, PACKS, PACK_SELECTIONS, ORIGINAL, PRELOAD, VIEW,
+    Boot, build_constants, fixture_recipes, pack_bundle, pack_config,
 )
 from test_fl4_arm import KernelReplay, RETURN_PC
 from unicorn import UC_HOOK_CODE
@@ -21,6 +22,20 @@ LIBOBJ = 0x30000000
 CAVE = VIEW + 0xA6EA30
 LV = CAVE + 0x1400
 OBJECT = 0x70020000
+SETTING_VIEW = 0x70060000
+TOP_TITLE = OBJECT + 0x5470
+PAGE_NUMBER = OBJECT + 0x77E8
+PAGE_COUNT = OBJECT + 0x7B80
+LEFT_ARROW = OBJECT + 0x7F18
+RIGHT_ARROW = OBJECT + 0x8138
+FIRST_LABEL = OBJECT + 0x9350 + 0x7C8
+LABEL_STRIDE = 0x1118
+NATIVE_MENU = VIEW + 0x2FACF8
+NATIVE_OK = VIEW + 0x304114
+NATIVE_LEFT = VIEW + 0x300170
+NATIVE_RIGHT = VIEW + 0x3001B0
+OK_GATE = 0x2FB2A0
+ACTION = VIEW + 0x30412B
 POPUP = OBJECT + 0x20000
 LABEL = OBJECT + 0x2000
 SCRATCH = OBJECT + 0x4000
@@ -33,8 +48,9 @@ def put32(u, addr, value):
 
 
 class Camera(Boot):
-    def __init__(self, old, config, files=None, temporary_mount=False, raw=None, dynamic_chroma=True):
-        super().__init__(old, config)
+    def __init__(self, old, config, files=None, temporary_mount=False, raw=None, dynamic_chroma=True,
+                 *, storage=None):
+        super().__init__(old, config, storage=storage)
         self.files["/proc/mounts"] = (
             b"/dev/mmca1 /card vfat rw 0 0\n" if not temporary_mount and raw is None else b""
         )
@@ -43,10 +59,16 @@ class Camera(Boot):
         self.raw = raw
         if raw is not None:
             self.files[RAW] = b""
+        self.next_mmap = 0x50000000
         self.raw_offsets = []
         self.events = []
         self.open_requests = []
         self.texts = {}
+        self.arrow_modes = {}
+        self.page_resources = {}
+        self.numbers = {}
+        self.is_open = False
+        self.event_id = 0
         self.fail_rename = False
         self.fail_hot_load = False
         self.fail_hot_commit = False
@@ -60,6 +82,8 @@ class Camera(Boot):
         def record(call, a, b, c, e):
             if call == 4 and a in (0x7E5C, 0x7E5E):
                 self.events.append(("bridge", a, c))
+                if a == 0x7E5E and 0x240 <= c <= 0x240 + 18:
+                    self.events.append(("hot-selection", c - 0x240, b))
             if call == 4 and a == 0x7E5C and self.fail_hot_load:
                 return -22
             if call == 4 and a == 0x7E5E and c == 0x260 and self.fail_hot_commit:
@@ -73,10 +97,23 @@ class Camera(Boot):
         self.u.mem_map(LIBOBJ, 0x620000)
         # LkmLanguageIF::GetMode stub: movs r0,#7 (Simplified Chinese); bx lr.
         self.u.mem_write(LIBOBJ + 0x15ED0C, struct.pack("<I", 0x47702007))
-        for off, size in ((0xA6EA30, 12000), (0x86292C, 8), (0x88D99C, 4), (0x3038EE, 4)):
+        for off, size in ((0xA6EA30, 12000), (0x86292C, 8), (0x88D99C, 4), (0x3038EE, 4),
+                          (OK_GATE, 0x90),
+                          (0x304114, 0x67C), (0x2FF988, 8), (0x861EE6, 0x22), (0x8629F8, 0x52)):
             self.u.mem_write(VIEW + off, bytes(self.memory[off:off + size]))
-        # Native text/icon property lookups and pure-text position helper.
-        for start, end in ((0x88D36C, 0x88D3A6), (0x88D54C, 0x88D582),
+        # Run the stock graph-to-cursor update and dispatch. Heavy widget drawing is stubbed.
+        for start, end in ((0x861C34, 0x861D76), (0x860BE4, 0x860D10),
+                           (0x86022C, 0x860242), (0x861A08, 0x861B4E), (0x861E06, 0x861EA2),
+                           (0x2FC982, 0x2FD15A), (0x2FEDCE, 0x2FEDD2),
+                           (0x2F3CB8, 0x2F3CD4), (0x2F43D4, 0x2F43F4),
+                           (0x2F56CC, 0x2F56F0), (0x2F5F22, 0x2F5F64),
+                           (0x2FB22E, OK_GATE), (0x2F6D54, 0x2F6D74), (0x2F2C58, 0x2F2C62),
+                           (0x2F5B0C, 0x2F5B30), (0x2F61C8, 0x2F6206),
+                           (0x2FC8AC, 0x2FC982), (0x2FB4C6, 0x2FB558),
+                           (0x2F6818, 0x2F68B0), (0x2F4B5A, 0x2F4BD6), (0x2F5998, 0x2F59BC),
+                           (0x30002C, 0x30021C),
+                           (0x8625C0, 0x8625CA), (0x862732, 0x862868), (0x8DA7A2, 0x8DA7A8),
+                           (0x88D36C, 0x88D3A6), (0x88D54C, 0x88D582),
                            (0x88C75A, 0x88C776), (0x88C844, 0x88C86C),
                            (0x88C8FC, 0x88C914), (0x88C968, 0x88C970),
                            (0x88CC84, 0x88CD2C), (0xA98374, 0xA9840C)):
@@ -86,6 +123,9 @@ class Camera(Boot):
         self.u.mem_write(VIEW + 0x88C630, ORIGINAL[0x88C630:0x88C72C])
         self.u.mem_write(VIEW + 0x2F43F4, ORIGINAL[0x2F43F4:0x2F4420])
         widget_vtable = OBJECT + 0x9000
+        put32(self.u, OBJECT, widget_vtable)
+        put32(self.u, widget_vtable + 0x1B0, VIEW + 0x8629F9)
+        put32(self.u, widget_vtable + 0x1B4, VIEW + 0x861E07)
         for i in range(6):
             put32(self.u, POPUP + 0x1070 + 920*i, widget_vtable)
             put32(self.u, POPUP + 0x36A8 + 544*i, widget_vtable)
@@ -93,26 +133,66 @@ class Camera(Boot):
         put32(self.u, widget_vtable + 0x108, LIBOBJ + 0x11573F + 0x1000)
         for address in (VIEW + 0x862934, VIEW + 0x88CDC4, LIBOBJ + 0x11573E, LIBOBJ + 0x140FB8,
                         VIEW + 0x18E24C, VIEW + 0x18DFE0, VIEW + 0x18AAA8,
-                        VIEW + 0x88C622, LIBOBJ + 0x11673E, VIEW + 0x186DB0,
+                        VIEW + 0x88C622, LIBOBJ + 0x11673E, LIBOBJ + 0x116574, VIEW + 0x186DB0,
                         VIEW + 0x18DA6C, VIEW + 0x8620E0, VIEW + 0x301D4E,
-                        VIEW + 0x18BE58, VIEW + 0x1861A0):
+                        VIEW + 0x18BE58, VIEW + 0x1861A0,
+                        VIEW + 0x861BB4, VIEW + 0x860E70, VIEW + 0x861218,
+                        VIEW + 0x861084, VIEW + 0x861668, VIEW + 0x8625CA,
+                        VIEW + 0x188CC8, VIEW + 0x18E16C, VIEW + 0x187D90,
+                        VIEW + 0x1867AC, VIEW + 0x1A4680,
+                        VIEW + 0x862320, VIEW + 0x862868, VIEW + 0x2FF98C,
+                        LIBOBJ + 0x1161F0, VIEW + 0x18BB1C, VIEW + 0x190C24,
+                        VIEW + 0x2F67D2, VIEW + 0x2FB3E8, VIEW + 0x18BED4,
+                        NATIVE_MENU, NATIVE_OK, NATIVE_LEFT, NATIVE_RIGHT):
             self.u.hook_add(UC_HOOK_CODE, self.native, begin=address, end=address)
 
         self.ctx = CAVE + CFG["DA_OFF_CTX"]
         self.assert_binding()
         # Exercise the C menu graph used by the actual SetRoot hook.
-        root, vtable, children = 0x70028000, 0x70028100, 0x70028300
-        self.u.mem_write(root, struct.pack("<3I", vtable, children, 6))
-        self.call(CAVE + CFG["DA_OFF_PAY_SET"] + 1, OBJECT, root, self.ctx)
-        tab = struct.unpack("<I", self.u.mem_read(root + 4, 4))[0]
-        tab = struct.unpack("<I", self.u.mem_read(tab + 6 * 4, 4))[0]
-        page = self.child(tab, 0)
-        self.stock_row = self.child(page, 0)
-        self.row = self.child(page, 1)
-        self.shortcut_row = self.child(page, 2)
+        self.root, vtable, children = 0x70028000, 0x70028100, 0x70028300
+        methods = {4: "count", 9: "child", 10: "selected", 12: "index", 17: "serial",
+                   23: "int_property", 40: "disabled", 43: "has_children",
+                   48: "set_index"}
+        self.node_methods = {}
+        for slot, name in methods.items():
+            addr = 0x70028C00 + slot * 4
+            self.node_methods[addr] = name
+            put32(self.u, vtable + slot * 4, addr | 1)
+            self.u.hook_add(UC_HOOK_CODE, self.native, begin=addr, end=addr)
+        self.u.mem_write(self.root, struct.pack("<10I", vtable, children, 6, 0, 0, 1, 7, 0, 0, 1))
+        for index in range(6):
+            base = 0x7002A000 + index * 0x100
+            put32(self.u, children + index * 4, base)
+            for depth in (2, 3, 4):
+                address = base + (depth - 2) * 40
+                self.u.mem_write(address, struct.pack("<10I", vtable, address + 0x80, int(depth != 4),
+                                                      0, 0, depth, 1, 1, 1, 1))
+                put32(self.u, address + 0x80, address + 40)
+        put32(self.u, OBJECT + 0x1E0, 2)
+        put32(self.u, SETTING_VIEW + 0x1B8, self.root)
+        put32(self.u, SETTING_VIEW + 0x164, 1)
+        self.reopen_view()
+        self.tab = self.child(self.root, 6)
+        self.page = self.child(self.tab, 0)
+        self.root_rows = self.word(self.page + 4)
+        self.stock_row = self.child(self.page, 0)
+        assert self.word(self.page + 8) == 4
+        self.manage = self.child(self.page, 1)
+        self.row = self.child(self.page, 2)
+        self.shortcut_row = self.child(self.page, 3)
+        assert self.manage == self.ctx + CFG["DA_MANAGE_ROW"]
         assert self.shortcut_row == self.ctx + CFG["DA_SHORTCUT_ROW"]
         assert self.row == self.ctx + CFG["DA_SD_ROW"]
-        assert self.word(self.row + 8) == 2
+        for k in range(6):
+            label = FIRST_LABEL + k * LABEL_STRIDE
+            self.u.mem_write(label + 0x4C, struct.pack("<f", 15))
+            self.u.mem_write(label + 0x164, struct.pack("<ff", 390, 34))
+            self.u.mem_write(label + 0x398 + 0x4C, struct.pack("<f", 420))
+            self.u.mem_write(label + 0x398 + 0x164, struct.pack("<ff", 220, 34))
+
+    def storage(self):
+        return {path: data for path, data in self.files.items()
+                if path.startswith(PACKS) or path in (ACTIVE, MEMORY, PACK_SELECTIONS)}
 
     def child(self, node, number):
         children, count = struct.unpack("<II", self.u.mem_read(node + 4, 8))
@@ -128,12 +208,85 @@ class Camera(Boot):
         assert word(CAVE + CFG["DA_OFF_POPUP_RENDERER"]) == PRELOAD + CFG["SD_SO_DRAW"]
         assert word(CAVE + CFG["DA_OFF_POPUP_CONFIRMER"]) == PRELOAD + CFG["SD_SO_CONFIRM"]
         assert word(PRELOAD + CFG["UI_SO_BINDING"] + 4) == VIEW
+        assert word(PRELOAD + CFG["UI_SO_BINDING"] + 32) == self.ctx + CFG["DA_MANAGE_ROW"]
 
     def native(self, u, addr, _size, _user):
         a, b = (u.reg_read(reg) for reg in (UC_ARM_REG_R0, UC_ARM_REG_R1))
         result = 0
         if addr in (LIBOBJ + 0x140FB8, VIEW + 0x1861A0):
             self.open_requests.append((a, b))
+        elif addr == VIEW + 0x18BB1C:
+            assert a == SETTING_VIEW
+            result = self.event_id
+        elif addr == VIEW + 0x190C24:
+            assert a == SETTING_VIEW
+            result = 1  # The native ViewSettingMenu event-map branch.
+        elif addr in self.node_methods:
+            method = self.node_methods[addr]
+            count = self.word(a + 8)
+            selected = self.word(a + 0x18)
+            if method == "count":
+                put32(u, b, count)
+            elif method == "index":
+                put32(u, b, selected)
+            elif method == "serial":
+                put32(u, b, self.word(a + 0x1C))
+            elif method == "selected":
+                if not 1 <= selected <= count:
+                    put32(u, b, 0)
+                    u.reg_write(UC_ARM_REG_R0, 0)
+                    u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+                    return
+                put32(u, b, self.child(a, selected - 1))
+            elif method == "child":
+                put32(u, u.reg_read(UC_ARM_REG_R2), self.child(a, b - 1))
+            elif method == "set_index":
+                assert 1 <= b <= count, (hex(a), b, count, hex(u.reg_read(UC_ARM_REG_LR)),
+                                         struct.unpack("<6I", u.mem_read(OBJECT + 0x1E4, 24)))
+                put32(u, a + 0x18, b)
+            result = int(method not in ("disabled", "int_property") and
+                         (method != "has_children" or count != 0))
+        elif addr == VIEW + 0x862320:
+            self.events.append(("native-draw", self.word(OBJECT + 0x1EC), self.cursor()))
+        elif addr == VIEW + 0x8625CA:
+            # Resume at the native pager after skipping tab icons and title drawing.
+            u.reg_write(UC_ARM_REG_PC, VIEW + 0x862733)
+            return
+        elif addr == VIEW + 0x861218:
+            # The stock header positions the arrows and sets their modes.
+            current, count = self.word(a + 0x1F4), self.word(a + 0x1E8)
+            self.arrow_modes.update({a + 0x7F18: 2 if current > 1 else 3,
+                                     a + 0x8138: 2 if current < count else 3})
+        elif addr == VIEW + 0x18E24C and a in (LEFT_ARROW, RIGHT_ARROW):
+            self.arrow_modes[a] = b
+        elif addr == VIEW + 0x18DFE0 and a in (PAGE_NUMBER, PAGE_COUNT):
+            self.page_resources[a] = b
+        elif addr == VIEW + 0x188CC8:
+            self.numbers[a] = None
+        elif addr == VIEW + 0x18E16C:
+            assert a in self.numbers and self.text(b) == "v1"
+            self.numbers[a] = u.reg_read(UC_ARM_REG_R2)
+        elif addr == VIEW + 0x1A4680:
+            self.numbers[a] = self.numbers[b]
+        elif addr == VIEW + 0x187D90:
+            assert self.page_resources[a] == {PAGE_NUMBER: 0x021BB56B, PAGE_COUNT: 0x021BB56F}[a]
+            self.texts[a] = str(self.numbers[b])
+            stock = VIEW + 0x862732 <= u.reg_read(UC_ARM_REG_LR) < VIEW + 0x8627FA
+            self.events.append(("page-number", stock, a, self.texts[a]))
+        elif addr == VIEW + 0x1867AC:
+            del self.numbers[a]
+        elif addr in (NATIVE_MENU, NATIVE_OK, NATIVE_LEFT, NATIVE_RIGHT):
+            assert a == SETTING_VIEW
+            self.events.append(({NATIVE_MENU: "stock-menu", NATIVE_OK: "stock-ok",
+                                 NATIVE_LEFT: "stock-left", NATIVE_RIGHT: "stock-right"}[addr],))
+        elif addr == VIEW + 0x2FF98C:
+            assert a == SETTING_VIEW
+            self.events.append(("native-exit",))
+            # Undo the replayed native Exit frame at the emulator boundary.
+            u.reg_write(UC_ARM_REG_SP, u.reg_read(UC_ARM_REG_SP) + 40)
+        elif addr == LIBOBJ + 0x1161F0:
+            put32(u, a + 0x164, b)
+            put32(u, a + 0x168, u.reg_read(UC_ARM_REG_R2))
         elif addr == VIEW + 0x862934:
             assert (a, b) == (OBJECT, self.popup_row)
             assert u.reg_read(UC_ARM_REG_R3) == OBJECT + 0x186B0
@@ -149,8 +302,13 @@ class Camera(Boot):
             self.events.append(("native-label", b, resource))
         elif addr == LIBOBJ + 0x11573E:
             self.texts[a] = self.text(b)
-        elif addr in (VIEW + 0x186DB0, VIEW + 0x18DA6C):
+        elif addr == VIEW + 0x186DB0:
             result = OBJECT
+            if a == SETTING_VIEW:
+                assert b == 0xA056F604
+        elif addr == VIEW + 0x18DA6C:
+            assert a == OBJECT
+            result = a
         elif addr == VIEW + 0x8620E0:
             assert self.is_open
             put32(u, POPUP + 0x6490, 0)
@@ -158,8 +316,11 @@ class Camera(Boot):
         elif addr == VIEW + 0x301D4E:
             self.events.append(("stock-confirm", a, b))
             result = 1
-        elif addr in (VIEW + 0x18E24C, VIEW + 0x18DFE0, VIEW + 0x18AAA8,
-                      VIEW + 0x88C622, LIBOBJ + 0x11673E):
+        elif addr in (VIEW + 0x2F67D2, VIEW + 0x2FB3E8, VIEW + 0x18BED4,
+                      VIEW + 0x18E24C, VIEW + 0x18DFE0, VIEW + 0x18AAA8,
+                      VIEW + 0x88C622, LIBOBJ + 0x11673E, LIBOBJ + 0x116574,
+                      VIEW + 0x861BB4, VIEW + 0x860E70,
+                      VIEW + 0x861084, VIEW + 0x861668, VIEW + 0x862868):
             pass
         else:
             raise AssertionError(hex(addr))
@@ -169,20 +330,15 @@ class Camera(Boot):
     def dispatch(self, call, a, b, c, e):
         if call == 5 and self.text(a) == RAW:
             assert b == 0
-        if call == 217 and self.fds[a][0] == SD.rstrip("/"):
-            if self.fds[a][1]:
-                return 0
-            records = bytearray()
-            for name in self.files:
-                if not name.startswith(SD):
-                    continue
-                leaf = name[len(SD):].encode()
-                size = (20 + len(leaf) + 7) & ~7
-                records.extend((struct.pack("<QqHB", 1, 0, size, 8) + leaf).ljust(size, b"\0"))
-            assert len(records) <= c
-            self.u.mem_write(b, bytes(records))
-            self.fds[a][1] = 1
-            return len(records)
+        if call == 192:
+            address = self.next_mmap
+            size = (b + 4095) & ~4095
+            self.u.mem_map(address, size)
+            self.next_mmap += size
+            return address
+        if call == 91:
+            self.u.mem_unmap(a, (b + 4095) & ~4095)
+            return 0
         if call == 140:
             path = self.fds[a][0]
             offset = b << 32 | c
@@ -205,8 +361,8 @@ class Camera(Boot):
         if call == 5 and self.text(a) in ("/tmp/zvc-sd", "/card"):
             assert not b & 3 and b & 0x40000
             return self.open_path("/card")
-        if call == 39:
-            assert self.temporary_mount and self.text(a) == "/tmp/zvc-sd"
+        if call == 39 and self.text(a) == "/tmp/zvc-sd":
+            assert self.temporary_mount
             return -17 if self.stale_mount_dir else 0
         if call == 40:
             assert not self.mounted
@@ -258,7 +414,8 @@ class Camera(Boot):
         for reg, value in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), args):
             self.u.reg_write(reg, value)
         self.u.emu_start(addr, stop, count=100000000)
-        assert self.u.reg_read(UC_ARM_REG_PC) == stop, f"did not return from {addr:#x}"
+        pc = self.u.reg_read(UC_ARM_REG_PC)
+        assert pc == stop, f"did not return from {addr:#x} (pc={pc:#x})"
 
         return self.u.reg_read(UC_ARM_REG_R0)
 
@@ -268,37 +425,92 @@ class Camera(Boot):
     def vcall(self, node, slot, *args):
         return self.call(self.word(self.word(node) + 4 * slot), node, *args)
 
-    def enter(self, row=None):
-        self.is_open = False
-        self.popup_row = self.row if row is None else row
-        before = len(self.open_requests)
-        assert self.call(VIEW + 0x86292D, OBJECT, self.popup_row) == 1
-        assert len(self.open_requests) == before
-        assert self.is_open
+    @property
+    def full_screen(self):
+        return self.word(self.page + 4) != self.root_rows
 
-    def label(self, index, *, needs_24=False, total=0):
-        assert self.is_open
-        # The native scan must see no child icon even when a label exists.
-        assert self.call(VIEW + 0x88D54D, POPUP, index) == 0xFFFFFFFF
-        self.call(VIEW + 0x88CC85, SCRATCH, POPUP, index)
-        x = self.word(SCRATCH)
-        assert x == 0x42780000  # Native 62.0f for mode 0.
-        put32(self.u, LABEL + 0x4C, x)
-        put32(self.u, POPUP + 0x6494, 1)  # Use native text property 35.
-        marker = self.call(VIEW + 0x88D36D, POPUP, index)
-        self.draw(marker)
-        assert self.word(LABEL + 0x4C) == x
-        expected = "LUT 格式过旧，需 24 项系数" if needs_24 else "从SD卡导入LUT"
-        if total > 12:
-            expected += f" (12/{total})"
-        assert self.texts[POPUP + 0x60D8] == expected
-        return self.texts[LABEL]
+    def cursor(self):
+        return self.word(OBJECT + 0x1F8)
+
+    def redraw(self):
+        self.call(VIEW + 0x8629F9, OBJECT, 1)
+
+    def reopen_view(self):
+        self.call(VIEW + 0x861EE7, OBJECT, self.root)
+
+    def map_key(self, event):
+        self.event_id = event
+        put32(self.u, SCRATCH, 0)
+        put32(self.u, SCRATCH + 4, 0)
+        self.call(VIEW + 0x2FCCC1, SETTING_VIEW, SCRATCH, SCRATCH + 4)
+        assert self.word(SCRATCH) == 0
+        return self.word(SCRATCH + 4)
+
+    def press(self, event, expected_action):
+        assert self.map_key(event) == expected_action
+        self.call(ACTION, SETTING_VIEW, expected_action)
+        self.event_id = 0
+
+    def menu_key(self):
+        self.press(6, 15)
+
+    def left(self):
+        self.press(4, 5)
+
+    def right(self):
+        self.press(3, 4)
+
+    def set_cursor(self, index):
+        row_page = self.child(self.child(self.root, self.word(self.root + 0x18) - 1), 0)
+        self.vcall(row_page, 48, index + 1)
+        self.redraw()
+        assert self.cursor() == index, (self.cursor(), index, self.word(row_page + 0x18),
+                                        self.word(OBJECT + 0x1E0), self.events[-3:])
+
+    def enter(self, row=None):
+        row = self.row if row is None else row
+        for _ in range(4):
+            if not self.full_screen:
+                break
+            self.cancel()
+        assert not self.full_screen and not self.is_open
+        if row == self.shortcut_row:
+            self.popup_row = row
+            before = len(self.open_requests)
+            assert self.call(VIEW + 0x86292D, OBJECT, row) == 1
+            assert len(self.open_requests) == before and self.is_open
+        else:
+            self.set_cursor(1 if row == self.manage else 2)
+            self.press(5, 1)
+            assert self.full_screen and not self.is_open
+
+    def label(self, index, *, heading=None):
+        assert self.full_screen and index < self.word(self.page + 8)
+        if heading:
+            assert self.texts[TOP_TITLE] == heading
+        return self.texts[FIRST_LABEL + index * LABEL_STRIDE]
+
+    def labels(self):
+        return [self.label(i) for i in range(self.word(self.page + 8))]
+
+    def page_indicator(self):
+        return f"{self.texts[PAGE_NUMBER]}/{self.texts[PAGE_COUNT]}"
+
+    def pick(self, label):
+        self.select(self.labels().index(label))
 
     def draw(self, resid):
         put32(self.u, SCRATCH, resid)
         self.call(VIEW + 0x88D99D, POPUP, LABEL, SCRATCH, stop=VIEW + 0x88D9A0)
 
     def select(self, index):
+        if self.full_screen:
+            assert index < self.word(self.page + 8)
+            self.set_cursor(index)
+            self.press(5, 1)
+            assert not self.is_open
+            assert self.word(SETTING_VIEW + 0x164) == 1
+            return
         assert self.is_open
         put32(self.u, OBJECT + 0x164, 2)
         row = self.popup_row
@@ -307,10 +519,33 @@ class Camera(Boot):
         assert result == 0 and not self.is_open and self.word(OBJECT + 0x164) == 1
 
     def cancel(self):
-        # Run the real native close routine with widget calls stubbed.
-        assert self.call(VIEW + 0x88C631, POPUP) == 1
+        if self.full_screen:
+            self.menu_key()
+            return
+        # The original MENU close routine still handles the shortcut popup.
+        assert self.is_open and self.call(VIEW + 0x88C631, POPUP) == 1
         assert self.word(POPUP + 0x6490) == 0
         self.is_open = False
+
+    def save_look(self, slot, adjustment, sharpness):
+        put32(self.u, self.state + 4, 1)  # LV_ACTIVE
+        put32(self.u, self.state + 16, slot)
+        self.u.mem_write(self.state + 416 + 114, bytes(self.u.mem_read(self.state + 416, 114)))
+        self.u.mem_write(self.state + 1896 + 19, bytes(self.u.mem_read(self.state + 1896, 19)))
+        self.u.mem_write(self.state + 416 + slot * 6, struct.pack("<4b2B", *adjustment))
+        self.u.mem_write(self.state + 1896 + slot, struct.pack("<b", sharpness))
+        self.call(PRELOAD + CFG["LV_SO_ON_EXIT"], OBJECT)  # Shutter half-press save
+        assert self.word(self.state + 12) == slot and self.word(self.state + 32) == 0
+
+    def adjustment(self, slot):
+        return (struct.unpack("<4b2B", self.u.mem_read(self.state + 416 + slot * 6, 6)),
+                struct.unpack("<b", self.u.mem_read(self.state + 1896 + slot, 1))[0])
+
+    def lut_menu_value(self):
+        self.vcall(self.stock_row, 10, SCRATCH)
+        self.vcall(self.word(SCRATCH), 32, 0, SCRATCH)
+        self.call(PRELOAD + CFG["LV_SO_SETTINGS_VALUE"], OBJECT, self.word(SCRATCH), LIBOBJ + 0x116575)
+        return self.texts.get(OBJECT + 0xB60)
 
 
 class ExfatImage:
@@ -409,20 +644,20 @@ class SdUpdateTest(unittest.TestCase):
     def test_absent_file(self):
         cam = Camera(self.old, self.config, temporary_mount=True)
         cam.enter()
-        self.assertEqual(cam.word(cam.row + 8), 2)
-        self.assertEqual(cam.label(0), "未找到可导入的 24 项滤镜包")
-        self.assertEqual(cam.label(1), "\u53d6\u6d88")
-        cam.select(1)
+        self.assertEqual(cam.labels(), ["未找到可导入的 24 项滤镜包"])
+        cam.select(0)
+        self.assertFalse(cam.full_screen)
+        self.assertEqual(cam.cursor(), 2)
         self.verify_untouched(cam)
         self.assertFalse(cam.mounted)
 
     def test_one_file_cancel_and_stock_label(self):
         cam = Camera(self.old, self.config, {"Update.bin": self.new})
         cam.enter()
-        self.assertEqual(cam.word(cam.row + 8), 2)
-        self.assertEqual(cam.label(0), "Update.bin")
-        self.assertEqual(cam.label(1), "\u53d6\u6d88")
-        cam.select(1)
+        self.assertEqual(cam.word(cam.page + 8), 2)
+        self.assertEqual(cam.label(0), "全部导入 (1个)")
+        self.assertEqual(cam.label(1), "Update.bin")
+        cam.cancel()
         self.verify_untouched(cam)
 
         # The stock layout can use a different origin or an image column.
@@ -434,21 +669,22 @@ class SdUpdateTest(unittest.TestCase):
         self.assertEqual(cam.events[-1], ("native-label", LABEL, stock_resid))
         self.assertFalse(cam.texts)
 
-    def test_scan_twelve_and_cancel(self):
+    def test_scan_all_and_cancel(self):
         files = {"bad.bin": b"x" * len(self.new), "oversize.bin": self.new + b"x",
                  "ignored.txt": self.new}
         names = [f"Look-{index:02}.BIN" for index in range(15)]
         files.update({name: self.new for name in reversed(names)})
         cam = Camera(self.old, self.config, files, temporary_mount=True)
         cam.enter()
-        self.assertEqual(cam.word(cam.row + 8), 12)
-        self.assertEqual([cam.label(i, total=len(names)) for i in range(12)], names[:12])
+        self.assertEqual(cam.labels(), ["全部导入 (15个)", *names[:5]])
+        cam.right()
+        self.assertEqual(cam.labels(), names[5:11])
         # Value renderer still sees the fixed SD left-label marker.
         cam.vcall(cam.row, 10, SCRATCH)
         cam.vcall(cam.word(SCRATCH), 32, 0, SCRATCH)
         self.assertEqual(cam.word(SCRATCH), 0x0204E959)
-        # An ordinary setter invocation is insufficient to import.
-        cam.vcall(cam.row, 47, 2)
+        # Redrawing and moving the stock cursor do not import a pack.
+        cam.set_cursor(2)
         cam.cancel()
         self.verify_untouched(cam)
         self.assertFalse(cam.mounted)
@@ -470,12 +706,13 @@ class SdUpdateTest(unittest.TestCase):
             with self.subTest(length=len(bad) if bad is not None else -1):
                 cam = Camera(self.old, self.config, {"Update.bin": self.new})
                 cam.enter()
-                self.assertEqual(cam.label(0), "Update.bin")
+                self.assertEqual(cam.label(1), "Update.bin")
                 if bad is None:
                     del cam.files[SD + "Update.bin"]
                 else:
                     cam.files[SD + "Update.bin"] = bad
-                cam.select(0)
+                cam.select(1)
+                self.assertEqual(cam.label(0), "滤镜包操作失败")
                 self.verify_untouched(cam)
 
     def test_ok_hot_reload_and_restart(self):
@@ -484,16 +721,16 @@ class SdUpdateTest(unittest.TestCase):
         grid_address = cam.kernel.symbols["boot_grids"]
         old_grid_bank = bytes(cam.kernel.u.mem_read(grid_address, 1620 * 10))
         cam.enter()
-        self.assertEqual(cam.label(0), "New.bin")
-        cam.select(0)
+        self.assertEqual(cam.label(1), "New.bin")
+        cam.select(1)
         self.assertEqual(cam.files[DEST], self.new)
         self.assertNotIn(TMP, cam.files)
         rename = cam.events.index(("rename", TMP, DEST))
         self.assertLess(cam.events.index(("fsync", TMP)), rename)
         sync = cam.events.index(("sync",))
         load = cam.events.index(("bridge", 0x7E5C, 2096))
+        self.assertLess(load, rename)
         self.assertLess(rename, sync)
-        self.assertLess(sync, load)
         self.assertLess(load, cam.events.index(("bridge", 0x7E5E, 0x260)))
         self.assertEqual(struct.unpack("<3I", cam.u.mem_read(cam.state + 12, 12)), (0, 0, 19))
         self.assertEqual((cam.word(cam.ctx + 0x260), cam.word(cam.ctx + 0x70)), (0, 1))
@@ -528,12 +765,12 @@ class SdUpdateTest(unittest.TestCase):
         bundle = pack_bundle([{**first, "coef24": coef24}, second])
         cam = Camera(self.old, self.config, {"Full.bin": bundle})
         cam.enter()
-        cam.select(0)
+        cam.select(1)
         self.assertEqual(cam.files[DEST], bundle)
         self.assertEqual(cam.events.count(("bridge", 0x7E5C, 2096)), 2)
         cam.files[SD + "Full.bin"] = self.old
         cam.enter()
-        cam.select(0)
+        cam.select(1)
         self.assertEqual(cam.files[DEST], self.old)
 
     def test_old_and_mixed_hidden_and_last_successful_file_remembered(self):
@@ -546,36 +783,24 @@ class SdUpdateTest(unittest.TestCase):
         struct.pack_into("<I", mixed, 20 + 2204 + 100, 1)
         mixed[20 + 2204:20 + 2 * 2204] = reseal(mixed[20 + 2204:20 + 2 * 2204])
         mixed = reseal(mixed)
-        path = DATA + "last-sd-lut"
         cam = Camera(self.old, self.config, {"Old.bin": old_format, "Mixed.bin": mixed,
                                             "First.bin": self.old, "Second.bin": self.new})
         cam.enter()
-        self.assertEqual([cam.label(i) for i in range(2)], ["First.bin", "Second.bin"])
-        cam.select(1)
-        self.assertEqual(cam.files[path], b"Second.bin")
-        cam.enter()
-        self.assertEqual([cam.label(i) for i in range(2)], ["First.bin", "Second.bin"])
-        self.assertEqual(cam.word(cam.row + 0x18), 2)
-        del cam.files[SD + "First.bin"]
-        cam.select(0)
-        self.assertEqual(cam.files[path], b"Second.bin")
+        self.assertEqual([cam.label(i) for i in range(3)],
+                         ["全部导入 (2个)", "First.bin", "Second.bin"])
+        cam.select(2)
+        self.assertEqual(cam.files[ACTIVE], b"Second.bin")
         self.assertEqual(cam.files[DEST], self.new)
-        restarted = Camera(self.new, cam.files[DATA + "zvc.cfg"],
-                           {"First.bin": self.old, "Second.bin": self.new})
-        restarted.files[path] = cam.files[path]
-        restarted.enter()
-        self.assertEqual(restarted.label(1), "Second.bin")
-        self.assertEqual(restarted.word(restarted.row + 0x18), 2)
-        item = restarted.child(restarted.row, 1)
-        self.assertEqual(restarted.word(item + 0x24), 2)
+        restarted = Camera(self.new, cam.files[DATA + "zvc.cfg"], storage=cam.storage())
+        restarted.enter(restarted.manage)
+        self.assertEqual(restarted.label(1, heading="管理机内滤镜包"), "* Second.bin")
         restarted.cancel()
-        # Per-entry CRCs can give distinct content the same outer CRC.
+        # The two bundles have the same outer CRC but different contents.
         self.assertNotEqual(self.old, self.new)
         self.assertEqual(self.old[-4:], self.new[-4:])
-        restarted.files[SD + "Second.bin"] = self.old
-        restarted.enter()
-        self.assertEqual(restarted.label(1), "Second.bin")
-        self.assertEqual(restarted.word(restarted.child(restarted.row, 1) + 0x24), 1)
+        restarted.enter(restarted.manage)
+        restarted.select(0)
+        self.assertEqual(restarted.files[DEST], self.old)
 
     def test_failed_reset_keeps_previous_bundle_and_settings(self):
         for fault in ("fail_config_sync", "fail_hot_commit"):
@@ -583,7 +808,8 @@ class SdUpdateTest(unittest.TestCase):
                 cam = Camera(self.old, self.config, {"Update.bin": self.new})
                 setattr(cam, fault, True)
                 cam.enter()
-                cam.select(0)
+                cam.select(1)
+                self.assertNotIn(PACKS + "Update.bin", cam.files)
                 self.assertEqual(cam.files[DEST], self.old)
                 self.assertEqual(cam.files[DATA + "zvc.cfg"], self.config)
                 self.assertEqual(cam.kernel.call("test_selected"), 1)
@@ -596,13 +822,13 @@ class SdUpdateTest(unittest.TestCase):
         raw = ExfatImage({"Base.bin": self.old, "Invalid.bin": b"x" * 2300, name: self.new})
         cam = Camera(self.old, self.config, raw=raw)
         cam.enter()
-        self.assertEqual([cam.label(i) for i in range(2)], ["Base.bin", name])
+        self.assertEqual([cam.label(i + 1) for i in range(2)], ["Base.bin", name])
         self.assertTrue(any(offset > 2**32 for offset in cam.raw_offsets))
-        cam.select(1)
+        cam.select(2)
         self.assertEqual(cam.files[DEST], self.new)
         self.assertFalse(cam.mounted)
 
-    def test_full_scan_natural_top_twelve_on_both_backends(self):
+    def test_full_scan_natural_sort_on_both_backends(self):
         names = ["!first.bin", "0.bin", "000.bin", "1.bin", "01.bin", "2.bin", "10.BIN",
                  "100000000000000000000.bin", "9999999999999999999999.bin",
                  "a8.bin", "A11.bin", "\u4e2d.bin", "\u8868.bin", "\U0001f305.bin"]
@@ -614,16 +840,20 @@ class SdUpdateTest(unittest.TestCase):
                 cam = Camera(self.old, self.config, files=None if raw else files,
                              raw=ExfatImage(files) if raw else None)
                 cam.enter()
-                self.assertEqual(cam.word(cam.row + 8), 12)
-                self.assertEqual([cam.label(i, total=len(names)) for i in range(12)], names[:12])
+                self.assertEqual(cam.label(0), "全部导入 (14个)")
+                actual = cam.labels()[1:]
+                for _ in range(2):
+                    cam.right()
+                    actual.extend(cam.labels())
+                self.assertEqual(actual, names)
 
     def test_reload_failure_restores_disk_and_live_catalog(self):
         cam = Camera(self.old, self.config, {"Update.bin": self.new})
         old_output = cam.kernel.outputs()
         cam.fail_hot_load = True
         cam.enter()
-        cam.select(0)
-        self.assertEqual(cam.events.count(("rename", TMP, DEST)), 2)
+        cam.select(1)
+        self.assertEqual(cam.events.count(("rename", TMP, DEST)), 0)
         self.assertEqual(cam.files[DEST], self.old)
         self.assertEqual(cam.files[DATA + "zvc.cfg"], self.config)
         self.assertEqual(cam.kernel.outputs(), old_output)
@@ -635,15 +865,532 @@ class SdUpdateTest(unittest.TestCase):
         cam = Camera(self.old, self.config, {"Reduced.bin": smaller})
         cam.fail_rename = True
         cam.enter()
-        cam.select(0)
+        cam.select(1)
+        cam.cancel()
         self.assertEqual(cam.files[DEST], self.old)
         self.assertNotIn(TMP, cam.files)
         cam.fail_rename = False
         cam.enter()
-        cam.select(0)
+        cam.select(1)
         self.assertEqual(cam.files[DEST], smaller)
         self.assertEqual(struct.unpack("<3I", cam.u.mem_read(cam.state + 12, 12)), (0, 0, 2))
         self.assertEqual(cam.files[DATA + "zvc.cfg"][8:40], bytes(32))
+
+    def test_migrate_empty_or_missing_directory_and_keep_legacy_adjustment(self):
+        small = pack_bundle(self.recipes[:1])
+        for storage, name in ((None, "Default.bin"), ({}, "Default.bin"),
+                              ({ACTIVE: b"Legacy.bin"}, "Legacy.bin")):
+            with self.subTest(storage=storage):
+                cam = Camera(small, self.config, storage=storage)
+                self.assertEqual(cam.files[PACKS + name], small)
+                self.assertEqual(cam.files[ACTIVE], name.encode())
+                self.assertEqual(cam.adjustment(1), ((2, -1, 3, -2, 4, 5), 3))
+                self.assertIn(MEMORY, cam.files)
+                cam.enter(cam.manage)
+                self.assertEqual(cam.labels(), ["* " + name])
+                cam.cancel()
+
+    def test_cold_boot_repairs_active_copy_from_named_pack(self):
+        active = pack_bundle(self.recipes[:1])
+        other = pack_bundle(self.recipes[1:2])
+        stored = {PACKS + "Look2.bin": other, PACKS + "Look10.bin": active,
+                  ACTIVE: b"Look10.bin"}
+        cam = Camera(other, self.config, storage=stored)
+        self.assertEqual(cam.files[DEST], active)
+        self.assertEqual(cam.files[DATA + "zvc.cfg"][8:40], bytes(32))
+        self.assertEqual(cam.word(cam.state + 12), 0)
+        for language, title in ((7, "管理机内滤镜包"), (8, "管理機內濾鏡包"), (0, "Manage LUT Packs")):
+            addr = LIBOBJ + 0x15ED0C
+            put32(cam.u, addr, 0x47702000 | language)
+            cam.u.ctl_remove_cache(addr, addr + 4)
+            cam.vcall(cam.manage, 10, SCRATCH)
+            cam.vcall(cam.word(SCRATCH), 32, 0, SCRATCH)
+            cam.call(PRELOAD + CFG["LV_SO_SETTINGS_VALUE"], OBJECT, cam.word(SCRATCH),
+                     LIBOBJ + 0x116575)
+            self.assertEqual(cam.texts[OBJECT + 0x7C8], title)
+            self.assertEqual(cam.texts[OBJECT + 0xB60], "Look10.bin")
+
+    def test_failed_same_name_overwrite_restores_stored_and_active_copies(self):
+        active = pack_bundle(self.recipes[:1])
+        other = pack_bundle(self.recipes[1:2])
+        cam = Camera(active, self.config, {"Default.bin": other})
+        memory = cam.files[MEMORY]
+        cam.fail_hot_commit = True
+        cam.enter()
+        cam.select(1)
+        self.assertEqual(cam.label(0), "滤镜包操作失败")
+        self.assertEqual(cam.files[PACKS + "Default.bin"], active)
+        self.assertEqual(cam.files[DEST], active)
+        self.assertEqual(cam.files[ACTIVE], b"Default.bin")
+        self.assertEqual(cam.files[MEMORY], memory)
+
+    def test_delete_only_inactive_requires_confirmation_and_clears_memory(self):
+        first = pack_bundle(self.recipes[:1])
+        second = pack_bundle(self.recipes[1:2])
+        cam = Camera(first, self.config, {"Look2.bin": second})
+        cam.enter()
+        cam.select(1)
+        self.assertEqual(cam.labels(), ["已导入 1 个滤镜包"])
+        cam.save_look(1, (1, -2, 3, -4, 5, 6), -3)
+        cam.enter(cam.manage)
+        self.assertEqual(cam.labels(), ["Default.bin", "* Look2.bin", "删除机内滤镜包..."])
+        cam.select(0)
+        self.assertEqual(cam.files[ACTIVE], b"Default.bin")
+        self.assertEqual(cam.label(0), "* Default.bin")
+
+        cam.pick("删除机内滤镜包...")
+        self.assertEqual(cam.labels(), ["Look2.bin"])
+        cam.select(0)
+        self.assertEqual(cam.label(0, heading="Look2.bin"), "取消")
+        self.assertEqual(cam.label(1), "确认删除")
+        self.assertEqual(cam.cursor(), 0)
+        cam.select(0)
+        self.assertIn(PACKS + "Look2.bin", cam.files)
+
+        cam.select(0)
+        memory = cam.files[MEMORY]
+        # The on-disk active name can change after the list is prepared.
+        cam.files[ACTIVE] = b"Look2.bin"
+        cam.select(1)
+        self.assertEqual(cam.label(0), "滤镜包操作失败")
+        self.assertIn(PACKS + "Look2.bin", cam.files)
+        cam.select(0)
+        cam.files[ACTIVE] = b"Default.bin"
+
+        cam.select(1)
+        self.assertNotIn(PACKS + "Look2.bin", cam.files)
+        self.assertNotEqual(cam.files[MEMORY], memory)
+        self.assertEqual(cam.labels(), ["* Default.bin"])
+        cam.enter()
+        cam.select(1)
+        self.assertEqual(cam.adjustment(1), ((0, 0, 0, 0, 0, 10), 0))
+
+    def test_batch_overwrites_active_and_stops_at_capacity(self):
+        first = pack_bundle(self.recipes[:1])
+        second = pack_bundle(self.recipes[1:2])
+        storage = {PACKS + f"Pack{i}.bin": first for i in range(1, 18)}
+        storage[ACTIVE] = b"Pack1.bin"
+        files = {"Pack20.bin": second, "Pack19.bin": second, "Pack1.bin": second,
+                 "Pack18.bin": second}
+        cam = Camera(first, None, files, storage=storage)
+        cam.enter()
+        self.assertEqual([cam.label(i) for i in range(5)],
+                         ["全部导入 (4个)", "Pack1.bin", "Pack18.bin", "Pack19.bin", "Pack20.bin"])
+        cam.select(0)
+        self.assertEqual(cam.label(0), "已导入 2 个，机内已满18个")
+        self.assertEqual(cam.files[DEST], second)
+        self.assertEqual(cam.files[ACTIVE], b"Pack1.bin")
+        self.assertEqual(cam.files[PACKS + "Pack1.bin"], second)
+        self.assertEqual(cam.files[PACKS + "Pack18.bin"], second)
+        self.assertNotIn(PACKS + "Pack19.bin", cam.files)
+        self.assertNotIn(PACKS + "Pack20.bin", cam.files)
+        cam.select(0)
+        self.assertEqual(cam.cursor(), 0)
+        cam.select(3)
+        self.assertEqual(cam.label(0), "机内已满18个包，请先删除旧包")
+        cam.cancel()
+        self.assertEqual(cam.cursor(), 3)
+        cam.files[SD + "Pack18.bin"] = first
+        cam.enter()
+        cam.select(2)
+        self.assertEqual(cam.files[PACKS + "Pack18.bin"], first)
+        self.assertEqual(cam.files[ACTIVE], b"Pack18.bin")
+        self.assertEqual(cam.files[DEST], first)
+
+    def test_batch_complete_and_all_sd_options_remain_selectable(self):
+        small = pack_bundle(self.recipes[:1])
+        # Cover multiple getdents64 buffers and the dynamically allocated SD list.
+        names = [f"Pack{n}-abcdefghijklmnop.bin" for n in range(1, 35)]
+        files = dict.fromkeys(reversed(names), small)
+        cam = Camera(small, None, files)
+        cam.enter()
+        self.assertEqual(cam.labels(), ["全部导入 (34个)", *names[:5]])
+        cam.right()
+        self.assertEqual(cam.labels(), names[5:11])
+        cam.left()
+        self.assertEqual(cam.label(1), names[0])
+        for page in range(1, 6):
+            cam.right()
+            self.assertEqual(cam.labels(), names[page * 6 - 1:page * 6 + 5])
+        self.assertEqual(cam.label(4), names[-1])
+        cam.select(4)
+        self.assertEqual(cam.label(0), "已导入 1 个滤镜包")
+        cam.cancel()
+        self.assertEqual(cam.cursor(), 4)
+        self.assertEqual(cam.labels(), names[-5:])
+        cam.files = {k: v for k, v in cam.files.items() if not k.startswith(SD)}
+        cam.files.update({SD + "Pack2.bin": small, SD + "Pack10.bin": small})
+        cam.enter()
+        cam.select(0)
+        self.assertEqual(cam.label(0), "已导入 2 个滤镜包")
+        self.assertEqual(cam.files[ACTIVE], names[-1].encode())
+        self.assertEqual(cam.files[PACKS + "Pack2.bin"], small)
+        self.assertEqual(cam.files[PACKS + "Pack10.bin"], small)
+
+    def test_menu_unwinds_each_level_and_only_consumes_inside_custom_tab(self):
+        small = pack_bundle(self.recipes[:1])
+        storage = {PACKS + name: small for name in ("A.bin", "B.bin", "C.bin")}
+        storage[ACTIVE] = b"A.bin"
+        cam = Camera(small, None, storage=storage)
+        for tab in (*range(1, 7), 7):
+            put32(cam.u, cam.root + 0x18, tab)
+            cam.redraw()
+            cam.left()
+            cam.right()
+            self.assertEqual(cam.events[-2:], [("stock-left",), ("stock-right",)])
+            before = len([e for e in cam.events if e == ("stock-menu",)])
+            cam.menu_key()
+            self.assertEqual(len([e for e in cam.events if e == ("stock-menu",)]), before + 1)
+        cam.enter(cam.manage)
+        cam.left()
+        cam.right()
+        self.assertEqual(cam.events[-2:], [("stock-left",), ("stock-right",)])
+        cam.select(3)
+        cam.select(1)
+        self.assertEqual(cam.cursor(), 0)
+        self.assertEqual(cam.label(0, heading="C.bin"), "取消")
+        before = cam.events.count(("stock-menu",))
+        cam.menu_key()
+        self.assertEqual(cam.labels(), ["B.bin", "C.bin"])
+        self.assertEqual(cam.cursor(), 1)
+        cam.menu_key()
+        self.assertEqual(cam.label(3), "删除机内滤镜包...")
+        self.assertEqual(cam.cursor(), 3)
+        cam.menu_key()
+        self.assertFalse(cam.full_screen)
+        self.assertEqual(cam.cursor(), 1)
+        self.assertEqual(cam.events.count(("stock-menu",)), before)
+        cam.menu_key()
+        self.assertEqual(cam.events.count(("stock-menu",)), before + 1)
+        self.assertFalse(any(e == ("native-open",) for e in cam.events))
+
+    def test_exit_set_root_and_tab_switch_discard_subpage_and_restore_layout(self):
+        small = pack_bundle(self.recipes[:1])
+        cam = Camera(small, None, {"A.bin": small})
+        def width():
+            return struct.unpack("<f", cam.u.mem_read(FIRST_LABEL + 0x164, 4))[0]
+
+        for kind in ("exit", "reopen", "tab"):
+            with self.subTest(kind=kind):
+                cam.enter()
+                self.assertEqual(width(), 625)
+                if kind == "exit":
+                    # The stock lifecycle callback also runs when S1 closes the view.
+                    cam.call(VIEW + 0x2FF989, SETTING_VIEW)
+                    self.assertIn(("native-exit",), cam.events)
+                elif kind == "reopen":
+                    cam.reopen_view()
+                else:
+                    cam.vcall(cam.root, 48, 6)
+                    cam.redraw()
+                    self.assertFalse(cam.full_screen)
+                    self.assertEqual(width(), 390)
+                    cam.menu_key()
+                    self.assertEqual(cam.events[-1], ("stock-menu",))
+                    cam.vcall(cam.root, 48, 7)
+                    cam.redraw()
+                self.assertFalse(cam.full_screen)
+                self.assertEqual(width(), 390)
+                cam.menu_key()
+                self.assertEqual(cam.events[-1], ("stock-menu",))
+
+    def test_eighteen_internal_packs_flip_in_place_and_keep_active_marker(self):
+        bundle = pack_bundle(self.recipes[:1])
+        storage = {PACKS + f"Pack{i}.bin": bundle for i in range(1, 19)}
+        storage[ACTIVE] = b"Pack18.bin"
+        cam = Camera(bundle, None, storage=storage)
+        cam.enter(cam.manage)
+        self.assertEqual(cam.label(5), "* Pack18.bin")
+        self.assertEqual(cam.cursor(), 5)
+        cam.right()
+        cam.right()
+        self.assertEqual(cam.labels(), [f"Pack{i}.bin" for i in range(1, 7)])
+        cam.left()
+        self.assertEqual(cam.labels(), ["删除机内滤镜包..."])
+        cam.right()
+        self.assertEqual(cam.label(0), "Pack1.bin")
+        for first in (7, 13):
+            cam.right()
+            self.assertIn(("native-draw", 6, 0), cam.events)
+            self.assertEqual(cam.labels(), [
+                f"{'* ' if i == 18 else ''}Pack{i}.bin" for i in range(first, first + 6)
+            ])
+        self.assertEqual(cam.label(2), "Pack15.bin")
+        cam.select(2)
+        self.assertEqual(cam.label(2), "* Pack15.bin")
+        self.assertEqual(cam.cursor(), 2)
+        cam.right()
+        cam.select(0)
+        remaining = [f"Pack{i}.bin" for i in range(1, 19) if i != 15]
+        for offset in (0, 6, 12):
+            self.assertEqual(cam.labels(), remaining[offset:offset + 6])
+            cam.right()
+        cam.cancel()
+        self.assertEqual(cam.label(cam.cursor()), "删除机内滤镜包...")
+        cam.left()
+        self.assertEqual(cam.label(2), "* Pack15.bin")
+
+    def test_native_page_indicator_tracks_subpages_and_stock_tabs(self):
+        bundle = pack_bundle(self.recipes[:1])
+        storage = {PACKS + f"Pack{i}.bin": bundle for i in range(1, 9)}
+        storage[ACTIVE] = b"Pack1.bin"
+        cam = Camera(bundle, None, {f"Card{i}.bin": bundle for i in range(1, 7)}, storage=storage)
+
+        def check(text, arrows, *, stock=False):
+            self.assertEqual(cam.page_indicator(), text)
+            self.assertEqual((cam.arrow_modes[LEFT_ARROW], cam.arrow_modes[RIGHT_ARROW]), arrows)
+            number_events = [e for e in cam.events if e[0] == "page-number"]
+            self.assertEqual([e[1] for e in number_events[-2:]], [stock, stock])
+            self.assertFalse(cam.numbers)
+
+        cam.enter(cam.manage)
+        check("1/2", (3, 2))
+        cam.right()
+        check("2/2", (2, 3))
+        cam.select(2)
+        check("1/2", (3, 2))
+        cam.right()
+        check("2/2", (2, 3))
+        cam.select(0)
+        check("1/1", (3, 3))
+        cam.menu_key()
+        check("2/2", (2, 3))
+        cam.menu_key()
+        check("2/2", (2, 3))
+        cam.menu_key()
+        check("1/1", (3, 3), stock=True)
+
+        cam.enter()
+        check("1/2", (3, 2))
+        cam.right()
+        check("2/2", (2, 3))
+        cam.left()
+        check("1/2", (3, 2))
+        cam.select(0)
+        check("1/1", (3, 3))
+        cam.menu_key()
+        check("1/2", (3, 2))
+        cam.menu_key()
+        check("1/1", (3, 3), stock=True)
+
+        for tab in range(1, 7):
+            put32(cam.u, cam.root + 0x18, tab)
+            cam.redraw()
+            check("1/1", (3, 3), stock=True)
+        # A genuine multi-page graph lets native code supply a value other than 1/1.
+        stock_tab = cam.child(cam.root, 5)
+        stock_page = cam.child(stock_tab, 0)
+        children, second = 0x7002B000, 0x7002B020
+        cam.u.mem_write(second, bytes(cam.u.mem_read(stock_page, 40)))
+        cam.u.mem_write(children, struct.pack("<II", stock_page, second))
+        put32(cam.u, stock_tab + 4, children)
+        put32(cam.u, stock_tab + 8, 2)
+        put32(cam.u, stock_tab + 0x18, 2)
+        cam.redraw()
+        check("2/2", (2, 3), stock=True)
+
+    def test_manage_opens_on_active_pack_on_second_and_third_pages(self):
+        bundle = pack_bundle(self.recipes[:1])
+        stored = {PACKS + f"Pack{i}.bin": bundle for i in range(1, 16)}
+        for active, page, row, right in (("Pack9.bin", "2/3", 2, 2), ("Pack14.bin", "3/3", 1, 3)):
+            with self.subTest(active=active):
+                cam = Camera(bundle, None, storage={**stored, ACTIVE: active.encode()})
+                for _ in range(2):
+                    cam.enter(cam.manage)
+                    self.assertEqual(cam.page_indicator(), page)
+                    self.assertEqual((cam.arrow_modes[LEFT_ARROW], cam.arrow_modes[RIGHT_ARROW]), (2, right))
+                    self.assertEqual(cam.cursor(), row)
+                    self.assertEqual(cam.label(row), "* " + active)
+                    cam.menu_key()
+                    self.assertEqual(cam.cursor(), 1)
+                    self.assertEqual(cam.page_indicator(), "1/1")
+
+    def test_raw_ok_reproduces_stock_gate_rejection_on_leaf(self):
+        first = pack_bundle(self.recipes[:1])
+        second = pack_bundle(self.recipes[1:2])
+        cam = Camera(first, None, storage={
+            PACKS + "First.bin": first, PACKS + "Second.bin": second, ACTIVE: b"First.bin"
+        })
+        gate = VIEW + OK_GATE
+        patch = bytes(cam.u.mem_read(gate, 4))
+
+        def replace_gate(data):
+            cam.u.mem_write(gate, data)
+            cam.u.ctl_remove_cache(gate, gate + 4)
+
+        replace_gate(ORIGINAL[OK_GATE:OK_GATE + 4])
+        cam.enter(cam.manage)  # Native root row has property 12 and two options.
+        cam.press(1, 2)  # Raw DOWN executes stock widget navigation and updates the node.
+        self.assertEqual(cam.cursor(), 1)
+        self.assertEqual(cam.map_key(5), 0)  # Native mapper drops the synthetic leaf.
+        self.assertEqual(cam.files[ACTIVE], b"First.bin")
+        replace_gate(patch)
+        put32(cam.u, OBJECT + 0x1D8, 1)
+        self.assertEqual(cam.map_key(5), 0)  # The row is inactive with the tab bar focused.
+        put32(cam.u, OBJECT + 0x1D8, 0)
+        cam.press(5, 1)
+        self.assertEqual(cam.files[ACTIVE], b"Second.bin")
+        self.assertEqual(cam.files[DEST], second)
+        self.assertEqual(cam.label(1), "* Second.bin")
+
+    def test_crc_memory_for_changed_recipe_and_corruption(self):
+        first, second = self.recipes[:2]
+        common = pack_bundle([first, second])
+        reordered = pack_bundle([second, first])
+        changed = pack_bundle([{**first, "matrix": [1000] + first["matrix"][1:]}, second])
+        cam = Camera(common, None, {"Reordered.bin": reordered})
+        tuning = ((-1, 2, -3, 4, 5, 6), -4)
+        cam.save_look(1, *tuning)
+        cam.enter()
+        cam.select(1)
+        self.assertEqual(cam.adjustment(2), tuning)
+        cam.files[SD + "Reordered.bin"] = changed
+        cam.enter()
+        cam.select(1)
+        self.assertEqual(cam.adjustment(1), ((0, 0, 0, 0, 0, 10), 0))
+        cam.enter(cam.manage)
+        cam.select(0)
+        self.assertEqual(cam.adjustment(1), tuning)
+        restarted = Camera(common, cam.files[DATA + "zvc.cfg"], storage=cam.storage())
+        self.assertEqual(restarted.adjustment(1), tuning)
+        restarted.files[MEMORY] = b"broken"
+        restarted.enter(restarted.manage)
+        restarted.select(1)
+        self.assertEqual(restarted.adjustment(1), ((0, 0, 0, 0, 0, 10), 0))
+        restarted.save_look(1, *tuning)
+        memory = restarted.files[MEMORY]
+        self.assertEqual(struct.unpack_from("<II", memory), (0x31414C5A, 1))
+        self.assertEqual(len(memory), 3084)
+        self.assertEqual(memory, reseal(memory))
+
+    def test_pack_selection_recalled_with_adjustments_on_switch_and_import(self):
+        first, second, third = self.recipes[:3]
+        pack_a = pack_bundle([first, second])
+        pack_b = pack_bundle([first, third])
+        fresh = pack_bundle([second, third])
+        # The existing outer checksums match for packs with the same entry count.
+        self.assertEqual(pack_a[-4:], pack_b[-4:])
+        cam = Camera(pack_a, None, {"Alias.bin": pack_a, "Fresh.bin": fresh}, storage={
+            PACKS + "A.bin": pack_a, PACKS + "B.bin": pack_b, ACTIVE: b"A.bin",
+        })
+        tuning_a = ((-1, 2, -3, 4, 5, 6), -4)
+        tuning_b = ((2, -4, 3, -2, 1, 7), 3)
+
+        def check_selected(slot, tuning=None, name=None):
+            self.assertEqual(cam.kernel.call("test_selected"), slot)
+            self.assertEqual((cam.word(cam.state + 12), cam.word(cam.state + 16)), (slot, slot))
+            self.assertEqual(cam.word(cam.ctx + 0x260), slot)
+            if tuning:
+                self.assertEqual(cam.adjustment(slot), tuning)
+            if name:
+                self.assertEqual(cam.lut_menu_value(), name)
+
+        cam.save_look(1, *tuning_a)
+        self.assertEqual(struct.unpack_from("<II", cam.files[PACK_SELECTIONS]), (0x3153505A, 1))
+        cam.enter(cam.manage)
+        cam.pick("B.bin")
+        check_selected(0)
+        cam.menu_key()
+        cam.save_look(2, *tuning_b)
+        cam.enter(cam.manage)
+        cam.pick("A.bin")
+        cam.menu_key()
+        check_selected(1, tuning_a, first["name"])
+        contrast, saturation, highlights, shadows, fade, strength = tuning_a[0]
+        mask = ((contrast + 9) | (saturation + 9) << 5 | (highlights + 9) << 10 |
+                (shadows + 9) << 15 | fade << 20 | strength << 24)
+        self.assertIn(("hot-selection", 1, mask), cam.events)
+        cam.enter(cam.manage)
+        cam.pick("B.bin")
+        check_selected(2, tuning_b)
+        cam.enter()
+        cam.pick("Fresh.bin")
+        check_selected(0)
+        cam.enter()
+        cam.pick("Alias.bin")
+        check_selected(1, tuning_a, first["name"])
+        config = cam.files[DATA + "zvc.cfg"]
+        cam = Camera(pack_a, config, storage=cam.storage())
+        check_selected(1, tuning_a)
+        cam.save_look(0, (0, 0, 0, 0, 0, 10), 127)
+        cam.enter(cam.manage)
+        cam.pick("B.bin")
+        check_selected(2, tuning_b)
+        cam.enter(cam.manage)
+        cam.pick("Alias.bin")
+        check_selected(0)
+        cam.files[ACTIVE] = b"B.bin"
+        cam = Camera(pack_a, cam.files[DATA + "zvc.cfg"], storage=cam.storage())
+        self.assertEqual(cam.files[DEST], pack_b)
+        self.assertEqual(cam.files[DATA + "zvc.cfg"][8:40].split(b"\0")[0].decode(), third["id"])
+        check_selected(2, tuning_b)
+
+    def test_pack_selection_lru_out_of_range_and_corrupt_file(self):
+        first, second = self.recipes[:2]
+        source, target = pack_bundle([first]), pack_bundle([second])
+        crc = zlib.crc32(target[:20] + target[20:-8])
+        others = [i for i in range(33) if i != crc][:31]
+
+        def history(slot):
+            items = b"".join(struct.pack("<II", key, 0) for key in others)
+            return reseal(struct.pack("<IIII", 0x3153505A, 32, crc, slot) + items + bytes(4))
+
+        for raw, expected in ((history(1), 1), (history(2), 0), (history(1)[:-1] + b"x", 0)):
+            with self.subTest(expected=expected, crc_valid=raw == reseal(raw)):
+                cam = Camera(source, None, {"Target.bin": target}, storage={PACK_SELECTIONS: raw})
+                cam.enter()
+                cam.select(1)
+                self.assertEqual(cam.kernel.call("test_selected"), expected)
+                updated = cam.files[PACK_SELECTIONS]
+                self.assertEqual(updated, reseal(updated))
+                keys = list(struct.iter_unpack("<II", updated[8:-4]))
+                self.assertEqual(keys[struct.unpack_from("<I", updated, 4)[0] - 1], (crc, expected))
+                if expected:
+                    self.assertEqual(len(updated), 268)
+                    self.assertEqual(struct.unpack_from("<I", updated, 4)[0], 32)
+                    self.assertEqual([key for key, _ in keys[:30]], others[1:])
+
+    def test_legacy_128_adjustments_upgrade_without_losing_records(self):
+        bundle = pack_bundle(self.recipes[:1])
+        crc, = struct.unpack_from("<I", bundle, 20 + 2204 - 4)
+        keys = [key for key in range(128) if key != crc][:127] + [crc]
+        entries = b"".join(struct.pack("<I4b2BbB", key, 2, 1, -2, -1, 3, 4, -5, 0)
+                           for key in keys)
+        old = reseal(struct.pack("<II", 0x31414C5A, 128) + entries + bytes(4))
+        store = {PACKS + "Default.bin": bundle, ACTIVE: b"Default.bin", MEMORY: old}
+        cam = Camera(bundle, None, storage=store)
+        self.assertEqual(cam.adjustment(1), ((2, 1, -2, -1, 3, 4), -5))
+        upgraded = cam.files[MEMORY]
+        self.assertEqual(upgraded, reseal(old[:-4] + bytes(3084 - len(old) + 4)))
+        reopened = Camera(bundle, None, storage=cam.storage())
+        self.assertEqual(reopened.adjustment(1), cam.adjustment(1))
+        damaged = Camera(bundle, None, storage={**store, MEMORY: old[:-1] + bytes([old[-1] ^ 1])})
+        self.assertEqual(damaged.adjustment(1), ((0, 0, 0, 0, 0, 10), 0))
+
+    def test_crc_memory_uses_lru_instead_of_insertion_order(self):
+        first, second = self.recipes[:2]
+        source = pack_bundle([first])
+        target = pack_bundle([first, second])
+        first_crc, = struct.unpack_from("<I", target, 20 + 2204 - 4)
+        second_crc, = struct.unpack_from("<I", target, 20 + 2 * 2204 - 4)
+        others = [n for n in range(257) if n not in (first_crc, second_crc)][:255]
+        keys = [first_crc, *others]
+        entries = b"".join(struct.pack("<I4b2BbB", key, 2, 1, -2, -1, 3, 4, -5, 0)
+                           for key in keys)
+        cam = Camera(source, None, {"Target.bin": target}, storage={
+            PACKS + "Default.bin": source, ACTIVE: b"Default.bin",
+            MEMORY: reseal(struct.pack("<II", 0x31414C5A, 256) + entries + bytes(4)),
+        })
+        cam.enter()
+        cam.select(1)
+        self.assertEqual(cam.adjustment(1), ((2, 1, -2, -1, 3, 4), -5))
+        cam.save_look(2, (1, 2, 3, 4, 5, 7), 2)
+        memory = cam.files[MEMORY]
+        self.assertEqual(struct.unpack_from("<II", memory), (0x31414C5A, 256))
+        self.assertEqual(len(memory), 3084)
+        self.assertEqual(memory, reseal(memory))
+        actual = [struct.unpack_from("<I", memory, 8 + i * 12)[0] for i in range(256)]
+        self.assertEqual(actual, others[1:] + [first_crc, second_crc])
 
 
 if __name__ == "__main__":

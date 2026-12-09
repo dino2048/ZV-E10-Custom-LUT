@@ -3,6 +3,7 @@
 #include "zvc_guard.h"
 #include "../lut_view/lv_state.h"
 #include "look_bundle.h"
+#include "pack_store.h"
 #include "sd_update.h"
 
 typedef unsigned short u16;
@@ -315,12 +316,6 @@ static int load_images(int release)
     return rc;
 }
 
-static int parse_bundle(u32 *digest)
-{
-    int n = read_file_all(ZVC_LOOK_PATH, bundle, sizeof(bundle));
-    return zvc_parse_bundle(bundle, n, &initial_view, digest);
-}
-
 static long catalog_command(u32 action, u32 arg)
 {
     return sc6(SYS_WRITE, ZVC_FD_CATALOG, arg, action, 0, 0, 0);
@@ -353,9 +348,10 @@ static int init_catalog(u32 digest)
     return (int)rc;
 }
 
-static void load_config(void)
+static int load_config(void)
 {
     ZvcConfigState cfg;
+    int matched = 0;
     for (u32 i = 0; i < NUM_SLOTS; i++)
         initial_view.sharpness[i] = ZVC_SHARPNESS_NATIVE;
     initial_view.native_sharpness = ZVC_SHARPNESS_NATIVE;
@@ -363,14 +359,14 @@ static void load_config(void)
     int v5 = size == sizeof(cfg);
     if (v5) {
         if (!zvc_cfg_valid(&cfg))
-            return;
+            return 0;
     } else {
         if (size != ZVC_CFG_V4_CRC_OFFSET + 4 || cfg.magic != ZVC_CFG_MAGIC || cfg.version != 4)
-            return;
+            return 0;
         const u8 *crc = (const u8 *)&cfg + ZVC_CFG_V4_CRC_OFFSET;
         u32 value = (u32)crc[0] | (u32)crc[1] << 8 | (u32)crc[2] << 16 | (u32)crc[3] << 24;
         if (value != zvc_crc32(&cfg, ZVC_CFG_V4_CRC_OFFSET))
-            return;
+            return 0;
     }
     for (u32 i = 1; i < initial_view.num_slots; i++) {
         const char *id = initial_view.look_ids[i];
@@ -380,6 +376,7 @@ static void load_config(void)
             const ZvcConfigLook *entry = &cfg.looks[j];
             if (zvc_id_equal(entry->id, id) && zvc_adjust_valid(entry->adjust)) {
                 initial_view.adjust[i] = entry->adjust;
+                matched |= 1u << i;
                 if (v5 && zvc_sharpness_valid(cfg.sharpness[j]))
                     initial_view.sharpness[i] = cfg.sharpness[j];
                 break;
@@ -393,6 +390,7 @@ static void load_config(void)
             initial_view.native_sharpness = cfg.native_sharpness;
     }
     initial_view.preview_sel = initial_view.saved_sel;
+    return matched;
 }
 
 static int sync_settings_directory(void)
@@ -457,9 +455,9 @@ static int guard_save(ZvcBootGuard *g) {
 typedef struct {
     u32 va, n, offset;
 } UndoWrite;
-static UndoWrite undo[16];
-/* The native patch sites take 94 bytes, including ViewBase::openView (8 B). */
-static u8 original[DA_SIZE + LV_SIZE + sizeof(ZvcUiBinding) + sizeof(LvState) + 94];
+static UndoWrite undo[20];
+/* The native patch sites take 106 bytes, including the three menu branches. */
+static u8 original[DA_SIZE + LV_SIZE + sizeof(ZvcUiBinding) + sizeof(LvState) + 106];
 static u32 undo_count, undo_bytes;
 
 static int journal_write(long fd, u32 va, const u8 *buf, u32 n)
@@ -496,7 +494,7 @@ static void bind_images(u32 view, u32 libobj, u32 cave, u32 preload)
     put32(da_img + DA_OFF_SET_RES1, view + 0x861EF9u);
     put32(da_img + DA_OFF_SET_RES2, view + 0x861F05u);
     put32(da_img + DA_OFF_ENT_RES, view + 0x862935u);
-    put32(da_img + DA_OFF_FN_SET, cave + DA_OFF_PAY_SET + 1u);
+    put32(da_img + DA_OFF_FN_SET, preload + SD_SO_SET_ROOT);
     put32(da_img + DA_OFF_FN_ENT, preload + SD_SO_ENTER);
     put32(da_img + DA_OFF_FN_LBL, libobj + 0x116575u);
     put32(da_img + DA_OFF_CTX + ZVC_DA_SELECTED, initial_view.saved_sel);
@@ -505,6 +503,14 @@ static void bind_images(u32 view, u32 libobj, u32 cave, u32 preload)
     put32(da_img + DA_OFF_CTX + DA_SHORTCUT_INIT, preload + SD_SO_SHORTCUT_INIT);
     put32(da_img + DA_OFF_POPUP_RENDERER, preload + SD_SO_DRAW);
     put32(da_img + DA_OFF_POPUP_CONFIRMER, preload + SD_SO_CONFIRM);
+    put32(da_img + DA_OFF_MENU_ACTION_HANDLER, preload + SD_SO_MENU_ACTION);
+    put32(da_img + DA_OFF_MENU_ACTION_RESUME, view + 0x30412Fu);
+    put32(da_img + DA_OFF_MENU_OK_HANDLER, preload + SD_SO_MENU_OK);
+    put32(da_img + DA_OFF_MENU_OK_RESUME, view + 0x2FB2A5u);
+    put32(da_img + DA_OFF_MENU_EXIT_HANDLER, preload + SD_SO_MENU_EXIT);
+    put32(da_img + DA_OFF_MENU_EXIT_RESUME, view + 0x2FF98Du);
+    put32(da_img + DA_OFF_MENU_REDRAW_HANDLER, preload + SD_SO_MENU_REDRAW);
+    put32(da_img + DA_OFF_MENU_REDRAW_RESUME, view + 0x8629FDu);
     put32(lv_img + LV_OFF_FN_ACT, preload + LV_SO_ON_ACTION);
     put32(lv_img + LV_OFF_FN_EXT, preload + LV_SO_ON_EXIT);
     put32(lv_img + LV_OFF_FN_CUR, preload + LV_SO_ON_CURSOR);
@@ -549,7 +555,8 @@ static int bind_preload_ui(long fd, u32 view, u32 libobj, u32 cave, u32 preload)
     u32 ctx = cave + DA_OFF_CTX;
     ZvcUiBinding binding = {
         ZVC_UI_ABI, view, libobj, ctx, ctx + DA_SD_ROW,
-        cave + DA_OFF_PAY_ENT + 1u, libobj + 0x15ED0Du, ctx + DA_SHORTCUT_ROW
+        cave + DA_OFF_PAY_ENT + 1u, libobj + 0x15ED0Du, ctx + DA_SHORTCUT_ROW,
+        ctx + DA_MANAGE_ROW, cave + DA_OFF_PAY_SET + 1u, cave + DA_OFF_NATIVE_MENU_REDRAW + 1u
     };
     return journal_write(fd, binding_addr, (const u8 *)&binding, sizeof(binding)) ||
            journal_write(fd, state_addr, (const u8 *)&initial_view, sizeof(initial_view));
@@ -569,8 +576,13 @@ static const u8 orig_value[] = {0xda,0xf8,0x00,0x30};
 static const u8 orig_open_vb[] = {
     0x80,0xb5,0x00,0xaf,0xcf,0xf7,0x0a,0xe9,0xbd,0xe8,0x80,0x40,0xcf,0xf7,0x0c,0xbe
 };
+static const u8 orig_label_size[] = {0xf0,0xb5,0x04,0x46,0x83,0xb0,0x0e,0x46};
 static const u8 orig_popup_draw[] = {0xff,0xf7,0x12,0xfa};
 static const u8 orig_popup_confirm[] = {0xfe,0xf7,0x2e,0xfa};
+static const u8 orig_menu_action[] = {0xb0,0xb5,0x04,0x46,0x00,0xaf,0x93,0x29};
+static const u8 orig_menu_ok[] = {0x2d,0xe9,0xf0,0x41,0x82,0xb0,0x00,0xaf};
+static const u8 orig_menu_exit[] = {0xb0,0xb5,0x86,0xb0,0x00,0xaf,0x05,0x46};
+static const u8 orig_menu_redraw[] = {0x00,0xf5,0xc2,0x33,0x03,0xf5,0x2a,0x73};
 static const u8 orig_bg_visible[] = {0x01,0x23};
 static const u8 tab_bg_six[] = {0x46,0xc1,0x0c,0x02};
 static const u8 orig_tab_bg_seven[] = {0x44,0xcb,0x05,0x02};
@@ -581,6 +593,10 @@ static const Gate gates[] = {
     {0x8CC110u, sizeof(orig_cur), orig_cur}, {0x862284u, sizeof(orig_value), orig_value},
     {0x88D99Cu, sizeof(orig_popup_draw), orig_popup_draw},
     {0x3038EEu, sizeof(orig_popup_confirm), orig_popup_confirm},
+    {0x30412Au, sizeof(orig_menu_action), orig_menu_action},
+    {0x2FB2A0u, sizeof(orig_menu_ok), orig_menu_ok},
+    {0x2FF988u, sizeof(orig_menu_exit), orig_menu_exit},
+    {0x8629F8u, sizeof(orig_menu_redraw), orig_menu_redraw},
     {0x86126Au, sizeof(orig_bg_visible), orig_bg_visible},
     {0xA8AFD4u, sizeof(tab_bg_six), tab_bg_six},
     {0xA8AFD8u, sizeof(orig_tab_bg_seven), orig_tab_bg_seven},
@@ -596,7 +612,9 @@ static int gate_sites(long fd, u32 view, u32 libobj)
             return -22;
     }
     if (mem_rd(fd, libobj + 0x1394B0u, cur, sizeof(orig_open_vb)) ||
-        !memeq(cur, orig_open_vb, sizeof(orig_open_vb)))
+        !memeq(cur, orig_open_vb, sizeof(orig_open_vb)) ||
+        mem_rd(fd, libobj + 0x1161F0u, cur, sizeof(orig_label_size)) ||
+        !memeq(cur, orig_label_size, sizeof(orig_label_size)))
         return -22;
     return 0;
 }
@@ -641,6 +659,10 @@ static int install_ui(long fd, u32 view, u32 libobj, u32 preload)
         install_thumb_branch(fd, view + 0x862284u, lv_base + LV_OFF_VALUE, 1) ||
         install_thumb_branch(fd, view + 0x88D99Cu, cave + DA_OFF_POPUP_DRAW, 1) ||
         install_thumb_branch(fd, view + 0x3038EEu, cave + DA_OFF_POPUP_CONFIRM, 1) ||
+        install_thumb_branch(fd, view + 0x30412Au, cave + DA_OFF_MENU_ACTION, 0) ||
+        install_thumb_branch(fd, view + 0x2FB2A0u, cave + DA_OFF_MENU_OK, 0) ||
+        install_thumb_branch(fd, view + 0x2FF988u, cave + DA_OFF_MENU_EXIT, 0) ||
+        install_thumb_branch(fd, view + 0x8629F8u, cave + DA_OFF_MENU_REDRAW, 0) ||
         install_jump(fd, view + 0x8CE9A4u, lv_base + LV_OFF_TRAMP_ACT, sizeof(orig_act)) ||
         install_jump(fd, view + 0x8CD3F0u, lv_base + LV_OFF_TRAMP_EXT, sizeof(orig_ext)) ||
         install_jump(fd, view + 0x8CC110u, lv_base + LV_OFF_TRAMP_CUR, sizeof(orig_cur)) ||
@@ -727,7 +749,9 @@ int main(void)
         return 1;
     }
     u32 digest;
-    int bundle_status = parse_bundle(&digest);
+    int legacy = 0, recovered = 0;
+    int size = zvc_prepare_pack(bundle, &legacy, &recovered);
+    int bundle_status = zvc_parse_bundle(bundle, size, &initial_view, &digest);
     if (bundle_status == ZVC_BUNDLE_NEEDS_24) {
         u8 *bytes = (u8 *)&initial_view;
         for (u32 i = 0; i < sizeof(initial_view); ++i)
@@ -742,7 +766,23 @@ int main(void)
         log_s("/setting/zvc/zve10_looks.bin: invalid catalog\n");
         return 1;
     } else {
-        load_config();
+        initial_view.pack_fingerprint = zvc_bundle_fingerprint(bundle);
+        int matched = load_config();
+        if (recovered) {
+            initial_view.saved_sel = initial_view.preview_sel = zvc_recall_pack_selection(&initial_view);
+            initial_view.native_sharpness = ZVC_SHARPNESS_NATIVE;
+        }
+        int adjustments = zvc_restore_adjustments(&initial_view, legacy ? matched : 0, 1);
+        /* Write the old adjustments first so an interrupted migration can retry. */
+        if (legacy && (adjustments || zvc_migrate_pack(bundle, (u32)size)))
+            log_s("could not migrate legacy pack\n");
+        if (recovered) {
+            ZvcConfigState cfg;
+            zvc_config_from_view(&cfg, &initial_view, initial_view.saved_sel);
+            if (zvc_replace_file(ZVC_CONFIG_PATH, ZVC_CONFIG_PATH ".new", &cfg, sizeof(cfg)) ||
+                zvc_sync_directory(ZVC_SETTINGS))
+                log_s("could not persist recovered pack selection\n");
+        }
     }
 
     static char maps[131072];

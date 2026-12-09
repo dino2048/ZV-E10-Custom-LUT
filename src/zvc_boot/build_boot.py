@@ -151,7 +151,7 @@ def main():
          "-fPIC", "-fvisibility=hidden", "-Os", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-nostdlib", "-shared", "-Wl,-z,text",
          "-Wl,-init,zvc_preload_init", "-Wl,-soname,libzvc_preload.so",
-         "-Wl,--build-id=none", HERE / "libzvc_preload.c", HERE / "sd_update.c",
+         "-Wl,--build-id=none", HERE / "libzvc_preload.c", HERE / "sd_update.c", HERE / "pack_store.c",
          BASE / "lut_view/lut_view.c", "-o", preload_so])
 
     # Verify dynamic header of libzvc_preload.so has INIT and ZERO NEEDED libs!
@@ -200,10 +200,15 @@ def main():
     cfg += f"#define LV_OFF_VALUE {lv_syms['lv_tramp_settings_value'] - lv_link:#x}u\n"
     cfg += f"#define DA_SD_ENABLED {da_syms['da_sd_enabled']:#x}u\n"
     cfg += f"#define DA_SD_ROW {da_syms['da_sd_row']:#x}u\n"
+    cfg += f"#define DA_MANAGE_ROW {da_syms['da_manage_row']:#x}u\n"
     cfg += f"#define DA_SHORTCUT_INIT {da_syms['da_shortcut_init']:#x}u\n"
     cfg += f"#define DA_SHORTCUT_ROW {da_syms['da_shortcut_row']:#x}u\n"
     for name in ("popup_draw", "popup_renderer", "popup_confirm", "popup_confirmer"):
         cfg += f"#define DA_OFF_{name.upper()} {da_syms['da_' + name] - da_link:#x}u\n"
+    for name in ("menu_action", "menu_ok", "menu_exit", "menu_redraw"):
+        for symbol in (name, name + "_handler", name + "_resume"):
+            cfg += f"#define DA_OFF_{symbol.upper()} {da_syms['da_' + symbol] - da_link:#x}u\n"
+    cfg += f"#define DA_OFF_NATIVE_MENU_REDRAW {da_syms['da_native_menu_redraw'] - da_link:#x}u\n"
     cfg += artifact_constants("SD_SO", preload_data)
     # The first file-backed segment maps at offset zero. Verify its executable
     # bytes in im.elf as well, since the on-disk file can have been replaced.
@@ -211,9 +216,10 @@ def main():
     segments = [struct.unpack_from("<8I", preload_data, h[5] + i * h[9]) for i in range(h[10])]
     text = next(ph for ph in segments if ph[0] == 1 and ph[6] & 1)
     data = next(ph for ph in segments if ph[0] == 1 and ph[6] & 2)
-    if text[1] or text[2] or text[6] & 2 or data[6] & 1 or not 0 < text[4] <= 32768:
+    if text[1] or text[2] or text[6] & 2 or data[6] & 1 or not 0 < text[4] <= 49152:
         raise SystemExit("Unexpected preload executable segment layout")
-    for prefix, names in (("SD", ("enter", "draw", "confirm", "lang_text", "shortcut_init")),
+    for prefix, names in (("SD", ("enter", "draw", "confirm", "lang_text", "shortcut_init",
+                                  "set_root", "menu_action", "menu_ok", "menu_exit", "menu_redraw")),
                           ("LV", ("before_enter", "on_action", "on_exit", "on_cursor", "settings_value", "on_cs_custom_key"))):
         for name in names:
             offset = preload_syms[("zvc_sd_" if prefix == "SD" else "lv_") + name]
@@ -239,7 +245,8 @@ def main():
     boot_elf = OUT / "zvc_boot.elf"
     run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-Os", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-nostdlib", "-static", "-Wl,-e,_start",
-         "-Wl,--build-id=none", "-I", str(HERE), str(HERE / "zvc_boot.c"), "-o", str(boot_elf)])
+         "-Wl,--build-id=none", "-DZVC_BOOT_STORAGE", "-I", HERE, HERE / "zvc_boot.c",
+         HERE / "pack_store.c", "-o", boot_elf])
 
     files["zvc_boot.elf"] = boot_elf.read_bytes()
     files["libzvc_preload.so"] = preload_data

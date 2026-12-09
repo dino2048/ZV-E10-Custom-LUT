@@ -18,7 +18,7 @@ Verify that `/setting/zvc/zvc.disable` exists, close the session cleanly, unplug
 
 ## Remove the startup preload entry
 
-First back up `zve10_looks.bin`, `zvc.cfg`, and `/etc/ld.so.preload` to your PC. Running `tools/uninstall.py` with `--remove-preload` creates a backup of `/etc/ld.so.preload` and removes only this exact line, preserving any other preload entries:
+First back up the active pack `zve10_looks.bin`, the stored `packs/` directory, the active pack name in `last-sd-lut`, `zvc.cfg`, `look_adj.bin`, and `/etc/ld.so.preload` to your PC. Running `tools/uninstall.py` with `--remove-preload` creates a backup of `/etc/ld.so.preload` and removes only this exact line, preserving any other preload entries:
 
 ```text
 /setting/zvc/libzvc_preload.so

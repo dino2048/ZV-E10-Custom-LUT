@@ -115,3 +115,72 @@ da_popup_confirm:
     bx r12
 .align 2
 da_popup_confirmer: .word 0
+
+.ifdef FULLSCREEN_PACK_MENU
+@ ViewSettingMenu::Action. The original CMP recomputes flags after the replay.
+.section .zvc_menu_hooks,"ax"
+.align 2
+.global da_menu_action, da_menu_action_handler, da_menu_action_resume
+.thumb_func
+da_menu_action:
+    push {r0-r3, r12, lr}
+    ldr.w r12, da_menu_action_handler
+    blx r12
+    cmp r0, #0
+    pop {r0-r3, r12, lr}
+    bne 1f
+    push {r4, r5, r7, lr}
+    mov r4, r0
+    ldr.w pc, da_menu_action_resume
+1:
+    bx lr
+.align 2
+da_menu_action_handler: .word 0
+da_menu_action_resume: .word 0
+
+@ Native center-key eligibility, before the event mapper emits Action(1).
+.global da_menu_ok, da_menu_ok_handler, da_menu_ok_resume
+.thumb_func
+da_menu_ok:
+    push {r0-r3, r12, lr}
+    ldr.w r12, da_menu_ok_handler
+    blx r12
+    cmp r0, #0
+    pop {r0-r3, r12, lr}
+    bne 2f
+    push.w {r4-r8, lr}
+    ldr.w pc, da_menu_ok_resume
+2:
+    movs r0, #1
+    bx lr
+.align 2
+da_menu_ok_handler: .word 0
+da_menu_ok_resume: .word 0
+
+.global da_menu_exit, da_menu_exit_handler, da_menu_exit_resume
+.thumb_func
+da_menu_exit:
+    push {r0-r3, r12, lr}
+    ldr.w r12, da_menu_exit_handler
+    blx r12
+    pop {r0-r3, r12, lr}
+    push {r4, r5, r7, lr}
+    sub sp, #24
+    ldr.w pc, da_menu_exit_resume
+.align 2
+da_menu_exit_handler: .word 0
+da_menu_exit_resume: .word 0
+
+.global da_menu_redraw, da_menu_redraw_handler, da_menu_redraw_resume, da_native_menu_redraw
+.thumb_func
+da_menu_redraw:
+    ldr.w r12, da_menu_redraw_handler
+    bx r12
+.thumb_func
+da_native_menu_redraw:
+    add.w r3, r0, #0x18400
+    ldr.w pc, da_menu_redraw_resume
+.align 2
+da_menu_redraw_handler: .word 0
+da_menu_redraw_resume: .word 0
+.endif

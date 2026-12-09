@@ -62,6 +62,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(writable[6] & 7, 6)
         self.check_image("SD_TEXT", data[:executable[4]])
         for symbol in ("SD_SO_ENTER", "SD_SO_DRAW", "SD_SO_CONFIRM", "SD_SO_LANG_TEXT", "SD_SO_SHORTCUT_INIT",
+                       "SD_SO_SET_ROOT", "SD_SO_MENU_ACTION", "SD_SO_MENU_OK", "SD_SO_MENU_EXIT", "SD_SO_MENU_REDRAW",
                        "LV_SO_BEFORE_ENTER", "LV_SO_ON_ACTION", "LV_SO_ON_EXIT", "LV_SO_ON_CURSOR",
                        "LV_SO_SETTINGS_VALUE", "LV_SO_ON_CS_CUSTOM_KEY"):
             entry = self.constant(symbol)
@@ -69,13 +70,13 @@ class ReleaseTest(unittest.TestCase):
             self.assertLessEqual(entry + 4, executable[4], symbol)
         binding = self.constant("UI_SO_BINDING")
         self.assertGreaterEqual(binding, writable[2])
-        self.assertLessEqual(binding + 32, writable[2] + writable[4])
+        self.assertLessEqual(binding + 44, writable[2] + writable[4])
         offset = writable[1] + binding - writable[2]
-        self.assertEqual(data[offset:offset + 32], struct.pack("<I", 0x5a554937) + bytes(28))
+        self.assertEqual(data[offset:offset + 44], struct.pack("<I", 0x5a554939) + bytes(40))
         state = self.constant("UI_SO_STATE")
         self.assertEqual(state % 4, 0)
         self.assertGreaterEqual(state, writable[2] + writable[4])
-        self.assertLessEqual(state + 1980, writable[2] + writable[5])
+        self.assertLessEqual(state + 2060, writable[2] + writable[5])
 
     def test_factory_pack_crcs(self):
         data = self.files["zve10_looks.bin"]

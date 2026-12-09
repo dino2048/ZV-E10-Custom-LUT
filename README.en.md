@@ -51,7 +51,7 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 - **🎨 Hardware 4-pipeline ISP · 24-coeff dynamic chroma**  
   Drives the native 3×3 matrix, 24-coefficient dynamic chroma, 96-node Gamma, and 5×9×9 color grid for WYSIWYG live view and SOOC JPEGs; holds 18 looks with 7 saved per-look adjustments and works with Auto HDR still compositing.
 - **📦 6 preset bundles · SD card hot-swap**  
-  Includes 18 default looks plus Sony (10), Fujifilm (12), Ricoh GR III (6), Kodak (14), and Leica (12); copy to `ZVC/` on an SD card to switch in-camera (FAT32 / exFAT, [Bundles](looks/README.en.md) · [SD import](docs/sd-update.en.md)).
+  Includes 18 default looks plus Sony (10), Fujifilm (12), Ricoh GR III (6), Kodak (14), and Leica (12). Copy packs to `ZVC/` on an SD card to import them individually or in a batch from the full-screen menu. The camera stores up to 18 packs (FAT32 / exFAT, [Bundles](looks/README.en.md) · [SD import](docs/sd-update.en.md)).
 - **🛠️ Built-in PC training pipeline**  
   Fit your own `.cube`, `.dcp`, or 16-bit sRGB TIFF grades into `.zvelook` packs with the bundled 4-pipeline calibration CLI ([Training guide](training/README.en.md)).
 - **🛡️ Zero firmware flashing · Auto-disable · Reversible**  
@@ -74,6 +74,7 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 
 ## 🆕 Recent updates
 
+- **`v0.3.4`**: Added **in-camera multi-pack management** and **batch / single SD card import** (same-name packs overwrite directly); built on native 6-row full-screen subpages with Left/Right paging, dynamic page numbers, and step-by-step `MENU` back navigation; the pack manager opens directly on the active pack, switching packs automatically restores each pack’s last selected look and saved adjustments, and deleting a pack cleanly clears its saved selection and adjustments. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (automatically migrates existing bundles and adjustments).
 - **`v0.3.3`**: Added an optional **Custom Key LUT** shortcut in the 7th tab (bind any physical custom key such as C1 to Creative Style to jump straight into Custom LUT, while the main menu and Fn keep stock behavior); active LUTs are **no longer affected by stock Creative Style settings** (e.g., B/W or Sepia still shoot full color and restore cleanly when LUT is turned off); **Picture Profile (PP) and Picture Effect** now automatically take priority without color-cast bleed and restore your LUT when turned off; the **SD card bundle list** now uses natural sorting with a `(12/N)` count when more than 12 packs are present; also refactored the underlying Gamma and UI architecture to improve overall stability and consistency across live view, stills, and video. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles and adjustments).
 - **`v0.3.2`**: Hardware-verified the ZV-E10 5×9×9 nonlinear chroma grid response via 8-slot on-camera probes and unified the general training pipeline onto the nonlinear grid; fixed DNG 1.4 sRGB `LookTable` encoding and `BaselineExposureOffset` handling in `dcp_reader.py` and added `--base-dcp` scene-referred pairing to remove cross-camera `.dcp` blue-to-purple casts and brightness offsets; upgraded 33 preset looks (6 Ricoh, 12 Leica, 9 Kodak color, CineStill 800T, and 5 Fujifilm) and persisted factory sharpness in `zvc.cfg`. Existing `v0.3.0+` users can update looks directly via SD card hot-import.
 - **`v0.3.1`**: Added automatic in-camera UI localization (Simplified Chinese / Traditional Chinese / English for all other languages, [#10](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/10)) and refined adjustment-bar icon layout; upgrading from `v0.3.0` only requires re-running `tools/install.py` (preserves existing bundles and adjustments).
@@ -99,7 +100,7 @@ The installer scripts handle verification and backups automatically. **If you ar
 2. Set up [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) (**Windows** / **macOS**) and follow the [installation guide](docs/install.en.md) to back up, install, and verify (2.02 uses `terminal`; 2.03 uses `jiritsu`).
 3. After a cold boot, press `MENU` → 7th tab (`Custom`); see the [SD import guide](docs/sd-update.en.md) to swap look bundles.
 
-> **Upgrade note**: Major upgrades replace the active on-camera bundle (including SD-imported packs) with the default 18 looks. The installer saves a backup on-camera, and backing up to your PC beforehand is also recommended. **When upgrading the plugin or updating looks with an AI assistant, return to the original AI conversation window** that performed your initial install—it already knows your local repository, `.venv`, and backup paths, avoiding duplicate setup.
+> Upgrading preserves valid 24-coefficient packs and saved adjustments. On first boot, the current pack is copied into the on-camera pack list. The installer backs up an older 8-coefficient bundle before replacing it with the updated default pack.
 
 ## 🎛️ In-camera controls & prerequisites
 
@@ -108,7 +109,7 @@ The installer scripts handle verification and backups automatically. **If you ar
 - **Creative Style**. While a LUT is active, the ISP normalizes style processing to a Standard baseline without altering saved Sony settings (B/W and Sepia output full color and restore cleanly when LUT is turned Off). Only Sony's `Sunset` style under Auto White Balance (AWB) may still add a slight warm WB bias; fixed white balance is unaffected.
 - **Picture Profile and Picture Effect**. These settings are mutually exclusive and both take priority over Custom LUT. While either is active, the Custom LUT row shows `Off`. Turn off that setting to resume the selected look and its adjustments.
 - **Seven per-look adjustments**. Use the direction keys to adjust Contrast, Highlights, Shadows, Fade, Saturation, Sharpness, and Strength. Press `OK` to save, **half-press the shutter to save the current preview and exit**, or press `MENU` to cancel. `Off` restores stock sharpness.
-- **Switching SD bundles**. The list shows the first 12 valid bundles in natural order. Confirming replaces the active bundle, resets adjustments and strength, and selects `Off`. Return to `Custom LUT` to choose a look from the new bundle.
+- `Import LUT from SD` can import all packs or import and activate one pack. The camera stores up to 18 packs. Use `Manage LUT Packs` to switch between them or delete one. Adjustments and Strength are saved per look. [Pack management guide](docs/sd-update.en.md)
 
 ## Look accuracy & technical expectations
 

@@ -6,7 +6,7 @@
 
 下面以 Windows PowerShell 为例（macOS / Linux 用户可按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 说明启动对应固件的会话，再用相同参数运行 `tools/install.py`）。
 
-**升级会用随附的默认 18 款覆盖相机当前的自定义滤镜包，包括之前从 SD 卡导入的包。** 升级前请将现有组件和滤镜包备份到电脑并核对哈希。安装器也会在相机上备份被替换的包。
+升级默认保留已有的有效 24 项滤镜包。首次启动时，若机内包列表为空，插件会迁移已有的活动包和微调。旧 8 项包会换成随附的默认包，安装器会先备份旧包。`--replace-bundle` 可主动替换当前包。
 
 安装器会修改相机的开机加载配置。插件运行异常可能导致菜单崩溃、反复重启或无法正常启动。开始前请确认备份可用，并查看[停用与恢复步骤](recovery.md)。
 
@@ -48,7 +48,7 @@ $session = 'C:\zve10\sessions\custom-lut-install'
 
 - **整机 eMMC 备份（强烈建议）**。同一台相机已有 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 的完整备份时，核对用户区和 B0/B1 的备份文件与校验记录后即可复用。首次备份按 Toolkit 指南将这三个区域各读取两遍并核对哈希。
 - **已装过 5GHz Wi-Fi 解锁的相机**：可直接安装本插件，二者修改范围完全不重叠（本插件不碰 `CautionConfig.so`、Backup 属性或 `/usr`），安装或卸载均不会影响 5GHz Wi-Fi 功能。
-- 在电脑上保留 `/etc/ld.so.preload` 的原始内容，若文件不存在也记录下来。已有安装时另存 `/setting/zvc/` 中的组件、`zve10_looks.bin` 和 `zvc.cfg`。用读回的文件或哈希确认备份可用。
+- 在电脑上保留 `/etc/ld.so.preload` 的原始内容，若文件不存在也记录下来。已有安装时另存 `/setting/zvc/` 中的组件、`zve10_looks.bin`、`zvc.cfg`、`packs/`、`last-sd-lut` 和 `look_adj.bin` 中已存在的文件。用读回的文件或哈希确认备份可用。
 - `prebuilt/manifest.json` 记录六个发行文件的字节数和 SHA-256。安装前，在本仓库根目录核对六项均匹配。
 
 ```powershell
@@ -75,7 +75,7 @@ python -B tools/install.py `
   --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
 ```
 
-脚本先检查固件、会话和整套文件的 SHA-256，再在相机上备份将被替换的文件。新版通过暂存回读后才替换正式文件，并再次回读。如果会话的 `state.json` 声明了 toolkit 的 `upload` 动作（2.02 与 2.03 的新版 toolkit 都提供），文件改用单次传输（2.02 FileControl、2.03 SET_FILE2），通常不到一秒到几秒；旧版 toolkit 自动回退到分块上传，安装逻辑与校验不变。安装时需要新增的预加载行会保留配置中已有的内容。升级纯 24 项套件时，随附的滤镜包会替换当前目录，安装器会备份旧包。安装后，在 toolkit 客户端的相机提示符执行：
+脚本先检查固件、会话和整套文件的 SHA-256，再备份将被替换的文件，通过暂存回读后才替换正式文件，并再次回读。如果 `state.json` 声明了 toolkit 的 `upload` 动作，文件会使用单次传输（2.02 FileControl、2.03 SET_FILE2）。旧版 toolkit 使用分块上传，采用同样的校验。安装会保留已有的预加载项。安装后，在 toolkit 客户端的相机提示符执行：
 
 ```sh
 cd /setting/zvc && busybox md5sum zvc_fl4.ko style_menu.bin lut_view.bin zve10_looks.bin zvc_boot.elf libzvc_preload.so

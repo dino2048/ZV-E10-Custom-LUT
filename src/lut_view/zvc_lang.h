@@ -20,8 +20,44 @@ enum {
     ZVC_TXT_CANCEL     = 9,
     ZVC_TXT_LUT_SHORTCUT = 10,
     ZVC_TXT_KEY_LUT_ON   = 11,
-    ZVC_TXT_COUNT        = 12
+    ZVC_TXT_MENU_MANAGE,
+    ZVC_TXT_IMPORT_ALL,
+    ZVC_TXT_DELETE_PACK,
+    ZVC_TXT_CONFIRM_DELETE,
+    ZVC_TXT_STORAGE_FULL,
+    ZVC_TXT_IMPORTED,
+    ZVC_TXT_IMPORTED_FULL,
+    ZVC_TXT_DELETED,
+    ZVC_TXT_PACK_FAILED,
+    ZVC_TXT_IMPORT_FAILED,
+    ZVC_TXT_NO_INTERNAL_PACK,
+    ZVC_TXT_COUNT
 };
+
+/* All custom UI strings use the same language table. */
+#define ZVC_UI_STRINGS(X) \
+    X(HIGHLIGHTS, "高光", "高光", "Highlights") \
+    X(FADE, "褪色", "褪色", "Fade") \
+    X(STRENGTH, "强度", "強度", "Strength") \
+    X(MENU_SD, "从SD卡导入LUT", "從SD卡匯入LUT", "Import LUT from SD") \
+    X(MENU_LUT, "自定义 LUT", "自訂 LUT", "Custom LUT") \
+    X(LUT_SHORTCUT, "自定义键启动LUT", "自訂鍵啟動LUT", "Custom Key LUT") \
+    X(KEY_LUT_ON, "开 (绑定创意风格)", "開 (綁定創意風格)", "On (Creative Style key)") \
+    X(NEEDS_24, "LUT 格式过旧，需 24 项系数", "LUT 格式過舊，需 24 項係數", "LUT needs 24 coefficients") \
+    X(GRID_FULL, "网格缓冲已满，重启相机后可继续导入", "網格緩衝已滿，重新啟動相機後可繼續匯入", "Grid buffer full; restart camera") \
+    X(NO_BUNDLE, "未找到可导入的 24 项滤镜包", "未找到可匯入的 24 項濾鏡包", "No 24-coef bundle found") \
+    X(CANCEL, "取消", "取消", "Cancel") \
+    X(MENU_MANAGE, "管理机内滤镜包", "管理機內濾鏡包", "Manage LUT Packs") \
+    X(IMPORT_ALL, "全部导入 (%u个)", "全部匯入 (%u個)", "Import All (%u)") \
+    X(DELETE_PACK, "删除机内滤镜包...", "刪除機內濾鏡包...", "Delete LUT Pack...") \
+    X(CONFIRM_DELETE, "确认删除", "確認刪除", "Confirm Delete") \
+    X(STORAGE_FULL, "机内已满18个包，请先删除旧包", "機內已滿18個包，請先刪除舊包", "18 packs full; delete one first") \
+    X(IMPORTED, "已导入 %u 个滤镜包", "已匯入 %u 個濾鏡包", "Imported %u pack(s)") \
+    X(IMPORTED_FULL, "已导入 %u 个，机内已满18个", "已匯入 %u 個，機內已滿18個", "Imported %u; storage full (18)") \
+    X(DELETED, "已删除滤镜包", "已刪除濾鏡包", "Pack deleted") \
+    X(PACK_FAILED, "滤镜包操作失败", "濾鏡包操作失敗", "Pack operation failed") \
+    X(IMPORT_FAILED, "已导入 %u 个，导入中断", "已匯入 %u 個，匯入中斷", "Imported %u; import stopped") \
+    X(NO_INTERNAL_PACK, "机内没有滤镜包", "機內沒有濾鏡包", "No internal LUT packs")
 
 static inline const char *zvc_lang_pick(int mode, const char *zh_cn,
                                         const char *zh_tw, const char *en)

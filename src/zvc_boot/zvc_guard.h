@@ -21,6 +21,7 @@
 #define ZVC_DYNAMIC_VALUE_RESID 0x0204E95Bu
 #define ZVC_SD_VALUE_RESID 0x0204E959u /* custom tab resource, reused as an SD value marker */
 #define ZVC_SHORTCUT_VALUE_RESID 0x7F5A0001u /* private renderer marker */
+#define ZVC_MANAGE_VALUE_RESID 0x7F5A0002u
 #define ZVC_SWITCH_OFF_RESID 0x0204E071u
 #define ZVC_SWITCH_ON_RESID  0x0204E070u
 #define ZVC_DA_ROW_SELECTED 0x70u
@@ -72,9 +73,9 @@ _Static_assert(offsetof(ZvcConfigState, flags) == 742, "configuration flags offs
 _Static_assert(offsetof(ZvcConfigState, crc32) == 744, "configuration CRC offset");
 _Static_assert(sizeof(ZvcConfigState) == 748, "configuration ABI");
 
-static inline uint32_t zvc_crc32(const void *data, uint32_t len) {
+static inline uint32_t zvc_crc32_extend(uint32_t crc, const void *data, uint32_t len) {
     const uint8_t *p = (const uint8_t *)data;
-    uint32_t c = ~0u;
+    uint32_t c = ~crc;
     for (uint32_t i = 0; i < len; i++) {
         c ^= p[i];
         for (uint32_t j = 0; j < 8u; j++) {
@@ -82,6 +83,10 @@ static inline uint32_t zvc_crc32(const void *data, uint32_t len) {
         }
     }
     return ~c;
+}
+
+static inline uint32_t zvc_crc32(const void *data, uint32_t len) {
+    return zvc_crc32_extend(0, data, len);
 }
 
 static inline void zvc_guard_init(ZvcBootGuard *g) {

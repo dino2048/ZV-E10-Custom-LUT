@@ -18,7 +18,7 @@ python -B tools/uninstall.py --session-dir 'C:\zve10\sessions\custom-lut-install
 
 ## 移除开机入口
 
-先把 `zve10_looks.bin`、`zvc.cfg` 和预加载配置备份到电脑。停用命令加上 `--remove-preload` 时，会另外备份预加载文件并移除以下完整一行，保留其他预加载项：
+先把活动包 `zve10_looks.bin`、机内包 `packs/`、当前包名 `last-sd-lut`、`zvc.cfg`、`look_adj.bin` 和预加载配置备份到电脑。停用命令加上 `--remove-preload` 时，会另外备份预加载文件并移除以下完整一行，保留其他预加载项：
 
 ```text
 /setting/zvc/libzvc_preload.so

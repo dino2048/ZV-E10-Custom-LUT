@@ -104,6 +104,19 @@ static inline u32 zvc_bundle_stride(const uint8_t *header, u32 size)
     return stride;
 }
 
+/* Call after validation. CRC-sealed entries have a fixed CRC residue, so
+ * omit the per-entry checksums and outer checksum from the fingerprint. */
+static inline u32 zvc_bundle_fingerprint(const uint8_t *bytes)
+{
+    u32 stride = zvc_le32(bytes + 16);
+    u32 count = zvc_le32(bytes + 12);
+    u32 crc = zvc_crc32(bytes, BUNDLE_HEADER);
+    bytes += BUNDLE_HEADER;
+    for (u32 i = 0; i < count; i++, bytes += stride)
+        crc = zvc_crc32_extend(crc, bytes, stride - 4);
+    return crc;
+}
+
 static inline int zvc_parse_bundle(const uint8_t *bytes, int size, LvState *view, u32 *digest)
 {
     u32 stride = zvc_bundle_stride(bytes, (u32)size);
@@ -122,12 +135,14 @@ static inline int zvc_parse_bundle(const uint8_t *bytes, int size, LvState *view
     for (u32 i = 1; i <= count; i++) {
         const uint8_t *e = bytes + BUNDLE_HEADER + (i - 1) * stride;
         u32 flags = zvc_le32(e + 100);
-        if (zvc_crc32(e, stride - 4) != zvc_le32(e + stride - 4) ||
+        u32 look_crc = zvc_crc32(e, stride - 4);
+        if (look_crc != zvc_le32(e + stride - 4) ||
             zvc_entry_text(e, 32, 0) || zvc_entry_text(e + 32, 64, view->look_names[i]) ||
             !zvc_le32(e + 96) || flags > 3u || e[110] || e[111] || e[130] || e[131])
             return -22;
         if (!(flags & 2u))
             return ZVC_BUNDLE_NEEDS_24;
+        view->look_crc[i] = look_crc;
         zvc_copy(view->look_ids[i], e, ZVC_LOOK_ID_BYTES);
         for (u32 j = 1; j < i; j++)
             if (zvc_id_equal(view->look_ids[j], view->look_ids[i]))

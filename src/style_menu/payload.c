@@ -115,9 +115,10 @@ typedef struct {
 #ifdef ZVC_CATALOG_UI
     u32 sd_enabled;
     Node sd_row, sd_option;
-    Node *sd_rows[3], *sd_child[2];
+    Node *sd_rows[4], *sd_child[2];
     void (*shortcut_init)(Node *, Node *);
-    Node shortcut_row;
+    Node shortcut_row, manage_row, manage_option;
+    Node *manage_child[2];
 #endif
 } Ctx;
 #ifdef ZVC_CATALOG_UI
@@ -223,7 +224,7 @@ __attribute__((used)) static int f_int_prop(Node *n, i32 prop, i32 *out) {
 #ifdef PATCH_C
         if (c && c->magic == MAGIC && n == &c->row) *out = 2;
 #ifdef ZVC_CATALOG_UI
-        if (c && c->magic == MAGIC && n == &c->sd_row) *out = 2;
+        if (c && c->magic == MAGIC && (n == &c->sd_row || n == &c->manage_row)) *out = 2;
 #endif
 #endif
         return 1;
@@ -231,7 +232,7 @@ __attribute__((used)) static int f_int_prop(Node *n, i32 prop, i32 *out) {
     if (!c || c->magic != MAGIC) return 0;
     if (prop == 12 && (n == &c->row || is_option(c, n)
 #ifdef ZVC_CATALOG_UI
-        || n == &c->sd_row || n == &c->sd_option
+        || n == &c->sd_row || n == &c->sd_option || n == &c->manage_row || n == &c->manage_option
 #endif
     )) { *out = 0; return 1; }
     if (n == &c->tab && c->orig_tab5) {
@@ -267,8 +268,9 @@ __attribute__((used)) static int f_resid_prop(Node *n, i32 prop, u32 *out) {
     if (n == &c->page && prop == 0) { *out = STOCK_CUSTOM; return 1; }
 #endif
 #ifdef ZVC_CATALOG_UI
-    if (n == &c->sd_row && (prop == 0 || prop == 2)) { *out = STOCK_CUSTOM; return 1; }
+    if ((n == &c->sd_row || n == &c->manage_row) && (prop == 0 || prop == 2)) { *out = STOCK_CUSTOM; return 1; }
     if (n == &c->sd_option && (prop == 0 || prop == 2)) { *out = ZVC_SD_VALUE_RESID; return 1; }
+    if (n == &c->manage_option && (prop == 0 || prop == 2)) { *out = ZVC_MANAGE_VALUE_RESID; return 1; }
 #endif
     if (n == &c->row && (prop == 0 || prop == 2)) { *out = STOCK_CUSTOM; return 1; }
     if (is_option(c, n) && (prop == 0 || prop == 2)) {
@@ -400,9 +402,11 @@ static void build_nodes(Ctx *c) {
 #ifdef ZVC_CATALOG_UI
     __asm__(".global da_sd_enabled, da_sd_row, da_shortcut_init, da_shortcut_row\n"
             ".equ da_sd_enabled, %c0\n.equ da_sd_row, %c1\n"
-            ".equ da_shortcut_init, %c2\n.equ da_shortcut_row, %c3"
+            ".equ da_shortcut_init, %c2\n.equ da_shortcut_row, %c3\n"
+            ".global da_manage_row\n.equ da_manage_row, %c4"
             :: "i"(offsetof(Ctx, sd_enabled)), "i"(offsetof(Ctx, sd_row)),
-               "i"(offsetof(Ctx, shortcut_init)), "i"(offsetof(Ctx, shortcut_row)));
+               "i"(offsetof(Ctx, shortcut_init)), "i"(offsetof(Ctx, shortcut_row)),
+               "i"(offsetof(Ctx, manage_row)));
 #endif
     t->vtable = c->vtable; t->children = c->page_ptrs; t->child_count = 1;
     t->props = c; t->parent = 0; t->layer_depth = 2; t->selected_idx = 1;
@@ -429,18 +433,22 @@ static void build_nodes(Ctx *c) {
     c->row_ptrs[0] = r;
 #ifdef ZVC_CATALOG_UI
     if (c->sd_enabled) {
-        c->sd_row = (Node){c->vtable, c->sd_child, 2, c, p, 4, 1, 2, 2, 1};
+        c->manage_row = (Node){c->vtable, c->manage_child, 2, c, p, 4, 1, 2, 2, 1};
+        c->manage_option = (Node){c->vtable, 0, 0, c, &c->manage_row, 5, 1, 1, 1, 2};
+        c->manage_child[0] = c->manage_child[1] = &c->manage_option;
+        c->sd_row = (Node){c->vtable, c->sd_child, 2, c, p, 4, 1, 3, 3, 1};
         c->sd_option = (Node){c->vtable, 0, 0, c, &c->sd_row, 5, 1, 1, 1, 2};
         c->sd_rows[0] = r;
-        c->sd_rows[1] = &c->sd_row;
+        c->sd_rows[1] = &c->manage_row;
+        c->sd_rows[2] = &c->sd_row;
         c->sd_child[0] = &c->sd_option;
         c->sd_child[1] = &c->sd_option;
         p->children = c->sd_rows;
-        p->child_count = 2;
+        p->child_count = 3;
         if (c->shortcut_init) {
             c->shortcut_init(&c->shortcut_row, p);
-            c->sd_rows[2] = &c->shortcut_row;
-            p->child_count = 3;
+            c->sd_rows[3] = &c->shortcut_row;
+            p->child_count = 4;
         }
     }
 #endif

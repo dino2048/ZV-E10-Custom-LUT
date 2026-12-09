@@ -83,20 +83,23 @@ def main():
          *(["-DDRYRUN=1"] if DRYRUN else []), "-c",
          HERE / "payload.c", "-o", obj_c])
     run([AS, "-march=armv7-a", *(["--defsym", "NOPAYLOAD=1"] if NOPAYLOAD else []),
+         *(["--defsym", "FULLSCREEN_PACK_MENU=1"] if VARIANT == "DA" else []),
          "-o", obj_h, HERE / "hooks.S"])
 
+    hooks, cold, context = (0x880, 0x8F0, 0x980) if VARIANT == "DA" else (0x800, 0x870, 0x900)
     script.write_text(
         "SECTIONS {\n"
         "  . = 0x10000000;\n"
         "  .text : { *(.text*) }\n"
-        "  . = 0x10000800;\n"
+        f"  . = {LINK_BASE + hooks:#x};\n"
         "  .hooks : { *(.hooks) }\n"
-        "  . = 0x10000870;\n"
+        f"  . = {LINK_BASE + cold:#x};\n"
         "  .cold : { *(.cold) }\n"
-        "  . = 0x10000900;\n"
+        f"  . = {LINK_BASE + context:#x};\n"
         "  .ctx : { *(.ctx) }\n"
         "  . = ALIGN(4);\n"
         "  .data : { *(.data*) *(.rodata*) }\n"
+        "  .menu_hooks : { *(.zvc_menu_hooks) }\n"
         "  /DISCARD/ : { *(.ARM.attributes) *(.comment) }\n"
         "}\n", encoding="ascii")
     run([LD, "--emit-relocs", "-T", script, "-e", "hook_set_root", "-o", elf, obj_c, obj_h])

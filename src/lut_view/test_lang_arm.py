@@ -39,6 +39,21 @@ int test_main(void)
     static const struct { int mode; const char *label; } expected[] = {
         {7, "从SD卡导入LUT"}, {8, "從SD卡匯入LUT"}, {0, "Import LUT from SD"},
     };
+    static const struct { u32 id; const char *text[3]; } packs[] = {
+        {ZVC_TXT_MENU_MANAGE, {"管理机内滤镜包", "管理機內濾鏡包", "Manage LUT Packs"}},
+        {ZVC_TXT_IMPORT_ALL, {"全部导入 (%u个)", "全部匯入 (%u個)", "Import All (%u)"}},
+        {ZVC_TXT_DELETE_PACK, {"删除机内滤镜包...", "刪除機內濾鏡包...", "Delete LUT Pack..."}},
+        {ZVC_TXT_CANCEL, {"取消", "取消", "Cancel"}},
+        {ZVC_TXT_CONFIRM_DELETE, {"确认删除", "確認刪除", "Confirm Delete"}},
+        {ZVC_TXT_STORAGE_FULL, {"机内已满18个包，请先删除旧包",
+                               "機內已滿18個包，請先刪除舊包", "18 packs full; delete one first"}},
+        {ZVC_TXT_IMPORTED, {"已导入 %u 个滤镜包", "已匯入 %u 個濾鏡包", "Imported %u pack(s)"}},
+        {ZVC_TXT_IMPORTED_FULL, {"已导入 %u 个，机内已满18个",
+                                "已匯入 %u 個，機內已滿18個", "Imported %u; storage full (18)"}},
+        {ZVC_TXT_DELETED, {"已删除滤镜包", "已刪除濾鏡包", "Pack deleted"}},
+        {ZVC_TXT_NO_BUNDLE, {"未找到可导入的 24 项滤镜包",
+                             "未找到可匯入的 24 項濾鏡包", "No 24-coef bundle found"}},
+    };
     for (unsigned int i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
         test_mode = expected[i].mode;
         if (!same_text(zvc_sd_lang_text(ZVC_TXT_MENU_SD), expected[i].label)) return 6;
@@ -49,6 +64,9 @@ int test_main(void)
                          test_mode == 8 ? "開 (綁定創意風格)" : "On (Creative Style key)";
         if (!same_text(zvc_sd_lang_text(ZVC_TXT_LUT_SHORTCUT), shortcut)) return 8;
         if (!same_text(zvc_sd_lang_text(ZVC_TXT_KEY_LUT_ON), on)) return 9;
+        u32 count = sizeof(packs) / sizeof(packs[0]);
+        for (u32 j = 0; j < count; j++)
+            if (!same_text(zvc_sd_lang_text(packs[j].id), packs[j].text[i])) return 10 + count * i + j;
     }
     return 0;
 }
@@ -93,7 +111,7 @@ def test():
         assert u.reg_read(UC_ARM_REG_PC) == RETURN_PC
         result = u.reg_read(UC_ARM_REG_R0)
         assert result == 0, f'language picker case {result} failed'
-    print('PASS: UI language picker and SD menu/popup strings for zh-CN, zh-TW and English')
+    print('PASS: LUT, pack management and SD menu strings for zh-CN, zh-TW and English')
 
 
 if __name__ == '__main__':

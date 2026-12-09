@@ -6,7 +6,7 @@ For **first-generation Sony ZV-E10 (ILCE-ZVE10)** running firmware **2.02** (`te
 
 The commands below use Windows PowerShell (macOS / Linux users can follow [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to start the matching firmware session, then run `tools/install.py` with the same arguments).
 
-**Upgrading replaces the active custom look bundle with the included default 18 looks, including any bundle previously imported from SD.** Back up the installed files and active bundle to your computer and verify their hashes before upgrading. The installer also saves a copy on the camera before replacing it.
+Upgrading preserves a valid 24-coefficient pack. On first boot, the plugin migrates the active pack and its saved adjustments if the on-camera pack list is empty. The installer backs up and replaces an older 8-coefficient pack with the included defaults. Use `--replace-bundle` to explicitly replace the active pack.
 
 The installer modifies the camera's startup preload configuration. Plugin errors can cause menu crashes, reboot loops, or failure to boot normally. Verify your backup before starting and read the [recovery guide](recovery.en.md).
 
@@ -48,7 +48,7 @@ At the client prompt, run `cat /version.txt`. Continue **only** if it matches th
 
 - **Full eMMC system backup (strongly recommended)**. If you already have a complete [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) backup from this same camera, verify the user area and B0/B1 backup files against their checksum records and reuse them. For a first backup, follow the toolkit guide to read each region twice and verify the hashes.
 - **Cameras with 5 GHz Wi-Fi Unlock installed**: You can install this plugin directly. The two projects touch completely disjoint targets (this plugin never modifies `CautionConfig.so`, Backup properties, or `/usr`), so installing or removing it will not affect 5 GHz Wi-Fi.
-- Save the original contents of `/etc/ld.so.preload` on your PC (or note that the file does not exist). If upgrading, also back up `/setting/zvc/` payloads, `zve10_looks.bin`, and `zvc.cfg`, and confirm the backup files/hashes.
+- Save the original contents of `/etc/ld.so.preload` on your PC, or note that the file does not exist. When upgrading, also back up the installed payloads and any existing `zve10_looks.bin`, `zvc.cfg`, `packs/`, `last-sd-lut`, and `look_adj.bin` under `/setting/zvc/`. Verify the backed-up files or their hashes.
 - `prebuilt/manifest.json` records the byte length and SHA-256 of all six release files. Run from the repository root to verify all six match before installing:
 
 ```powershell
@@ -75,7 +75,7 @@ python -B tools/install.py `
   --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
 ```
 
-The installer checks firmware, session state, and local SHA-256 hashes, backs up any on-camera files that will be replaced, stages and verifies each new file before atomic promotion, and re-verifies after promotion. When the session's `state.json` advertises the toolkit's `upload` action (newer toolkit builds on 2.02 and 2.03), files use a single transfer (FileControl on 2.02, SET_FILE2 on 2.03) and finish in seconds; older toolkit builds fall back to chunked upload with the same checks. Any existing entries in `/etc/ld.so.preload` are preserved. Upgrading to the 24-coefficient build installs the bundled catalog and backs up the previous one.
+The installer checks firmware, session state, and local SHA-256 hashes, backs up any on-camera files that will be replaced, stages and verifies each new file before atomic promotion, and re-verifies after promotion. When the session's `state.json` advertises the toolkit's `upload` action, files use a single transfer (FileControl on 2.02, SET_FILE2 on 2.03). Older toolkit builds use chunked upload with the same checks. Existing entries in `/etc/ld.so.preload` are preserved.
 
 After installation, run in the toolkit client prompt:
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Install a verified Custom LUT release using a ready ZV-E10 2.02/2.03 session."""
+import struct
 import sys
+import zlib
 from pathlib import Path
 from secrets import token_hex
 
@@ -17,14 +19,52 @@ def install(camera, payloads, replace_bundle=False, skip_preload=False):
         install_locked(camera, payloads, replace_bundle, skip_preload)
 
 
+def is_24_coefficient_bundle(data):
+    if len(data) < 24 or data[:12] != b"ZVLOOK01\x02\0\0\0":
+        return False
+    count, stride = struct.unpack_from("<II", data, 12)
+    if not 1 <= count <= 18 or stride != 2204 or len(data) != 24 + count * stride:
+        return False
+    if zlib.crc32(data[:-4]) != struct.unpack_from("<I", data, len(data) - 4)[0]:
+        return False
+    for slot in range(count):
+        start = 20 + slot * stride
+        end = start + stride - 4
+        if (struct.unpack_from("<I", data, start + 100)[0] not in (2, 3) or
+                zlib.crc32(data[start:end]) != struct.unpack_from("<I", data, end)[0]):
+            return False
+    return True
+
+
+def active_stored_pack(camera, protected):
+    marker = f"{DEVICE_DIR}/last-sd-lut"
+    checksum = camera.digest(marker)
+    if checksum is None:
+        return None
+    protected[marker] = checksum
+    try:
+        name = camera.read(marker, checksum).decode("utf-8")
+    except UnicodeError:
+        return None
+    if (len(name.encode("utf-8")) > 255 or name.startswith(".") or len(name) <= 4 or
+            not name.lower().endswith(".bin") or "/" in name or "\\" in name or
+            any(ord(ch) < 32 or ord(ch) == 127 for ch in name)):
+        return None
+    path = f"{DEVICE_DIR}/packs/{name}"
+    checksum = camera.digest(path)
+    return (path, checksum) if checksum is not None else None
+
+
 def install_locked(camera, payloads, replace_bundle, skip_preload):
     paths = {name: f"{DEVICE_DIR}/{name}" for name in FILES}
     config = f"{DEVICE_DIR}/zvc.cfg"
     protected = {config: camera.digest(config)}
-    if payloads[BUNDLE].startswith(b"ZVLOOK01\x02\0\0\0"):
-        replace_bundle = True
-    if not replace_bundle and (checksum := camera.digest(paths[BUNDLE])) is not None:
-        protected[paths[BUNDLE]] = checksum
+    active = paths[BUNDLE]
+    checksum = camera.digest(active)
+    if not replace_bundle and checksum is not None:
+        if (not payloads[BUNDLE].startswith(b"ZVLOOK01\x02\0\0\0") or
+                is_24_coefficient_bundle(camera.read(active, checksum))):
+            protected[active] = checksum
     previous = {
         path: camera.digest(path) for path in paths.values() if path not in protected
     }
@@ -39,6 +79,10 @@ def install_locked(camera, payloads, replace_bundle, skip_preload):
             preload = None
 
     payloads_by_path = {paths[n]: payloads[n] for n in FILES if paths[n] in previous}
+    if active in payloads_by_path and (stored := active_stored_pack(camera, protected)):
+        path, checksum = stored
+        previous[path] = checksum
+        payloads_by_path[path] = payloads[BUNDLE]
     if preload is not None:
         payloads_by_path[PRELOAD] = preload
     boot = paths["zvc_boot.elf"]
@@ -63,7 +107,8 @@ def install_locked(camera, payloads, replace_bundle, skip_preload):
     staged = {}
     for index, (path, data) in enumerate(changed.items()):
         if previous[path] is not None:
-            saved[path] = f"{backup}/{Path(path).name}"
+            name = "stored-pack.bin" if path.startswith(f"{DEVICE_DIR}/packs/") else Path(path).name
+            saved[path] = f"{backup}/{name}"
             camera.copy_verified(path, saved[path], previous[path])
         staged[path] = f"{stage}/{index}"
         if path == PRELOAD:
