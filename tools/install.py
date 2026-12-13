@@ -36,6 +36,30 @@ def is_24_coefficient_bundle(data):
     return True
 
 
+def disk_name(name):
+    return "".join(chr(b) if b < 128 and b != 37 else f"%{b:02X}" for b in name.encode())
+
+
+def stored_pack(camera, name):
+    """Resolve logical UTF-8 names exactly as the camera's pack store does."""
+    disk = disk_name(name)
+    if len(disk) > 255:
+        return None, None
+    path = f"{DEVICE_DIR}/packs/{disk}"
+    checksum = camera.digest(path)
+    if checksum is None and disk != name and name.isascii():
+        # A legacy literal may exist, unless it encodes another pack.
+        from urllib.parse import unquote
+        decoded = unquote(name, errors="replace")
+        canonical = disk_name(decoded)
+        if canonical.lower() != name.lower():
+            legacy = f"{DEVICE_DIR}/packs/{name}"
+            old = camera.digest(legacy)
+            if old is not None:
+                return legacy, old
+    return path, checksum
+
+
 def active_stored_pack(camera, protected):
     marker = f"{DEVICE_DIR}/last-sd-lut"
     checksum = camera.digest(marker)
@@ -50,8 +74,7 @@ def active_stored_pack(camera, protected):
             not name.lower().endswith(".bin") or "/" in name or "\\" in name or
             any(ord(ch) < 32 or ord(ch) == 127 for ch in name)):
         return None
-    path = f"{DEVICE_DIR}/packs/{name}"
-    checksum = camera.digest(path)
+    path, checksum = stored_pack(camera, name)
     return (path, checksum) if checksum is not None else None
 
 
@@ -191,8 +214,8 @@ def seed_preset_packs(camera, bundles_dir):
         data = pack.read_bytes()
         if not is_24_coefficient_bundle(data):
             continue
-        dest = f"{DEVICE_DIR}/packs/{pack.name}"
-        if camera.digest(dest) is not None:
+        dest, existing = stored_pack(camera, pack.name)
+        if dest is None or existing is not None:
             continue
         camera.write_stage(data, dest)
         camera.shell(f"busybox chmod 600 {quote(dest)}")

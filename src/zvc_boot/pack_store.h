@@ -38,7 +38,7 @@ u32 zvc_name_length(const char *name);
 int zvc_pack_name_valid(const char *name);
 int zvc_pack_compare(const char *a, const char *b);
 int zvc_read_all(long fd, uint8_t *buf, u32 limit);
-int zvc_walk_dir(long dir, ZvcDirVisit visit, void *arg);
+int zvc_walk_dir(long dir, int stored, ZvcDirVisit visit, void *arg);
 long zvc_open_relative(long dir, const char *name);
 int zvc_replace_file(const char *path, const char *tmp, const void *bytes, u32 size);
 int zvc_sync_directory(const char *path);

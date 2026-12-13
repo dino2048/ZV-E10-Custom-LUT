@@ -145,9 +145,74 @@ long zvc_open_relative(long dir, const char *name)
     return pack_call(322, dir, (long)name, O_NOFOLLOW | O_NOATIME | O_NONBLOCK, 0, 0);
 }
 
-int zvc_walk_dir(long dir, ZvcDirVisit visit, void *arg)
+static int hex_val(unsigned char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    return -1;
+}
+
+/* Encode non-ASCII UTF-8 bytes (and '%') as %XX so /setting (vfat, iocharset=ascii)
+ * can store Chinese/Japanese/Unicode pack names without remounting /setting. */
+static int encode_disk_name(char out[256], const char *name)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    u32 j = 0;
+    for (u32 i = 0; name[i]; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (c >= 0x80u || c == '%') {
+            if (j + 3 > 255)
+                return -36;
+            out[j++] = '%';
+            out[j++] = hex[c >> 4];
+            out[j++] = hex[c & 0xfu];
+        } else {
+            if (j + 1 > 255)
+                return -36;
+            out[j++] = (char)c;
+        }
+    }
+    out[j] = 0;
+    return (int)j;
+}
+
+/* Decode %XX sequences back to UTF-8. Returns 1 if decoded validly, 0 otherwise. */
+static int decode_disk_name(char out[ZVC_PACK_NAME_BYTES], const char *raw)
+{
+    u32 j = 0;
+    int had_escape = 0;
+    for (u32 i = 0; raw[i]; i++) {
+        if (raw[i] == '%') {
+            int hi = hex_val((unsigned char)raw[i + 1]);
+            int lo = hi >= 0 ? hex_val((unsigned char)raw[i + 2]) : -1;
+            if (hi < 0 || lo < 0 || j + 1 >= ZVC_PACK_NAME_BYTES)
+                return 0;
+            int byte = (hi << 4) | lo;
+            if (byte < 128 && byte != '%')
+                return 0; /* No escaped ASCII aliases, including embedded NUL. */
+            out[j++] = (char)byte;
+            i += 2;
+            had_escape = 1;
+        } else {
+            if (j + 1 >= ZVC_PACK_NAME_BYTES)
+                return 0;
+            if ((unsigned char)raw[i] >= 128)
+                return 0;
+            out[j++] = raw[i];
+        }
+    }
+    out[j] = 0;
+    return had_escape && zvc_pack_name_valid(out);
+}
+
+int zvc_walk_dir(long dir, int stored, ZvcDirVisit visit, void *arg)
 {
     uint8_t buf[1024];
+    char decoded[ZVC_PACK_NAME_BYTES];
     for (;;) {
         long n = CALL(217, dir, buf, sizeof(buf));
         if (n == -4)
@@ -166,13 +231,28 @@ int zvc_walk_dir(long dir, ZvcDirVisit visit, void *arg)
             while (size < cap && name[size])
                 size++;
             uint8_t type = buf[off + 18];
+            off += len;
             if ((type == 8 || !type) && size < cap && size < ZVC_PACK_NAME_BYTES &&
                 zvc_pack_name_valid(name)) {
-                int rc = visit(dir, name, arg);
+                const char *logical = stored && decode_disk_name(decoded, name) ? decoded : name;
+                /* A legacy literal and its encoded replacement count once. */
+                if (stored && logical == name) {
+                    char disk[256];
+                    int encoded = encode_disk_name(disk, name);
+                    if (encoded < 0)
+                        continue;
+                    if ((u32)encoded != size) {
+                        long fd = zvc_open_relative(dir, disk);
+                        if (fd >= 0) {
+                            CALL(6, fd, 0, 0);
+                            continue;
+                        }
+                    }
+                }
+                int rc = visit(dir, logical, arg);
                 if (rc)
                     return rc;
             }
-            off += len;
         }
     }
 }
@@ -183,7 +263,8 @@ int zvc_active_name(char name[ZVC_PACK_NAME_BYTES])
                          (uint8_t *)name, ZVC_PACK_NAME_BYTES);
     if (n > 0 && n < ZVC_PACK_NAME_BYTES) {
         name[n] = 0;
-        if (zvc_name_length(name) == (u32)n && zvc_pack_name_valid(name))
+        char disk[256];
+        if (zvc_name_length(name) == (u32)n && zvc_pack_name_valid(name) && encode_disk_name(disk, name) >= 0)
             return n;
     }
     name[0] = 0;
@@ -192,6 +273,11 @@ int zvc_active_name(char name[ZVC_PACK_NAME_BYTES])
 
 int zvc_write_active_name(const char *name)
 {
+    char disk[256];
+    if (name[0] && !zvc_pack_name_valid(name))
+        return -22;
+    if (encode_disk_name(disk, name) < 0)
+        return -36;
     if (name[0])
         return zvc_replace_file(ZVC_ACTIVE_NAME, ZVC_NAME_TMP, name, zvc_name_length(name));
     int rc = (int)CALL(10, ZVC_ACTIVE_NAME, 0, 0);
@@ -210,21 +296,50 @@ int zvc_open_pack_store(int create)
     return rc ? rc : (int)CALL(5, ZVC_PACK_DIR, O_DIRECTORY | O_NOFOLLOW, 0);
 }
 
-static int pack_path(char path[], const char *name)
+/* Prefer canonical storage. A pre-codec literal percent name may already
+ * exist, but never borrow another logical name's encoded disk entry. */
+static int disk_name(char disk[256], const char *name)
 {
     if (!zvc_pack_name_valid(name))
         return -22;
-    u32 len = zvc_name_length(name);
-    if (len > 255)
-        return -36;
+    int len = encode_disk_name(disk, name);
+    if (len < 0 || (u32)len == zvc_name_length(name))
+        return len;
+    char decoded[ZVC_PACK_NAME_BYTES];
+    if (decode_disk_name(decoded, name))
+        return len;
+    for (u32 i = 0; name[i]; i++)
+        if ((unsigned char)name[i] >= 128)
+            return len;
+    int dir = zvc_open_pack_store(0);
+    if (dir < 0)
+        return dir;
+    long fd = zvc_open_relative(dir, disk);
+    if (fd == -2) {
+        fd = zvc_open_relative(dir, name);
+        if (fd >= 0) {
+            len = (int)zvc_name_length(name);
+            zvc_copy(disk, name, (u32)len + 1);
+        }
+    }
+    if (fd >= 0)
+        CALL(6, fd, 0, 0);
+    CALL(6, dir, 0, 0);
+    return fd < 0 && fd != -2 ? (int)fd : len;
+}
+
+static int pack_path(char path[], const char *name)
+{
     zvc_copy(path, ZVC_PACK_DIR "/", sizeof(ZVC_PACK_DIR));
-    zvc_copy(path + sizeof(ZVC_PACK_DIR), name, len + 1);
-    return 0;
+    int len = disk_name(path + sizeof(ZVC_PACK_DIR), name);
+    return len < 0 ? len : 0;
 }
 
 int zvc_read_pack(long dir, const char *name, uint8_t *bytes)
 {
-    return zvc_read_all(zvc_open_relative(dir, name), bytes, BUNDLE_MAX);
+    char disk[256];
+    int len = disk_name(disk, name);
+    return len < 0 ? len : zvc_read_all(zvc_open_relative(dir, disk), bytes, BUNDLE_MAX);
 }
 
 int zvc_write_pack(const char *name, const uint8_t *bytes, u32 size)
@@ -273,7 +388,7 @@ int zvc_prepare_pack(uint8_t *bytes, int *legacy, int *recovered)
     int named_size = dir < 0 || !name[0] ? -2 : zvc_read_pack(dir, name, probe);
     if (!zvc_validate_pack(probe, named_size))
         goto activate;
-    if (dir >= 0 && zvc_walk_dir(dir, first_pack, first))
+    if (dir >= 0 && zvc_walk_dir(dir, 1, first_pack, first))
         goto done;
     if (first[0]) {
         zvc_copy(name, first, zvc_name_length(first) + 1);

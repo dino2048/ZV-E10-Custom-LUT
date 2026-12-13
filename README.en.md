@@ -66,6 +66,7 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 
 ## 🆕 Recent updates
 
+- **`v0.4.1`**: Added **full UTF-8 multilingual pack filename & look name support** (Simplified/Traditional Chinese, Japanese, Korean, and other Unicode `.bin` filenames can be imported directly from SD `ZVC/`, stored safely on `/setting` via transparent `%XX` encoding, and displayed with their original names in camera menus while staying 100% compatible with existing ASCII packs); updated `tools/install.py` to handle multilingual active packs. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles and adjustments).
 - **`v0.4.0`**: Added **6-level display-only LCD calibration** (with 4 practical presets, transparent View 32 live backlight preview, and auto-restore on boot), **1:1 stock-sized dynamic Custom LUT short-code icons** (with `OFF` and automatic refresh on pack switch), and **full touch support across main-menu tabs 1–7, popups, Fn 12-tile, and playback swipe**; upgraded the training pipeline to 3D second-order curvature smoothing and expanded the library to **11 single-brand preset bundles** (all pre-seeded automatically by `tools/install.py`); improved overall stability across cold boot, custom-key shortcut, menu state handling, and touch controls. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles and adjustments).
 
 <details>

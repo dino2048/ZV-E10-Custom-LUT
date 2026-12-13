@@ -160,10 +160,13 @@ static int add_pack(const char *name, int size)
         names = bigger;
         name_capacity *= 2;
     }
-    u32 i = pack_count++;
-    while (i && zvc_pack_compare(name, names[i - 1]) < 0) {
-        zvc_copy(names[i], names[i - 1], zvc_name_length(names[i - 1]) + 1);
+    u32 i = pack_count;
+    while (i && zvc_pack_compare(name, names[i - 1]) < 0)
         --i;
+    if (i && same_name(name, names[i - 1]))
+        return 0;
+    for (u32 pos = pack_count++; pos > i; --pos) {
+        zvc_copy(names[pos], names[pos - 1], zvc_name_length(names[pos - 1]) + 1);
     }
     zvc_copy(names[i], name, zvc_name_length(name) + 1);
     return 0;
@@ -365,6 +368,17 @@ static int scan_pack(long dir, const char *name, void *arg)
     return add_pack(name, zvc_read_pack(dir, name, preview.bytes));
 }
 
+static int read_sd_pack(long dir, const char *name)
+{
+    return zvc_read_all(zvc_open_relative(dir, name), preview.bytes, BUNDLE_MAX);
+}
+
+static int scan_sd_pack(long dir, const char *name, void *arg)
+{
+    (void)arg;
+    return add_pack(name, read_sd_pack(dir, name));
+}
+
 static int mounted_bundle(const char *path, const char *selected)
 {
     long root = CALL(5, path, SD_DIRECTORY, 0);
@@ -374,7 +388,7 @@ static int mounted_bundle(const char *path, const char *selected)
     CALL(6, root, 0, 0);
     if (dir < 0)
         return (int)dir;
-    int rc = selected ? zvc_read_pack(dir, selected, preview.bytes) : zvc_walk_dir(dir, scan_pack, 0);
+    int rc = selected ? read_sd_pack(dir, selected) : zvc_walk_dir(dir, 0, scan_sd_pack, 0);
     CALL(6, dir, 0, 0);
     return rc;
 }
@@ -861,7 +875,7 @@ static int scan_internal(const char *excluded)
     long dir = zvc_open_pack_store(0);
     if (dir < 0)
         return dir == -2 ? 0 : (int)dir;
-    int rc = zvc_walk_dir(dir, scan_pack, (void *)excluded);
+    int rc = zvc_walk_dir(dir, 1, scan_pack, (void *)excluded);
     CALL(6, dir, 0, 0);
     if (pack_count > ZVC_PACK_LIMIT) {
         for (u32 i = ZVC_PACK_LIMIT; i < pack_count; i++)
@@ -1401,7 +1415,7 @@ static void confirm_import(int all, u32 index)
 {
     int dir = zvc_open_pack_store(1);
     u32 stored_count = 0, imported = 0;
-    int rc = dir < 0 ? dir : zvc_walk_dir(dir, count_pack, &stored_count);
+    int rc = dir < 0 ? dir : zvc_walk_dir(dir, 1, count_pack, &stored_count);
     if (!rc && all) {
         for (; imported < pack_count; imported++) {
             rc = import_pack(dir, names[imported], &stored_count, 0);
@@ -1437,7 +1451,7 @@ static int delete_selected(void)
     if (dir < 0)
         return dir;
     u32 count = 0;
-    int rc = zvc_walk_dir(dir, count_pack, &count);
+    int rc = zvc_walk_dir(dir, 1, count_pack, &count);
     if (!rc && count < 2)
         rc = -22;
     if (!rc)

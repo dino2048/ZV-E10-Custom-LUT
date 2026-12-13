@@ -952,6 +952,73 @@ class SdUpdateTest(unittest.TestCase):
                 self.assertEqual(cam.labels(), ["* " + name])
                 cam.cancel()
 
+    def test_codec_import_switch_cold_boot_delete(self):
+        from urllib.parse import quote
+        a, b = "调色2.bin", "調色10.bin"
+        cam = Camera(self.old, self.config, {a: self.new, b: self.old})
+        cam.enter()
+        cam.pick(a)
+        self.assertEqual(cam.files[PACKS + quote(a)], self.new)
+        cam.enter()
+        cam.pick(b)
+        self.assertEqual(cam.files[ACTIVE], b.encode())
+        self.assertEqual(cam.files[PACKS + quote(b)], self.old)
+        cam.enter(cam.manage)
+        cam.pick(a)
+        self.assertEqual(cam.files[ACTIVE], a.encode())
+        cam = Camera(self.old, None, storage=cam.storage())
+        self.assertEqual(cam.files[DEST], self.new)
+        self.assertEqual(cam.files[ACTIVE], a.encode())
+        cam.enter(cam.manage)
+        self.assertIn("* " + a, cam.labels())
+        cam.pick("删除机内滤镜包...")
+        cam.pick(b)
+        cam.select(1)
+        self.assertNotIn(PACKS + quote(b), cam.files)
+        self.assertEqual(cam.files[PACKS + quote(a)], self.new)
+
+    def test_codec_sd_percent_and_sort(self):
+        from urllib.parse import quote
+        names = ["100%.bin", "%E4%B8%AD.bin", "中.bin", "日本2.bin", "日本10.bin", "한글.bin"]
+        cam = Camera(self.old, None, {n: self.new if n == "中.bin" else self.old for n in names})
+        cam.enter()
+        cam.select(0)
+        for name in names:
+            self.assertEqual(cam.files[PACKS + quote(name)], self.new if name == "中.bin" else self.old)
+        cam.enter(cam.manage)
+        labels = cam.labels()
+        cam.right()
+        labels += cam.labels()
+        self.assertLess(labels.index("日本2.bin"), labels.index("日本10.bin"))
+        self.assertEqual(sum(label.endswith("%E4%B8%AD.bin") for label in labels), 1)
+
+    def test_codec_legacy_percent_and_shadow(self):
+        legacy = "50%.bin"
+        stored = {PACKS + legacy: self.old, ACTIVE: legacy.encode()}
+        cam = Camera(self.new, None, storage=stored)
+        self.assertEqual(cam.files[DEST], self.old)
+        stored[PACKS + "50%25.bin"] = self.new
+        cam = Camera(self.old, None, storage=stored)
+        self.assertEqual(cam.files[DEST], self.new)
+        cam.enter(cam.manage)
+        self.assertEqual(cam.labels(), ["* " + legacy])
+
+    def test_codec_length_limit(self):
+        from urllib.parse import quote
+        exact = "中" * 27 + "12345678.bin"
+        self.assertEqual(len(quote(exact)), 255)
+        cam = Camera(self.old, None, {exact: self.new})
+        cam.enter()
+        cam.select(1)
+        self.assertEqual(cam.files[PACKS + quote(exact)], self.new)
+        for name in ("中" * 28 + ".bin", "中" * 27 + "123456789.bin"):
+            cam = Camera(self.old, None, {name: self.new})
+            before = cam.storage()
+            cam.enter()
+            cam.select(1)
+            self.assertEqual(cam.storage(), before)
+            self.assertEqual(cam.files[DEST], self.old)
+
     def test_cold_boot_repairs_active_copy_from_named_pack(self):
         active = pack_bundle(self.recipes[:1])
         other = pack_bundle(self.recipes[1:2])

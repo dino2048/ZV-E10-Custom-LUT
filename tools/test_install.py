@@ -358,6 +358,18 @@ class FastUploadTest(unittest.TestCase):
         self.assertNotIn(path, camera.promotions)
         self.assertEqual(camera.files[memory], b"saved adjustment data")
 
+    def test_encoded_active_pack_and_literal_percent(self):
+        from install import stored_pack
+        camera = MemoryCamera()
+        path = f"{DEVICE_DIR}/packs/%E4%B8%AD%25.bin"
+        camera.files[path] = b"old"
+        camera.files[f"{DEVICE_DIR}/last-sd-lut"] = "中%.bin".encode()
+        camera.files[f"{DEVICE_DIR}/{BUNDLE}"] = b"old"
+        install(camera, camera.bundled, replace_bundle=True)
+        self.assertEqual(camera.files[path], camera.bundled[BUNDLE])
+        self.assertEqual(stored_pack(camera, "%E4%B8%AD%25.bin")[1], None)
+        self.assertEqual(stored_pack(camera, "中"*28 + ".bin"), (None, None))
+
     def test_explicit_replacement_updates_named_stored_pack(self):
         camera = MemoryCamera()
         active = f"{DEVICE_DIR}/{BUNDLE}"
