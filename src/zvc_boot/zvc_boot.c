@@ -1,5 +1,5 @@
 /* Freestanding ARM boot injector for the ZV-E10 2.02/2.03 release. */
-#include "build/boot_cfg.h"
+#include <boot_cfg.h>
 #include "zvc_guard.h"
 #include "../lut_view/lv_state.h"
 #include "look_bundle.h"
@@ -455,9 +455,25 @@ static int guard_save(ZvcBootGuard *g) {
 typedef struct {
     u32 va, n, offset;
 } UndoWrite;
-static UndoWrite undo[20];
-/* The native patch sites take 106 bytes, including the three menu branches. */
-static u8 original[DA_SIZE + LV_SIZE + sizeof(ZvcUiBinding) + sizeof(LvState) + 106];
+#ifdef ICON_BRIDGE_SO
+#include "../lcd_icons/lcd_icons.h"
+#define ICON_UNDO_COUNT 7
+#define ICON_UNDO_BYTES (sizeof(icon_gates) + sizeof(ZviBridge) + 32)
+#else
+#define ICON_UNDO_COUNT 0
+#define ICON_UNDO_BYTES 0
+#endif
+#ifdef TOUCH_BRIDGE_SO
+#include "../menu_touch/menu_touch.h"
+#define TOUCH_UNDO_COUNT 4
+#define TOUCH_UNDO_BYTES (sizeof(touch_gates) + sizeof(ZvtBridge) + 24)
+#else
+#define TOUCH_UNDO_COUNT 0
+#define TOUCH_UNDO_BYTES 0
+#endif
+static UndoWrite undo[32 + ICON_UNDO_COUNT + TOUCH_UNDO_COUNT];
+/* The native patch sites take ~110 bytes, including menu and ProductEntry branches. */
+static u8 original[DA_SIZE + LV_SIZE + sizeof(ZvcUiBinding) + sizeof(LvState) + 256 + sizeof(u32) + ICON_UNDO_BYTES + TOUCH_UNDO_BYTES];
 static u32 undo_count, undo_bytes;
 
 static int journal_write(long fd, u32 va, const u8 *buf, u32 n)
@@ -470,16 +486,27 @@ static int journal_write(long fd, u32 va, const u8 *buf, u32 n)
     return mem_wr_verify(fd, va, buf, n);
 }
 
-static int rollback(long fd)
+static int rollback_to(long fd, u32 mark)
 {
     int failed = 0;
     /* Restore every attempted write, including a short write. */
-    while (undo_count) {
+    u32 count = undo_count, bytes = undo_bytes;
+    while (undo_count > mark) {
         const UndoWrite *w = &undo[--undo_count];
         if (mem_wr_verify(fd, w->va, original + w->offset, w->n))
             failed = 1;
+        undo_bytes = w->offset;
+    }
+    if (failed) {
+        undo_count = count;
+        undo_bytes = bytes;
     }
     return failed;
+}
+
+static int rollback(long fd)
+{
+    return rollback_to(fd, 0);
 }
 
 static void relocate(u8 *image, u32 displacement, const u16 *sites, u32 count)
@@ -511,6 +538,8 @@ static void bind_images(u32 view, u32 libobj, u32 cave, u32 preload)
     put32(da_img + DA_OFF_MENU_EXIT_RESUME, view + 0x2FF98Du);
     put32(da_img + DA_OFF_MENU_REDRAW_HANDLER, preload + SD_SO_MENU_REDRAW);
     put32(da_img + DA_OFF_MENU_REDRAW_RESUME, view + 0x8629FDu);
+    put32(da_img + DA_OFF_PRODUCT_ENTRY_HANDLER, preload + SD_SO_PRODUCT_ENTRY);
+    put32(da_img + DA_OFF_PRODUCT_ENTRY_RESUME, view + 0x59C72Bu);
     put32(lv_img + LV_OFF_FN_ACT, preload + LV_SO_ON_ACTION);
     put32(lv_img + LV_OFF_FN_EXT, preload + LV_SO_ON_EXIT);
     put32(lv_img + LV_OFF_FN_CUR, preload + LV_SO_ON_CURSOR);
@@ -586,6 +615,7 @@ static const u8 orig_menu_redraw[] = {0x00,0xf5,0xc2,0x33,0x03,0xf5,0x2a,0x73};
 static const u8 orig_bg_visible[] = {0x01,0x23};
 static const u8 tab_bg_six[] = {0x46,0xc1,0x0c,0x02};
 static const u8 orig_tab_bg_seven[] = {0x44,0xcb,0x05,0x02};
+static const u8 orig_product_entry[] = {0x98,0xb5,0x04,0x46};
 static const u8 zero8[8];
 static const Gate gates[] = {
     {0x861EE8u, sizeof(orig_set), orig_set}, {0x86292Cu, sizeof(orig_ent), orig_ent},
@@ -597,6 +627,7 @@ static const Gate gates[] = {
     {0x2FB2A0u, sizeof(orig_menu_ok), orig_menu_ok},
     {0x2FF988u, sizeof(orig_menu_exit), orig_menu_exit},
     {0x8629F8u, sizeof(orig_menu_redraw), orig_menu_redraw},
+    {0x59C726u, sizeof(orig_product_entry), orig_product_entry},
     {0x86126Au, sizeof(orig_bg_visible), orig_bg_visible},
     {0xA8AFD4u, sizeof(tab_bg_six), tab_bg_six},
     {0xA8AFD8u, sizeof(orig_tab_bg_seven), orig_tab_bg_seven},
@@ -641,6 +672,120 @@ static int install_thumb_branch(long fd, u32 site, u32 entry, int link)
     return journal_write(fd, site, branch, sizeof(branch));
 }
 
+#ifdef ICON_BRIDGE_SO
+static int install_lcd_icon_gates(long fd, u32 view, u32 libobj, u32 lv_base, u32 preload)
+{
+    static u8 module[ZVI_RUNTIME_FILE_LIMIT];
+    int bytes = read_file_all("/setting/zvc/zvc_lcd_icons.bin", module, sizeof(module));
+    if (bytes < 20 || get32(module) != ZVI_RUNTIME_MAGIC || get32(module + 4) != ZVI_RUNTIME_ABI ||
+        get32(module + 8) != (u32)(bytes - 16) ||
+        get32(module + 12) != zvc_crc32(module + 16, (u32)bytes - 16))
+        return 0;
+
+    _Static_assert(LV_SIZE <= ZVI_CAVE_OFFSET && ZVI_CAVE_OFFSET + sizeof(icon_gates) <= 6880,
+                   "icon gates must stay within the native cave");
+    static const u8 resolver[] = {0x2d,0xe9,0xf0,0x41,0x82,0xb0,0x00,0xf5,0x82,0x56,0x00,0xaf};
+    static const u8 lookup[] = {0xb2,0xf1,0xff,0x3f,0xb0,0xb5,0x82,0xb0};
+    static const u8 size_call[] = {0x3a,0x1d,0x28,0x46,0xd6,0xf4,0x60,0xe0,0xfb,0x88,0x07,0xee};
+    static const u8 normal_call[] = {0xd3,0xf8,0xb4,0x31,0x98,0x47,0xb2,0x8d,0x6b,0x46};
+    static const u8 normal_grid[] = {0xd3,0xf8,0xb4,0x31,0x98,0x47,0x49,0x46,0x82,0x46};
+    static const u8 first_frame[] = {0x98,0xb5,0x04,0x46,0x00,0xaf,0x08,0x46,0x51,0xb1};
+    static const u8 first_caption[] = {0x2d,0xe9,0xf0,0x47,0x00,0xaf,0x24,0x49};
+    static const u8 zero_cave[sizeof(icon_gates)];
+    static const ZviBridge empty;
+    u32 cave = lv_base + ZVI_CAVE_OFFSET;
+    u32 bridge = preload + ICON_BRIDGE_SO;
+    u8 cur[sizeof(icon_gates)];
+    if (mem_rd(fd, view + 0x8B7C28u, cur, sizeof(resolver)) || !memeq(cur, resolver, sizeof(resolver)) ||
+        mem_rd(fd, libobj + 0x85EDB0u, cur, sizeof(lookup)) || !memeq(cur, lookup, sizeof(lookup)) ||
+        mem_rd(fd, view + 0x8B0428u, cur, sizeof(size_call)) || !memeq(cur, size_call, sizeof(size_call)) ||
+        mem_rd(fd, view + 0x8B7856u, cur, sizeof(normal_call)) || !memeq(cur, normal_call, sizeof(normal_call)) ||
+        mem_rd(fd, view + 0x8B8072u, cur, sizeof(normal_grid)) || !memeq(cur, normal_grid, sizeof(normal_grid)) ||
+        mem_rd(fd, view + 0x59C66Eu, cur, sizeof(first_frame)) || !memeq(cur, first_frame, sizeof(first_frame)) ||
+        mem_rd(fd, view + 0x8CC474u, cur, sizeof(first_caption)) || !memeq(cur, first_caption, sizeof(first_caption)) ||
+        mem_rd(fd, cave, cur, sizeof(icon_gates)) || !memeq(cur, zero_cave, sizeof(icon_gates)) ||
+        mem_rd(fd, bridge, cur, sizeof(empty)) || !memeq(cur, (const u8 *)&empty, sizeof(empty))) {
+        log_s("lcd icon gate unavailable\n");
+        return 0;
+    }
+
+    u8 code[sizeof(icon_gates)];
+    memcp(code, icon_gates, sizeof(code));
+    put32(code + ICON_BRIDGE_PTR, bridge);
+    put32(code + ICON_RESUME_RESOLVER, view + 0x8B7C35u);
+    put32(code + ICON_RESUME_LOOKUP, libobj + 0x85EDB9u);
+    put32(code + ICON_NATIVE_SIZE, view + 0x1864F0u); /* original BLX lands in the ARM PLT */
+    u32 mark = undo_count;
+    ZviBridge binding;
+    binding.context = 0;
+    binding.resolver = 0;
+    binding.lookup = 0;
+    binding.size = 0;
+    binding.orig_resolver = (cave + ICON_ORIG_RESOLVER) | 1u;
+    binding.orig_lookup = (cave + ICON_ORIG_LOOKUP) | 1u;
+    binding.ready = ZVI_BRIDGE_READY;
+    if (journal_write(fd, cave, code, sizeof(code)) ||
+        journal_write(fd, bridge, (const u8 *)&binding, sizeof(binding)) ||
+        install_jump(fd, libobj + 0x85EDB0u, cave + ICON_GATE_LOOKUP, sizeof(lookup)) ||
+        install_thumb_branch(fd, view + 0x8B042Cu, cave + ICON_GATE_SIZE, 1) ||
+        install_thumb_branch(fd, view + 0x8B785Au, cave + ICON_GATE_NORMAL, 1) ||
+        install_thumb_branch(fd, view + 0x8B8076u, cave + ICON_GATE_NORMAL_GRID, 1) ||
+        install_jump(fd, view + 0x8B7C28u, cave + ICON_GATE_RESOLVER, sizeof(resolver))) {
+        log_s("lcd icon gate write failed\n");
+        return rollback_to(fd, mark) ? -5 : 0;
+    }
+    log_s("lcd icon gates installed dormant\n");
+    return 0;
+}
+#endif
+
+#ifdef TOUCH_BRIDGE_SO
+static int install_menu_touch_gates(long fd, u32 libobj, u32 lv_base, u32 preload)
+{
+    static u8 module[16 + 24 + ZVT_LIMIT];
+    int bytes = read_file_all("/setting/zvc/zvc_menu_touch.bin", module, sizeof(module));
+    if (bytes < 44 ||
+        get32(module) != ZVT_MAGIC || get32(module + 4) != ZVT_ABI ||
+        get32(module + 8) != (u32)(bytes - 16) ||
+        get32(module + 12) != zvc_crc32(module + 16, (u32)(bytes - 16)))
+        return 0;
+
+    _Static_assert(ZVT_CAVE_OFFSET + sizeof(touch_gates) <= 6880,
+                   "touch gates must stay within the native cave");
+    static const u8 press[] = {0x2d,0xe9,0xf0,0x47,0x88,0xb0,0x4f,0xf0,0x14,0x09,0x01,0x22};
+    static const u8 release[] = {0x2d,0xe9,0xf0,0x47,0x88,0xb0,0x4f,0xf0,0x14,0x08,0x01,0x22};
+    static const u8 zero_cave[sizeof(touch_gates)];
+    static const ZvtBridge empty;
+    u32 cave = lv_base + ZVT_CAVE_OFFSET;
+    u32 bridge = preload + TOUCH_BRIDGE_SO;
+    u8 cur[sizeof(touch_gates)];
+    if (mem_rd(fd, libobj + ZVT_PRESS, cur, sizeof(press)) || !memeq(cur, press, sizeof(press)) ||
+        mem_rd(fd, libobj + ZVT_RELEASE, cur, sizeof(release)) || !memeq(cur, release, sizeof(release)) ||
+        mem_rd(fd, cave, cur, sizeof(touch_gates)) || !memeq(cur, zero_cave, sizeof(touch_gates)) ||
+        mem_rd(fd, bridge, cur, sizeof(empty)) || !memeq(cur, (const u8 *)&empty, sizeof(empty))) {
+        log_s("menu touch gate unavailable\n");
+        return 0;
+    }
+
+    u8 code[sizeof(touch_gates)];
+    memcp(code, touch_gates, sizeof(code));
+    put32(code + TOUCH_BRIDGE_PTR, bridge);
+    put32(code + TOUCH_RESUME_PRESS, libobj + ZVT_PRESS + ZVT_PROLOGUE + 1u);
+    put32(code + TOUCH_RESUME_RELEASE, libobj + ZVT_RELEASE + ZVT_PROLOGUE + 1u);
+    u32 mark = undo_count;
+    ZvtBridge binding = {0, 0, ZVT_BRIDGE_READY};
+    if (journal_write(fd, cave, code, sizeof(code)) ||
+        journal_write(fd, bridge, (const u8 *)&binding, sizeof(binding)) ||
+        install_jump(fd, libobj + ZVT_PRESS, cave + TOUCH_GATE_PRESS, sizeof(press)) ||
+        install_jump(fd, libobj + ZVT_RELEASE, cave + TOUCH_GATE_RELEASE, sizeof(release))) {
+        log_s("menu touch gate write failed\n");
+        return rollback_to(fd, mark) ? -5 : 0;
+    }
+    log_s("menu touch gates installed dormant\n");
+    return 0;
+}
+#endif
+
 static int install_ui(long fd, u32 view, u32 libobj, u32 preload)
 {
     u32 cave = view + 0xA6EA30u;
@@ -663,6 +808,7 @@ static int install_ui(long fd, u32 view, u32 libobj, u32 preload)
         install_thumb_branch(fd, view + 0x2FB2A0u, cave + DA_OFF_MENU_OK, 0) ||
         install_thumb_branch(fd, view + 0x2FF988u, cave + DA_OFF_MENU_EXIT, 0) ||
         install_thumb_branch(fd, view + 0x8629F8u, cave + DA_OFF_MENU_REDRAW, 0) ||
+        install_thumb_branch(fd, view + 0x59C726u, cave + DA_OFF_PRODUCT_ENTRY, 0) ||
         install_jump(fd, view + 0x8CE9A4u, lv_base + LV_OFF_TRAMP_ACT, sizeof(orig_act)) ||
         install_jump(fd, view + 0x8CD3F0u, lv_base + LV_OFF_TRAMP_EXT, sizeof(orig_ext)) ||
         install_jump(fd, view + 0x8CC110u, lv_base + LV_OFF_TRAMP_CUR, sizeof(orig_cur)) ||
@@ -670,6 +816,14 @@ static int install_ui(long fd, u32 view, u32 libobj, u32 preload)
         install_jump(fd, view + 0x86292Cu, cave + DA_OFF_HOOK_ENT, sizeof(orig_ent)) ||
         install_jump(fd, libobj + 0x1394B0u, lv_base + LV_OFF_TRAMP_CS_KEY, 8u))
         return -5;
+#ifdef ICON_BRIDGE_SO
+    if (install_lcd_icon_gates(fd, view, libobj, lv_base, preload))
+        return -5;
+#endif
+#ifdef TOUCH_BRIDGE_SO
+    if (install_menu_touch_gates(fd, libobj, lv_base, preload))
+        return -5;
+#endif
     return 0;
 }
 
@@ -840,7 +994,10 @@ int main(void)
             active = 1;
             guard.last_stage = 0xFFu;
             guard.pending_cnt = 0;
-            rc = guard_save(&guard) != 0;
+            u8 ready[4] = {1, 0, 0, 0};
+            rc = guard_save(&guard) != 0 ||
+                 journal_write(fd, preload + UI_SO_BINDING + offsetof(ZvcUiBinding, lcd_boot_ready),
+                               ready, sizeof(ready));
         }
     }
     if (rc) {

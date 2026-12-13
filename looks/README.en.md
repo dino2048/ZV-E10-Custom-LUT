@@ -2,16 +2,21 @@
 
 [中文](README.md) | English
 
-All six bundles use the 24-coefficient chroma format introduced in v0.3.0, upgraded from the previous 8-coefficient format (8 base coefficients plus two dynamic correction groups, reusing the camera's native dynamic chroma pipeline for better color behavior across white balance/lighting and adjustments, so **they are not cross-compatible with `v0.2.x` and earlier 8-coefficient bundles**). Copy the BIN files you want to `ZVC/` at the root of your SD card, then import one from the camera's Custom menu. [SD import guide](../docs/sd-update.en.md)
+All 11 prebuilt bundles use the 24-coefficient chroma format introduced in v0.3.0 (8 base coefficients plus two dynamic correction groups, reusing the camera's native dynamic chroma pipeline for better color behavior across white balance/lighting and adjustments, so **they are not cross-compatible with `v0.2.x` and earlier 8-coefficient bundles**). Running `tools/install.py` automatically pre-installs all 11 bundles into `/setting/zvc/packs/` on the camera for immediate switching in the Custom menu; you can also copy custom BIN files to `ZVC/` at the root of your SD card to hot-import anytime. [SD import guide](../docs/sd-update.en.md) · [Train your own LUTs](../training/README.en.md)
 
 | Download | Contents |
 | --- | --- |
-| [default-18-film.bin](bundles/default-18-film.bin) | 18 default looks grouped by brand, including Leica M9 Standard and four film looks |
-| [sony-complete-10.bin](bundles/sony-complete-10.bin) | Full set of 10 Sony looks |
-| [fuji-complete-12.bin](bundles/fuji-complete-12.bin) | Full set of 12 Fujifilm looks |
-| [ricoh-gr3-6.bin](bundles/ricoh-gr3-6.bin) | Six Ricoh GR III looks |
-| [kodak-film-14.bin](bundles/kodak-film-14.bin) | 14 Kodak film looks, nine color and five monochrome |
-| [leica-looks-12.bin](bundles/leica-looks-12.bin) | 12 Leica looks from the M series and D-Lux 7 |
+| [01-default-18.bin](bundles/01-default-18.bin) | 18 default looks grouped by brand, including Leica M9 Standard and four film looks |
+| [02-sony-creative-11.bin](bundles/02-sony-creative-11.bin) | 11 Sony Creative Looks (`ST / PT / NT / VV / VV2 / FL / FL2 / FL3 / IN / SH / BW`) |
+| [03-fuji-digital-12.bin](bundles/03-fuji-digital-12.bin) | 12 Fujifilm digital film simulations (RFCEX target, 2nd-order curvature nonlinear refit) |
+| [04-fuji-film-12.bin](bundles/04-fuji-film-12.bin) | 12 Fujifilm physical film stocks (`F3513DI D55/D60/D65`, `Pro 400H / 160C / 800Z`, `Superia 200/800/1600`, `Reala 100`, `Velvia 50`, `Provia 100F`) |
+| [05-kodak-film-16.bin](bundles/05-kodak-film-16.bin) | 16 Kodak film looks (Portra / Gold / Ektar / Ultramax / ColorPlus / E100 / 5 B&W + `Kodak 2383 D55/D60/D65`) |
+| [06-leica-looks-12.bin](bundles/06-leica-looks-12.bin) | 12 Leica looks from the M9 / M10-R / M8 and D-Lux 7 |
+| [07-ricoh-gr3-7.bin](bundles/07-ricoh-gr3-7.bin) | 7 Ricoh GR III looks (including Positive / Negative / HardMono) |
+| [08-nikon-pc-10.bin](bundles/08-nikon-pc-10.bin) | 10 Nikon Picture Control looks (including Flat and B&W color filters) |
+| [09-canon-ps-6.bin](bundles/09-canon-ps-6.bin) | 6 Canon Picture Style looks (Standard / Portrait / Landscape / Neutral / Faithful / Monochrome) |
+| [10-panasonic-lumix-6.bin](bundles/10-panasonic-lumix-6.bin) | 6 Panasonic Lumix looks (Standard / Natural / Portrait / Scenery / Vivid / Monochrome) |
+| [11-hasselblad-hncs-2.bin](bundles/11-hasselblad-hncs-2.bin) | 2 Hasselblad HNCS looks (X1D II / Portrait) |
 
 **The installer includes the default 18. Upgrading replaces the active custom look bundle, including any bundle imported from SD.** Back up the active bundle before upgrading. [Installation and upgrades](../docs/install.en.md)
 

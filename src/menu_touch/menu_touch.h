@@ -1,0 +1,82 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#pragma once
+
+#include <stdint.h>
+
+enum {
+    ZVT_ABI = 1,
+    ZVT_RELEASE = 0x618000,
+    ZVT_PRESS = 0x61810c,
+    ZVT_HIT = 0x613334,
+    ZVT_POSITION = 0x6172cc,
+    ZVT_PROLOGUE = 12,
+    ZVT_TAB = 1,
+    ZVT_ROW = 2,
+    ZVT_PAGE = 3,
+    ZVT_MAGIC = 0x544d565au,        /* ZVMT */
+    ZVT_BRIDGE_READY = 0x3154565au, /* ZVT1 */
+    ZVT_CAVE_OFFSET = 0x1200u,
+    ZVT_LIMIT = 8192u,
+};
+
+typedef struct {
+    uint32_t press, release, ready;
+} ZvtBridge;
+
+typedef struct {
+    uint32_t magic, abi, size, crc;
+    uint32_t entry_prepare, entry_press, entry_release;
+    uint32_t slot_state, slot_resume_press, slot_resume_release;
+} ZvtImageHeader;
+
+typedef struct ZvtNode {
+    const void *vtable;
+    const struct ZvtNode *const *children;
+    int32_t count;
+    const void *properties;
+    const struct ZvtNode *parent;
+    uint32_t depth, selected;
+} ZvtNode;
+
+typedef struct {
+    const void *menu;
+    const ZvtNode *root;
+    const ZvtNode *custom_tab;
+    uint32_t epoch;
+} ZvtMenu;
+
+typedef struct {
+    uint32_t abi, bytes, ui_ready, firmware;
+    const uint8_t *libobj;
+    uint32_t libobj_rx_bytes;
+    void *context;
+    /* Supply a live, readable main-menu tree and widget region. Return 0
+     * for playback, overlays, dialogs, Fn, and the My Menu editor. */
+    int (*main_menu)(void *context, ZvtMenu *menu);
+    /* Use the native select/refresh path on the UI thread. A row request
+     * only moves focus. The index is 1-based. Revalidate before applying. */
+    void (*select)(void *context, const ZvtMenu *menu, const ZvtNode *owner,
+                   uint32_t kind, uint32_t index);
+} ZvtHost;
+
+typedef struct {
+    ZvtMenu menu;
+    const ZvtNode *owner;
+    const ZvtNode *child;
+    const ZvtNode *const *root_children;
+    const ZvtNode *const *children;
+    uint32_t tab, page, selected, kind, index;
+    int16_t x, y;
+    uint8_t mouse;
+} ZvtTap;
+
+typedef struct {
+    ZvtHost host;
+    ZvtTap pending;
+    uint32_t enabled, busy;
+} ZvtState;
+
+/* The host owns state and initializes it before publishing hooks. Exact
+ * config contents "menu_touch=1\n" opt in. 1 = ready, 0 = off, -1 =
+ * incompatible. No hook or firmware memory is written by this function. */
+int zvt_prepare(ZvtState *state, const ZvtHost *host, const char *config, uint32_t bytes);

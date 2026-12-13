@@ -12,7 +12,7 @@ The installer modifies the camera's startup preload configuration. Plugin errors
 
 ## 1. Prepare the environment and connect
 
-- Prepare Python 3.10+, a reliable USB data cable, and a well-charged battery.
+- Prepare Python 3.10+, a reliable USB data cable, and a well-charged battery. (**macOS tip**: some charging-only or Apple stock iPhone C-to-C cables may fail to enumerate or drop out—if connection/handshake fails repeatedly, try a standard high-speed USB-C data cable or a USB-A-to-C cable.)
 - Follow the latest [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) instructions to set up the toolkit and USB driver. The examples below use the `libusb` backend. Verify that the toolkit can open a matching session on your machine before proceeding (`terminal` for 2.02; `jiritsu` for 2.03).
 - Set the camera's USB Connection mode to **Mass Storage**, connect it to the PC, and power it on.
 

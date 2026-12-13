@@ -19,25 +19,10 @@
 <p align="center">
   <a href="#-getting-started">Getting started</a> ·
   <a href="docs/install.en.md">Installation guide</a> ·
-  <a href="looks/README.en.md">6 preset bundles</a> ·
+  <a href="looks/README.en.md">11 preset bundles</a> ·
   <a href="docs/recovery.en.md">Recovery</a> ·
   <a href="training/README.en.md">Train your own LUTs</a>
 </p>
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/native-menu-tab.jpg" alt="Sony ZV-E10 native 7th menu tab with Custom LUT and SD import entries" width="100%">
-      <br>
-      <sub>Dedicated 7th native menu tab (auto-switches to English on non-Chinese UIs)</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/live-view-adjust.jpg" alt="In-camera Kodak 2383 live-view preview with seven per-look adjustment sliders" width="100%">
-      <br>
-      <sub>Live-view preview (Kodak 2383) with seven per-look adjustments</sub>
-    </td>
-  </tr>
-</table>
 
 > [!IMPORTANT]
 > This project is **free and open-source** and unaffiliated with Sony. The author does not offer paid installation services and has not authorized anyone to charge fees, advertise, or provide warranties on behalf of the author or Sony. Supports first-generation ZV-E10 (FW 2.02 / 2.03) only; review the [installation guide](docs/install.en.md) and [recovery guide](docs/recovery.en.md) before installing.
@@ -48,41 +33,49 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 
 - **🎛️ Native 7th menu tab · Auto multi-language UI**  
   Integrates directly into Sony's stock main menu with native UI and dial controls, lightweight and responsive; supports **Simplified Chinese / Traditional Chinese**, and automatically displays **English** on all other camera languages (live-switches without rebooting).
-- **🎨 Hardware 4-pipeline ISP · 24-coeff dynamic chroma**  
-  Drives the native 3×3 matrix, 24-coefficient dynamic chroma, 96-node Gamma, and 5×9×9 color grid for WYSIWYG live view and SOOC JPEGs; holds 18 looks with 7 saved per-look adjustments and works with Auto HDR still compositing.
-- **📦 6 preset bundles · SD card hot-swap**  
-  Includes 18 default looks plus Sony (10), Fujifilm (12), Ricoh GR III (6), Kodak (14), and Leica (12). Copy packs to `ZVC/` on an SD card to import them individually or in a batch from the full-screen menu. The camera stores up to 18 packs (FAT32 / exFAT, [Bundles](looks/README.en.md) · [SD import](docs/sd-update.en.md)).
+- **🎨 Hardware 4-pipeline ISP · 24-coeff dynamic chroma · Dynamic badge icons**  
+  Drives the native 3×3 matrix, 24-coefficient dynamic chroma, 96-node Gamma, and 5×9×9 color grid for WYSIWYG live view and SOOC JPEGs; holds 18 looks with 7 saved per-look adjustments and works with Auto HDR still compositing; renders **1:1 stock-proportioned smooth short-code icons** for Custom LUTs (`OFF` for slot 0, 55 preset short codes such as `FL2`/`CC`/`P400`/`800T`, automatic extraction or `LUT` fallback for third-party packs, auto-refreshed on pack switch).
+- **📦 All 11 single-brand preset bundles pre-installed · SD card expansion**  
+  Installation automatically seeds all 11 preset packs (Default 18, Sony 11, Fujifilm Digital 12, Fujifilm Physical Film 12, Kodak 16, Leica 12, Ricoh GR III 7, Nikon 10, Canon 6, Panasonic 6, Hasselblad 2 — 112 looks total) into internal storage for card-free switching. SD card `ZVC/` hot-import remains available for adding your own custom-trained packs (up to 18 packs stored internally, FAT32 / exFAT, [Bundles](looks/README.en.md) · [SD import](docs/sd-update.en.md)).
+- **🖥️ 6-level LCD calibration (display-only)**  
+  Independently implemented hardware 3×3 matrix + 3×33 curve calibration (Q27 fixed-point) affecting **the rear LCD only** (never alters still JPG/RAW or recorded video). Includes **4 practical ZV-E10 presets** (Stock / Clean Neutral / Warm Vivid / Outdoor Contrast), stores independent profiles for all 6 brightness levels (`-2 / -1 / 0 / +1 / +2 / Sunny Weather`), reuses Sony's native transparent View 32 UI with stock-style custom icons, previews backlight live while switching levels, and auto-tracks brightness from boot. Uses the standard 8-parameter (`TMP/TNT/SAT/CON/GAM/R/G/B`) `-30..+30` convention so community-shared calibration settings can be applied directly.
+- **👆 Native menu, Fn & playback full touch**  
+  Adds touch control to Sony's native main menu (tabs 1–7, page dots, native swipe paging across all tabs, row select/enter with physical key sync, popups including custom switches), instant-on-boot Fn 12-tile touch, and **single-finger playback swipe** (automatically skipped while zoomed), with an independent toggle under the 7th tab's `Display & Touch` page.
 - **🛠️ Built-in PC training pipeline**  
   Fit your own `.cube`, `.dcp`, or 16-bit sRGB TIFF grades into `.zvelook` packs with the bundled 4-pipeline calibration CLI ([Training guide](training/README.en.md)).
 - **🛡️ Zero firmware flashing · Auto-disable · Reversible**  
-  Leaves factory system files untouched and runs in RAM only; verifies and backs up files on install, auto-disables after two incomplete starts (`boot.guard`) to prevent boot loops, and uninstalls cleanly while coexisting with [5 GHz Wi-Fi Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock) ([Recovery](docs/recovery.en.md)).
+  Leaves factory system files untouched and runs in RAM only; verifies and backs up files on install, auto-disables after two incomplete starts (`boot.guard`) to prevent boot loops, and uninstalls cleanly while coexisting with [ZV-E10-Mods](https://github.com/dino2048/ZV-E10-Mods) and [5 GHz Wi-Fi Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock) ([Recovery](docs/recovery.en.md)).
 
 <details>
-<summary>Show written paths and the six core components</summary>
+<summary>Show written paths and the nine core components</summary>
 
 | Path / file | Purpose |
 | --- | --- |
 | `/etc/ld.so.preload` | Appends a single startup line while preserving any existing entries |
-| `libzvc_preload.so` | Starts the loader with the camera UI and hosts the LUT selector, adjustments, and SD bundle picker |
-| `zvc_boot.elf` | Startup loader: verifies payload integrity, then loads the imaging module and custom menu in RAM |
+| `libzvc_preload.so` | Resident base: starts the loader, hosts LUT/SD/LCD calibration runtime and module loaders |
+| `zvc_boot.elf` | Startup loader: verifies payload integrity, then loads the imaging module, custom menu, and dormant gates in RAM |
 | `zvc_fl4.ko` | Imaging module: applies the active look's parameters to live view and still JPEGs |
-| `style_menu.bin` | Menu module: adds the seventh main-menu tab (`Custom`) |
+| `style_menu.bin` | Menu module: adds the seventh main-menu tab (`Custom LUT` + `Display & Touch`) |
 | `lut_view.bin` | Adjustment UI: provides the look selector, live preview, and seven per-look sliders |
+| `zvc_lcd_ui.bin` | LCD UI module: View 32 2-page 8-axis calibration renderer and live backlight preview |
+| `zvc_lcd_icons.bin` | Icon module: 6-level View 32 calibration icons + 1:1 stock-sized dynamic Custom LUT short-code icons (including `OFF`) |
+| `zvc_menu_touch.bin` | Menu touch module: native tabs 1–7, popups, Fn 12-tile, and playback swipe touch |
 | `zve10_looks.bin` | Look bundle: stores the 18 default looks included on first install |
 
 </details>
 
 ## 🆕 Recent updates
 
+- **`v0.4.0`**: Added **6-level display-only LCD calibration** (with 4 practical presets, transparent View 32 live backlight preview, and auto-restore on boot), **1:1 stock-sized dynamic Custom LUT short-code icons** (with `OFF` and automatic refresh on pack switch), and **full touch support across main-menu tabs 1–7, popups, Fn 12-tile, and playback swipe**; upgraded the training pipeline to 3D second-order curvature smoothing and expanded the library to **11 single-brand preset bundles** (all pre-seeded automatically by `tools/install.py`); improved overall stability across cold boot, C1 shortcut, menu state handling, and touch controls. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles and adjustments).
+
+<details>
+<summary>Show earlier releases (v0.2.0 – v0.3.4)</summary>
+
 - **`v0.3.4`**: Added **in-camera multi-pack management** and **batch / single SD card import** (same-name packs overwrite directly); built on native 6-row full-screen subpages with Left/Right paging, dynamic page numbers, and step-by-step `MENU` back navigation; the pack manager opens directly on the active pack, switching packs automatically restores each pack’s last selected look and saved adjustments, and deleting a pack cleanly clears its saved selection and adjustments; fixed a stale 5×9×9 grid on live view after switching from a LUT back to Off, PP, or PE. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (automatically migrates existing bundles and adjustments).
 - **`v0.3.3`**: Added an optional **Custom Key LUT** shortcut in the 7th tab (bind any physical custom key such as C1 to Creative Style to jump straight into Custom LUT, while the main menu and Fn keep stock behavior); active LUTs are **no longer affected by stock Creative Style settings** (e.g., B/W or Sepia still shoot full color and restore cleanly when LUT is turned off); **Picture Profile (PP) and Picture Effect** now automatically take priority without color-cast bleed and restore your LUT when turned off; the **SD card bundle list** now uses natural sorting with a `(12/N)` count when more than 12 packs are present; also refactored the underlying Gamma and UI architecture to improve overall stability and consistency across live view, stills, and video. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles and adjustments).
 - **`v0.3.2`**: Hardware-verified the ZV-E10 5×9×9 nonlinear chroma grid response via 8-slot on-camera probes and unified the general training pipeline onto the nonlinear grid; fixed DNG 1.4 sRGB `LookTable` encoding and `BaselineExposureOffset` handling in `dcp_reader.py` and added `--base-dcp` scene-referred pairing to remove cross-camera `.dcp` blue-to-purple casts and brightness offsets; upgraded 33 preset looks (6 Ricoh, 12 Leica, 9 Kodak color, CineStill 800T, and 5 Fujifilm) and persisted factory sharpness in `zvc.cfg`. Existing `v0.3.0+` users can update looks directly via SD card hot-import.
 - **`v0.3.1`**: Added automatic in-camera UI localization (Simplified Chinese / Traditional Chinese / English for all other languages, [#10](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/10)) and refined adjustment-bar icon layout; upgrading from `v0.3.0` only requires re-running `tools/install.py` (preserves existing bundles and adjustments).
 - **`v0.3.0`**: Upgraded to the 24-coefficient dynamic chroma format (**not compatible with `v0.2.x` and earlier 8-coefficient bundles**), expanded to 6 preset bundles (adding Kodak, Leica, Ricoh, etc.), and improved SD card import & bundle switching.
-
-<details>
-<summary>Show earlier releases (v0.2.0 – v0.2.2)</summary>
-
 - **`v0.2.2`**: Fixed Auto HDR in-camera compositing reboot ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)) by switching preview Gamma to a zero-net-stack (`+0 B`) trampoline for both LUT-off and LUT-on paths, relocating the photo Gamma cave to the zero-filled padding `0x63E2E474` with a `0 B` bypass tail-jump, slimming matrix/grid snapshots, and speeding up boot polling.
 - **`v0.2.1`**: Retrained Fujifilm recipes using the measured `Cb/Cr` nonlinear chroma companding response ([#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)) and added the 12-look Fujifilm bundle.
 - **`v0.2.0`**: Fixed still-JPEG Standard Gamma resampling and stock menu labels, and added fast single-shot upload.
@@ -92,7 +85,7 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 ## 🚀 Getting started
 
 > [!WARNING]
-> Install only on a camera you own or have the owner's permission to modify. Installation changes the startup configuration; errors can cause restarts or prevent the camera from starting normally. Before modifying the camera for the first time, use [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to perform a two-pass raw eMMC backup of the user area and B0/B1 and verify the hashes as your ultimate recovery safety net.
+> Install only on a camera you own or have the owner's permission to modify. Installation changes the startup configuration; errors can cause restarts or prevent the camera from starting normally. Before modifying the camera for the first time, use [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to make one full raw eMMC backup (user area and B0/B1) and verify the hashes as your ultimate recovery safety net. One backup per camera is enough—subsequent upgrades or other plugins do not need a repeat backup.
 
 The installer scripts handle verification and backups automatically. **If you are not comfortable with the command line**, clone this repository and point Codex, Claude Code, or another AI coding assistant to [AGENTS.md](AGENTS.md) (includes safety rules and a ready-to-copy install prompt) for guided setup.
 
@@ -136,7 +129,7 @@ A PC-side workflow calibrates the ZV-E10 forward color model and fits target sty
 | [Warm Boot Image (WBI) guide](docs/wbi.en.md) | Standalone WBI check & invalidation if the 7th tab does not appear after reboot (no Wi-Fi edits required) |
 | [SD card hot import and bundle packing](docs/sd-update.en.md) | Hot-swap bundles from an SD card and pack your own `.zvelook` recipes |
 | [Disable, uninstall, and recover](docs/recovery.en.md) | Disable while keeping user data, remove preload, and `boot.guard` behavior |
-| [Preset look bundles](looks/README.en.md) | Look lists, standalone downloads, and fit sources for all 6 preset bundles |
+| [Preset look bundles](looks/README.en.md) | Look lists, standalone downloads, and fit sources for all 11 preset bundles |
 
 ### For color-science enthusiasts and developers (architecture, internals, and builds)
 
@@ -181,6 +174,7 @@ Each project above is independently maintained by its respective author.
 | Gen-4 in-camera LUT | [Hearts-Ace/sony-a7r5-custom-firmware](https://github.com/Hearts-Ace/sony-a7r5-custom-firmware) | A7R V look controls, atomic config storage, and bundle design |
 | Desktop imaging & matrices | [Jannchie/llr](https://github.com/Jannchie/llr) | A7 IV desktop imaging and hue-sector matrices |
 | Gen-3 menu & ecosystem | [PCIEARIA/A6400-Extra-Menu](https://github.com/PCIEARIA/A6400-Extra-Menu) | A6400 (BIONZ X) native seventh main-menu tab extension and UI injection reference |
+| Native menu & Fn touch | Prism (`MTF2`, license in [PRISM-LICENSE.txt](src/menu_touch/PRISM-LICENSE.txt)) | Upstream ZV-E10 native menu & Fn touch prototype, adapted here for Tab 7, custom popups, and boot preload |
 | Community testing & feedback | [@hlpers9183-bit](https://github.com/hlpers9183-bit) | Hardware calibration of the 5×9×9 `Cb/Cr` nonlinear companding response used for look retraining ([#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)), and Auto HDR reboot report ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)) |
 
 See [LICENSE](LICENSE) and [third-party notices](licenses/). Fitting target sources are listed in the [default bundle catalog](looks/README.en.md).

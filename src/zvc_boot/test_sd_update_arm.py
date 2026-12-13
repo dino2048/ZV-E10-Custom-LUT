@@ -2,16 +2,18 @@
 import struct
 import unittest
 import zlib
+import os
+from pathlib import Path
 
 from test_boot_arm import (
-    ACTIVE, DATA, MEMORY, PACKS, PACK_SELECTIONS, ORIGINAL, PRELOAD, VIEW,
+    ACTIVE, BOOT_BUILD, DATA, MEMORY, PACKS, PACK_SELECTIONS, ORIGINAL, PRELOAD, VIEW,
     Boot, build_constants, fixture_recipes, pack_bundle, pack_config,
 )
 from test_fl4_arm import KernelReplay, RETURN_PC
 from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import (
     UC_ARM_REG_C1_C0_2, UC_ARM_REG_FPEXC, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
-    UC_ARM_REG_R3, UC_ARM_REG_SP,
+    UC_ARM_REG_R3, UC_ARM_REG_R5, UC_ARM_REG_SP,
 )
 
 SD = "/card/ZVC/"
@@ -32,6 +34,13 @@ FIRST_LABEL = OBJECT + 0x9350 + 0x7C8
 LABEL_STRIDE = 0x1118
 NATIVE_MENU = VIEW + 0x2FACF8
 NATIVE_OK = VIEW + 0x304114
+OPEN_POPUP_PLT = VIEW + 0x1884E8
+HIGHLIGHT_POS_PLT = VIEW + 0x187E2C
+LCD_MODEL_INIT = VIEW + 0x18C020
+LCD_MODEL_QUERY = VIEW + 0x6C90F2
+LCD_MODEL_VIEW_QUERY = VIEW + 0x18DB70
+LCD_MODEL_GET = VIEW + 0x18EAB4
+LCD_MODEL_FREE = VIEW + 0x18B880
 NATIVE_LEFT = VIEW + 0x300170
 NATIVE_RIGHT = VIEW + 0x3001B0
 OK_GATE = 0x2FB2A0
@@ -49,7 +58,7 @@ def put32(u, addr, value):
 
 class Camera(Boot):
     def __init__(self, old, config, files=None, temporary_mount=False, raw=None, dynamic_chroma=True,
-                 *, storage=None):
+                 *, storage=None, node_setup=None):
         super().__init__(old, config, storage=storage)
         self.files["/proc/mounts"] = (
             b"/dev/mmca1 /card vfat rw 0 0\n" if not temporary_mount and raw is None else b""
@@ -68,6 +77,9 @@ class Camera(Boot):
         self.page_resources = {}
         self.numbers = {}
         self.is_open = False
+        self.native_radio = False
+        self.brightness_level = 2
+        self.reject_global_brightness = False
         self.event_id = 0
         self.fail_rename = False
         self.fail_hot_load = False
@@ -94,6 +106,7 @@ class Camera(Boot):
         assert self.run() == 0, self.logs
         self.events.clear()
         self.u.mem_map(VIEW, 0xE00000)
+        self.u.mem_write(LCD_MODEL_QUERY, ORIGINAL[0x6C90F2:0x6C90F6])
         self.u.mem_map(LIBOBJ, 0x620000)
         # LkmLanguageIF::GetMode stub: movs r0,#7 (Simplified Chinese); bx lr.
         self.u.mem_write(LIBOBJ + 0x15ED0C, struct.pack("<I", 0x47702007))
@@ -106,6 +119,7 @@ class Camera(Boot):
                            (0x86022C, 0x860242), (0x861A08, 0x861B4E), (0x861E06, 0x861EA2),
                            (0x2FC982, 0x2FD15A), (0x2FEDCE, 0x2FEDD2),
                            (0x2F3CB8, 0x2F3CD4), (0x2F43D4, 0x2F43F4),
+                           (0x303260, 0x303324), (0x2F5564, 0x2F55AC),
                            (0x2F56CC, 0x2F56F0), (0x2F5F22, 0x2F5F64),
                            (0x2FB22E, OK_GATE), (0x2F6D54, 0x2F6D74), (0x2F2C58, 0x2F2C62),
                            (0x2F5B0C, 0x2F5B30), (0x2F61C8, 0x2F6206),
@@ -131,7 +145,9 @@ class Camera(Boot):
             put32(self.u, POPUP + 0x36A8 + 544*i, widget_vtable)
         put32(self.u, widget_vtable + 0x110, LIBOBJ + 0x11573F + 0x1000)
         put32(self.u, widget_vtable + 0x108, LIBOBJ + 0x11573F + 0x1000)
-        for address in (VIEW + 0x862934, VIEW + 0x88CDC4, LIBOBJ + 0x11573E, LIBOBJ + 0x140FB8,
+        for address in (VIEW + 0x862934, OPEN_POPUP_PLT, HIGHLIGHT_POS_PLT,
+                        LCD_MODEL_INIT, LCD_MODEL_QUERY, LCD_MODEL_VIEW_QUERY, LCD_MODEL_GET, LCD_MODEL_FREE,
+                        VIEW + 0x88CDC4, LIBOBJ + 0x11573E, LIBOBJ + 0x140FB8,
                         VIEW + 0x18E24C, VIEW + 0x18DFE0, VIEW + 0x18AAA8,
                         VIEW + 0x88C622, LIBOBJ + 0x11673E, LIBOBJ + 0x116574, VIEW + 0x186DB0,
                         VIEW + 0x18DA6C, VIEW + 0x8620E0, VIEW + 0x301D4E,
@@ -152,7 +168,8 @@ class Camera(Boot):
         self.root, vtable, children = 0x70028000, 0x70028100, 0x70028300
         methods = {4: "count", 9: "child", 10: "selected", 12: "index", 17: "serial",
                    23: "int_property", 40: "disabled", 43: "has_children",
-                   48: "set_index"}
+                   47: "select_index", 48: "set_index"}
+        self.native_right = False
         self.node_methods = {}
         for slot, name in methods.items():
             addr = 0x70028C00 + slot * 4
@@ -161,7 +178,8 @@ class Camera(Boot):
             self.u.hook_add(UC_HOOK_CODE, self.native, begin=addr, end=addr)
         self.u.mem_write(self.root, struct.pack("<10I", vtable, children, 6, 0, 0, 1, 7, 0, 0, 1))
         for index in range(6):
-            base = 0x7002A000 + index * 0x100
+            # Keep synthetic nodes outside the menu row widget storage.
+            base = 0x70090000 + index * 0x100
             put32(self.u, children + index * 4, base)
             for depth in (2, 3, 4):
                 address = base + (depth - 2) * 40
@@ -171,6 +189,8 @@ class Camera(Boot):
         put32(self.u, OBJECT + 0x1E0, 2)
         put32(self.u, SETTING_VIEW + 0x1B8, self.root)
         put32(self.u, SETTING_VIEW + 0x164, 1)
+        if node_setup:
+            node_setup(self, vtable)
         self.reopen_view()
         self.tab = self.child(self.root, 6)
         self.page = self.child(self.tab, 0)
@@ -240,6 +260,8 @@ class Camera(Boot):
                 put32(u, b, self.child(a, selected - 1))
             elif method == "child":
                 put32(u, u.reg_read(UC_ARM_REG_R2), self.child(a, b - 1))
+            elif method == "select_index" or (method == "set_index" and self.native_right and a == self.root):
+                self.select_index(a, b)
             elif method == "set_index":
                 assert 1 <= b <= count, (hex(a), b, count, hex(u.reg_read(UC_ARM_REG_LR)),
                                          struct.unpack("<6I", u.mem_read(OBJECT + 0x1E4, 24)))
@@ -277,8 +299,31 @@ class Camera(Boot):
             del self.numbers[a]
         elif addr in (NATIVE_MENU, NATIVE_OK, NATIVE_LEFT, NATIVE_RIGHT):
             assert a == SETTING_VIEW
+            if addr == NATIVE_RIGHT and self.native_right:
+                return
+            if addr == NATIVE_OK and self.native_radio:
+                return  # Run the firmware's open-and-focus routine.
             self.events.append(({NATIVE_MENU: "stock-menu", NATIVE_OK: "stock-ok",
                                  NATIVE_LEFT: "stock-left", NATIVE_RIGHT: "stock-right"}[addr],))
+        elif addr == OPEN_POPUP_PLT:
+            self.u.reg_write(UC_ARM_REG_PC, VIEW + 0x86292D)
+            return
+        elif addr == HIGHLIGHT_POS_PLT:
+            assert a == OBJECT
+            result = self.cursor()
+        elif addr in (LCD_MODEL_INIT, LCD_MODEL_FREE):
+            pass
+        elif addr == LCD_MODEL_QUERY:
+            assert a == 6 and b in (10, 11)
+            result = not self.reject_global_brightness
+        elif addr == LCD_MODEL_VIEW_QUERY:
+            assert (a, b) == (SETTING_VIEW, 6) and u.reg_read(UC_ARM_REG_R2) in (10, 11)
+            result = 1
+        elif addr == LCD_MODEL_GET:
+            assert b in (0x12006010, 0x12006011)
+            result = SCRATCH + 0x100
+            value = int(self.brightness_level == 5) if b == 0x12006010 else self.brightness_level
+            put32(u, result + 16, value)
         elif addr == VIEW + 0x2FF98C:
             assert a == SETTING_VIEW
             self.events.append(("native-exit",))
@@ -422,6 +467,17 @@ class Camera(Boot):
     def word(self, address):
         return struct.unpack("<I", self.u.mem_read(address, 4))[0]
 
+    def select_index(self, parent, index):
+        # Stock setItemSelected returns success without updating the parent
+        # if the requested node is already marked selected.
+        target = self.child(parent, index - 1)
+        if self.word(target + 36) in (2, 4, 6):
+            return
+        old = self.child(parent, self.word(parent + 24) - 1)
+        put32(self.u, old + 36, 1)
+        put32(self.u, target + 36, 2)
+        put32(self.u, parent + 24, index)
+
     def vcall(self, node, slot, *args):
         return self.call(self.word(self.word(node) + 4 * slot), node, *args)
 
@@ -511,12 +567,18 @@ class Camera(Boot):
             assert not self.is_open
             assert self.word(SETTING_VIEW + 0x164) == 1
             return
+        self.confirm_popup(index)
+
+    def confirm_popup(self, index):
         assert self.is_open
-        put32(self.u, OBJECT + 0x164, 2)
         row = self.popup_row
-        result = self.call(VIEW + 0x3038EF, OBJECT, row, self.child(row, index),
+        view = SETTING_VIEW if self.native_radio else OBJECT
+        if not self.native_radio:
+            put32(self.u, view + 0x164, 2)
+        assert self.word(view + 0x164) == 2
+        result = self.call(VIEW + 0x3038EF, view, row, self.child(row, index),
                            stop=VIEW + 0x3038F2)
-        assert result == 0 and not self.is_open and self.word(OBJECT + 0x164) == 1
+        assert result == 0 and not self.is_open and self.word(view + 0x164) == 1
 
     def cancel(self):
         if self.full_screen:
@@ -924,7 +986,7 @@ class SdUpdateTest(unittest.TestCase):
         self.assertEqual(cam.files[ACTIVE], b"Default.bin")
         self.assertEqual(cam.files[MEMORY], memory)
 
-    def test_delete_only_inactive_requires_confirmation_and_clears_memory(self):
+    def test_delete_only_inactive_requires_confirmation_and_preserves_shared_memory(self):
         first = pack_bundle(self.recipes[:1])
         second = pack_bundle(self.recipes[1:2])
         cam = Camera(first, self.config, {"Look2.bin": second})
@@ -959,11 +1021,11 @@ class SdUpdateTest(unittest.TestCase):
 
         cam.select(1)
         self.assertNotIn(PACKS + "Look2.bin", cam.files)
-        self.assertNotEqual(cam.files[MEMORY], memory)
+        self.assertEqual(cam.files[MEMORY], memory)
         self.assertEqual(cam.labels(), ["* Default.bin"])
         cam.enter()
         cam.select(1)
-        self.assertEqual(cam.adjustment(1), ((0, 0, 0, 0, 0, 10), 0))
+        self.assertEqual(cam.adjustment(1), ((1, -2, 3, -4, 5, 6), -3))
 
     def test_batch_overwrites_active_and_stops_at_capacity(self):
         first = pack_bundle(self.recipes[:1])
@@ -1035,9 +1097,10 @@ class SdUpdateTest(unittest.TestCase):
         for tab in (*range(1, 7), 7):
             put32(cam.u, cam.root + 0x18, tab)
             cam.redraw()
-            cam.left()
-            cam.right()
-            self.assertEqual(cam.events[-2:], [("stock-left",), ("stock-right",)])
+            if tab < 7:
+                cam.left()
+                cam.right()
+                self.assertEqual(cam.events[-2:], [("stock-left",), ("stock-right",)])
             before = len([e for e in cam.events if e == ("stock-menu",)])
             cam.menu_key()
             self.assertEqual(len([e for e in cam.events if e == ("stock-menu",)]), before + 1)
@@ -1158,7 +1221,7 @@ class SdUpdateTest(unittest.TestCase):
         cam.menu_key()
         check("2/2", (2, 3))
         cam.menu_key()
-        check("1/1", (3, 3), stock=True)
+        check("1/2", (3, 2))
 
         cam.enter()
         check("1/2", (3, 2))
@@ -1171,7 +1234,11 @@ class SdUpdateTest(unittest.TestCase):
         cam.menu_key()
         check("1/2", (3, 2))
         cam.menu_key()
-        check("1/1", (3, 3), stock=True)
+        check("1/2", (3, 2))
+        cam.right()
+        check("2/2", (2, 3))
+        cam.left()
+        check("1/2", (3, 2))
 
         for tab in range(1, 7):
             put32(cam.u, cam.root + 0x18, tab)
@@ -1203,7 +1270,290 @@ class SdUpdateTest(unittest.TestCase):
                     self.assertEqual(cam.label(row), "* " + active)
                     cam.menu_key()
                     self.assertEqual(cam.cursor(), 1)
-                    self.assertEqual(cam.page_indicator(), "1/1")
+                    self.assertEqual(cam.page_indicator(), "1/2")
+
+    def test_lcd_menu_presets_all_levels_and_reset(self):
+        config = "/setting/zvc/lcd_cal.bin"
+        av_cam = (Path(os.environ["ZVC_ARM_FIXTURES"]) / "av-cam.bin").read_bytes()
+        physical = {pa: av_cam[pa - 0x035c6000:pa - 0x035c6000 + 4096]
+                    for pa in (0x03a5e000, 0x03a73000, 0x03a8a000)}
+        physical.update({0x0441b000: bytearray(0x5000), 0x044b9000: bytearray(0x9000),
+                         0x04522000: bytearray(0x1000)})
+        physical[0x04522000][0xf80] = physical[0x04522000][0x87c] = 1
+        matrix = struct.pack("<9H", 512, 0, 0, 0, 512, 0, 0, 0, 512)
+        curve = struct.pack("<33H", *range(0, 2048, 64), 2047)
+        tables = physical[0x044b9000]
+        for matrix_offset, curve_offset in ((0x575c, 0x7eec), (0x3a1e, 0x3c0)):
+            tables[matrix_offset:matrix_offset + len(matrix)] = matrix
+            for channel in range(3):
+                start = curve_offset + 0x50 * channel
+                tables[start:start + len(curve)] = curve
+        posted = []
+        preload = (BOOT_BUILD / "libzvc_preload.so").read_bytes()
+        readonly = b"/setting/zvc/lcd_diag.log\0" in preload
+        write_trace = b"/setting/zvc/lcd_write.log\0" in preload
+
+        class CalibrationCamera(Camera):
+            def dispatch(self, call, a, b, c, e):
+                if call == 162:
+                    _, ns = struct.unpack("<2I", self.u.mem_read(a, 8))
+                    if ns == (160000000 if write_trace else 80000000):
+                        for address, (pa, prot) in self.lcd_maps.items():
+                            if pa == 0x0441b000 and prot & 2 and self.u.mem_read(address + 0xb68, 1)[0]:
+                                posted.append(self.word(address + 0xb6c))
+                                self.u.mem_write(address + 0xb68, b"\x00")
+                if call == 192:
+                    address = super().dispatch(call, a, b, c, e)
+                    pa = self.u.reg_read(UC_ARM_REG_R5) << 12
+                    if pa in physical:
+                        self.u.mem_write(address, bytes(physical[pa]))
+                        self.lcd_maps[address] = (pa, c)
+                    return address
+                if call == 91 and a in self.lcd_maps:
+                    pa, prot = self.lcd_maps.pop(a)
+                    if prot & 2:
+                        physical[pa][:] = self.u.mem_read(a, b)
+                    if pa == 0x0441b000 and physical[pa][0xb68]:
+                        posted.append(struct.unpack_from("<I", physical[pa], 0xb6c)[0])
+                        physical[pa][0xb68] = 0
+                return super().dispatch(call, a, b, c, e)
+
+            def __init__(self, bundle):
+                self.lcd_maps = {}
+                super().__init__(bundle, None, storage={"/dev/mem": b""})
+
+        cam = CalibrationCamera(pack_bundle(self.recipes[:1]))
+        cam.redraw()
+        cam.set_cursor(1)
+        cam.right()
+        self.assertEqual(cam.page_indicator(), "2/2")
+        self.assertEqual(cam.word(cam.tab + 8), 1)
+        self.assertEqual(cam.labels(), ["屏幕校色", "自定义校色", "应用预设", "重置校色", "菜单触控"])
+        log = "/setting/zvc/lcd_write.log" if write_trace else "/setting/zvc/lcd_diag.log"
+        source_before = bytes(tables[0x3c0:0x4c0]), bytes(tables[0x3a1e:0x3a30])
+        value_label = OBJECT + 0x9350 + 0xB60
+
+        def reset_popup(confirm):
+            cam.popup_row = cam.child(cam.page, 3)
+            cam.set_cursor(3)
+            cam.native_radio = True
+            cam.press(5, 1)
+            self.assertEqual(cam.word(SETTING_VIEW + 0x164), 2)
+            self.assertEqual(cam.word(cam.popup_row + 0x18), 1)
+            cam.draw(0x0204E071)
+            self.assertEqual(cam.texts[POPUP + 0x60D8], "重置校色")
+            self.assertEqual(cam.texts[LABEL], "取消")
+            cam.draw(0x0204E070)
+            self.assertEqual(cam.texts[LABEL], "确认")
+            cam.confirm_popup(int(confirm))
+            self.assertEqual(cam.page_indicator(), "2/2")
+            self.assertEqual(cam.cursor(), 3)
+            cam.native_radio = False
+
+        cam.popup_row = cam.child(cam.page, 0)
+        cam.set_cursor(0)
+        cam.native_radio = True
+        cam.press(5, 1)
+        self.assertTrue(cam.is_open)
+        self.assertEqual(cam.word(SETTING_VIEW + 0x164), 2)
+        self.assertEqual(cam.word(cam.child(cam.popup_row, 0) + 0x24), 2)
+        self.assertEqual(cam.word(cam.child(cam.popup_row, 1) + 0x24), 1)
+        self.assertEqual(cam.word(cam.popup_row + 0x18), 1)
+        cam.draw(0x0204E070)
+        self.assertEqual(cam.texts[POPUP + 0x60D8], cam.labels()[0])
+        cam.draw(0x0204E071)
+        off = cam.texts[LABEL]
+        self.assertEqual(cam.texts[value_label], off)
+        cam.call(ACTION, SETTING_VIEW, 6)
+        self.assertFalse(cam.is_open)
+        self.assertEqual(cam.word(SETTING_VIEW + 0x164), 1)
+        self.assertEqual(cam.page_indicator(), "2/2")
+        self.assertNotIn(config, cam.files)
+        self.assertNotIn(log, cam.files)
+
+        cam.press(5, 1)
+        cam.draw(0x0204E070)
+        on = cam.texts[LABEL]
+        cam.confirm_popup(1)
+        self.assertNotEqual(on, off)
+        self.assertEqual(cam.texts[value_label], on)
+        self.assertEqual(cam.page_indicator(), "2/2")
+        if readonly or write_trace:
+            self.assertIn(b"enabled/level 00000001", cam.files[log])
+            if readonly:
+                self.assertNotIn(config, cam.files)
+            else:
+                self.assertEqual(cam.files[config][5], 1)
+        else:
+            self.assertEqual(cam.files[config][5], 1)
+        cam.press(5, 1)
+        self.assertEqual(cam.word(cam.popup_row + 0x18), 2)
+        cam.confirm_popup(0)
+        cam.native_radio = False
+        self.assertEqual(cam.texts[value_label], off)
+        if readonly or write_trace:
+            self.assertIn(b"enabled/level 00000000", cam.files[log])
+            cam.select(2)
+            cam.select(3)
+            cam.reject_global_brightness = True
+            cam.set_cursor(cam.brightness_level)
+            put32(cam.u, OBJECT + 0x1D8, 1)  # Stale focus from the native tab strip.
+            cam.press(5, 1)
+            cam.reject_global_brightness = False
+            self.assertIn(b"enabled/level 00000001", cam.files[log])
+            if readonly:
+                self.assertIn(b"readonly complete", cam.files[log])
+                self.assertFalse(posted)
+            else:
+                self.assertIn(b"Slot0 readback OK", cam.files[log])
+                self.assertIn(b"DIRTY stored", cam.files[log])
+                self.assertIn(b"write test result 00000000", cam.files[log])
+                self.assertIn(b"target confirmed preset/target 00000003 00000002",
+                              cam.files["/setting/zvc/lcd_preset.log"])
+                self.assertIn(b"00000003 00000002 00000002 00000002 00000000",
+                              cam.files["/setting/zvc/lcd_preset.log"])
+                self.assertEqual(posted, [0])
+                raw = cam.files[config][8:56]
+                self.assertNotEqual(raw[16:24], bytes(8))
+                self.assertEqual(raw[:16] + raw[24:], bytes(40))
+                self.assertNotEqual(tables[0x575c:0x575c + len(matrix)], matrix)
+                self.assertNotEqual((bytes(tables[0x3c0:0x4c0]), bytes(tables[0x3a1e:0x3a30])), source_before)
+                self.assertEqual(physical[0x04522000][0xbc2], 0)
+            self.assertEqual(cam.texts[value_label], on)
+            previous_log = cam.files[log]
+            reset_popup(False)
+            self.assertEqual(cam.files[log], previous_log)
+            reset_popup(True)
+            if write_trace:
+                self.assertEqual(posted, [0, 0])
+                self.assertEqual(tables[0x575c:0x575c + len(matrix)], matrix)
+                self.assertEqual((bytes(tables[0x3c0:0x4c0]), bytes(tables[0x3a1e:0x3a30])), source_before)
+            self.assertEqual(cam.texts[value_label], on)
+            if readonly:
+                self.assertNotIn(config, cam.files)
+            else:
+                self.assertEqual(cam.files[config][5], 1)
+                self.assertEqual(cam.files[config][8:56], bytes(48))
+            return
+        self.assertEqual(cam.files[config][5], 0)
+        cam.select(2)
+        self.assertEqual(cam.labels(), ["原厂", "去绿清透", "暖润通透", "户外高对比"])
+        cam.select(1)
+        self.assertEqual(cam.page_indicator(), "1/2")
+        cam.select(0)
+        raw = cam.files[config]
+        self.assertNotEqual(raw[8:16], bytes(8))
+        self.assertEqual(raw[16:56], bytes(40))
+        self.assertEqual(cam.labels(), ["\u5df2\u4fdd\u5b58\u5230\u6240\u9009\u4eae\u5ea6"])
+        cam.select(0)
+        cam.select(2)
+        cam.select(2)
+        cam.right()
+        self.assertEqual(cam.page_indicator(), "2/2")
+        self.assertEqual(cam.labels(), ["全部亮度"])
+        cam.select(0)
+        all_warm = cam.files[config]
+        self.assertEqual(all_warm[5], 1)
+        self.assertNotEqual(all_warm[8:16], bytes(8))
+        self.assertEqual(all_warm[8:56], all_warm[8:16] * 6)
+        self.assertEqual(posted, [0])
+        self.assertNotEqual(tables[0x575c:0x575c + len(matrix)], matrix)
+        cam.select(2)
+        cam.select(3)
+        cam.select(2)
+        selected = cam.files[config][24:32]
+        self.assertNotEqual(selected, all_warm[8:16])
+        self.assertEqual(cam.files[config][8:24], all_warm[8:24])
+        self.assertEqual(cam.files[config][32:56], all_warm[32:56])
+        before_reset = cam.files[config]
+        reset_popup(False)
+        self.assertEqual(cam.files[config], before_reset)
+        reset_popup(True)
+        self.assertEqual(cam.files[config][8:56], bytes(48))
+        cam.left()
+        self.assertEqual(cam.page_indicator(), "1/2")
+        self.assertEqual(cam.cursor(), 1)
+        self.assertEqual(cam.word(cam.page + 4), cam.root_rows)
+
+    def test_tab_change_before_redraw_releases_browser_and_preserves_new_rows(self):
+        cam = Camera(pack_bundle(self.recipes[:1]), None)
+        cam.enter()
+        cam.vcall(cam.root, 48, 6)
+        cam.right()
+        self.assertEqual(cam.events[-1], ("stock-right",))
+        self.assertFalse(cam.full_screen)
+        cam.vcall(cam.root, 48, 7)
+        cam.redraw()
+        cam.right()
+        self.assertTrue(cam.full_screen)
+        # Simulate an independent rebuild replacing the virtual row array.
+        put32(cam.u, cam.page + 4, cam.root_rows)
+        put32(cam.u, cam.page + 8, 4)
+        put32(cam.u, cam.page + 24, 3)
+        cam.right()
+        self.assertEqual(cam.events[-1], ("stock-right",))
+        self.assertEqual(cam.word(cam.page + 24), 3)
+        self.assertFalse(cam.full_screen)
+
+    def test_virtual_pager_never_restores_invalid_physical_selection(self):
+        cam = Camera(pack_bundle(self.recipes[:1]), None)
+        for stale in (0, 2):
+            put32(cam.u, cam.tab + 24, stale)
+            cam.redraw()
+            self.assertEqual(cam.word(cam.tab + 24), 1)
+            self.assertEqual(cam.page_indicator(), "1/2")
+            cam.right()
+            cam.set_cursor(4)
+            put32(cam.u, cam.tab + 24, stale)
+            cam.redraw()
+            self.assertEqual((cam.word(cam.tab + 24), cam.word(cam.tab + 8)), (1, 1))
+            self.assertEqual((cam.word(OBJECT + 0x1f4), cam.word(OBJECT + 0x1ec)), (2, 5))
+            self.assertEqual(cam.cursor(), 4)
+            cam.left()
+            self.assertEqual(cam.word(cam.page + 4), cam.root_rows)
+
+    def test_stock_reentry_cancels_pending_lcd_restore(self):
+        cam = Camera(pack_bundle(self.recipes[:1]), None)
+        cam.right()
+        cam.menu_key()
+        cam.vcall(cam.root, 48, 1)
+        cam.reopen_view()
+        cam.redraw()
+        cam.vcall(cam.root, 48, 7)
+        cam.redraw()
+        self.assertFalse(cam.full_screen)
+        self.assertEqual(cam.page_indicator(), "1/2")
+
+    def test_lcd_page_resumes_after_menu_and_shutter_exit(self):
+        cam = Camera(pack_bundle(self.recipes[:1]), None)
+        cam.set_cursor(1)
+        cam.right()
+        self.assertEqual(cam.page_indicator(), "2/2")
+        cam.set_cursor(3)
+        cam.menu_key()
+        self.assertEqual(cam.events[-1], ("stock-menu",))
+        self.assertFalse(cam.full_screen)
+        cam.redraw()  # Exit redraw must not restore the overlay early.
+        self.assertFalse(cam.full_screen)
+        cam.reopen_view()
+        cam.redraw()
+        self.assertEqual(cam.page_indicator(), "2/2")
+        self.assertEqual(cam.cursor(), 3)
+
+        # S1 exits before any key binds the newly recreated overlay to its view.
+        cam.call(VIEW + 0x2FF989, SETTING_VIEW)
+        self.assertEqual(cam.events[-1], ("native-exit",))
+        self.assertFalse(cam.full_screen)
+        cam.reopen_view()
+        cam.redraw()
+        self.assertEqual(cam.page_indicator(), "2/2")
+        self.assertEqual(cam.cursor(), 3)
+        cam.left()
+        self.assertEqual(cam.page_indicator(), "1/2")
+        cam.menu_key()
+        cam.reopen_view()
+        cam.redraw()
+        self.assertEqual(cam.page_indicator(), "1/2")
 
     def test_raw_ok_reproduces_stock_gate_rejection_on_leaf(self):
         first = pack_bundle(self.recipes[:1])
@@ -1349,6 +1699,19 @@ class SdUpdateTest(unittest.TestCase):
                     self.assertEqual(len(updated), 268)
                     self.assertEqual(struct.unpack_from("<I", updated, 4)[0], 32)
                     self.assertEqual([key for key, _ in keys[:30]], others[1:])
+
+    def test_pack_key_adjustment_migrates_to_recipe_crc(self):
+        bundle = pack_bundle(self.recipes[:1])
+        cam = Camera(bundle, None)
+        tuning = ((1, -2, 3, -4, 5, 6), -3)
+        cam.save_look(1, *tuning)
+        data = bytearray(cam.files[MEMORY])
+        crc, = struct.unpack_from("<I", bundle, 20 + 2204 - 4)
+        self.assertEqual(struct.unpack_from("<I", data, 8)[0], crc)
+        struct.pack_into("<I", data, 8, cam.word(cam.state + 2056) ^ crc)
+        reopened = Camera(bundle, None, storage={**cam.storage(), MEMORY: reseal(data)})
+        self.assertEqual(reopened.adjustment(1), tuning)
+        self.assertEqual(struct.unpack_from("<I", reopened.files[MEMORY], 8)[0], crc)
 
     def test_legacy_128_adjustments_upgrade_without_losing_records(self):
         bundle = pack_bundle(self.recipes[:1])

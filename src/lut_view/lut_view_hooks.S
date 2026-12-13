@@ -90,13 +90,10 @@ lv_tramp_settings_value:
 .global lv_tramp_cs_custom_key
 .thumb_func
 lv_tramp_cs_custom_key:
-    cmp r1, #0x21
-    bne 1f
     push {r0, r1, r2, r3, r12, lr}
     ldr r12, lv_fn_cs_custom_key
     blx r12
     pop {r0, r1, r2, r3, r12, lr}
-1:
     push {r7, lr}
     add r7, sp, #0
     ldr r12, lv_fn_open_vb_inner

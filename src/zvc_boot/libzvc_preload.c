@@ -1,10 +1,41 @@
 /* Freestanding ARM preload shim (/setting/zvc/libzvc_preload.so) loaded via /etc/ld.so.preload.
- * Zero glibc dependencies (raw ARM EABI syscalls only).
+ * The constructor uses raw ARM EABI syscalls only.
  * - Immediately returns for any process other than "im.elf".
- * - Runs at most once per boot (gated by /tmp/.zvc_ran).
  * - Forks a detached child to execve("/setting/zvc/zvc_boot.elf") so im.elf startup is never blocked.
  */
-typedef unsigned int u32;
+#include "lcd_cal.h"
+#include "menu_touch_loader.h"
+#include "pack_store.h"
+#include "sd_update.h"
+
+#ifndef ZVC_LCD_READONLY
+static _Alignas(8) unsigned char lcd_boot_stack[16384];
+
+__attribute__((naked, noinline)) static long start_lcd_worker(void *stack, const volatile uint32_t *ready)
+{
+    /* Raw clone returns on the supplied stack in the child. Neither the
+     * trampoline nor the worker calls libc or uses thread-local storage. */
+    __asm__ volatile(
+        "push {r4, r5, r7, lr}\n"
+        "mov r5, r1\n"
+        "mov r1, r0\n"
+        "movw r0, #0x0f00\n"
+        "movt r0, #5\n"
+        "mov r2, #0\n"
+        "mov r3, #0\n"
+        "mov r4, #0\n"
+        "mov r7, #120\n"
+        "svc 0\n"
+        "cmp r0, #0\n"
+        "popne {r4, r5, r7, pc}\n"
+        "mov r0, r5\n"
+        "bl zvc_lcd_boot_restore\n"
+        "mov r0, #0\n"
+        "mov r7, #1\n"
+        "svc 0\n"
+        "udf #0\n");
+}
+#endif
 
 static inline long sc(long n, long a, long b, long c, long d) {
     register long r0 __asm__("r0") = a;
@@ -19,7 +50,6 @@ static inline long sc(long n, long a, long b, long c, long d) {
 #define SYS_EXIT   1
 #define SYS_FORK   2
 #define SYS_READ   3
-#define SYS_WRITE  4
 #define SYS_OPEN   5
 #define SYS_CLOSE  6
 #define SYS_EXECVE 11
@@ -44,10 +74,96 @@ static int has_disable_flag(void) {
     return 0;
 }
 
+#ifndef ZVC_LCD_READONLY
+static unsigned monitor_state;
+static int last_failure;
+
+static void *lcd_monitor_main(void *ready)
+{
+    zvc_lcd_monitor(ready, zvc_sd_read_lcd_level);
+    return 0;
+}
+
+/* Only called by patched native UI callbacks, never by the constructor
+ * or raw clone. The caller runs on a thread with native libc/TLS. */
+static void start_lcd_monitor(u32 base)
+{
+    unsigned idle = 0;
+    if (!__atomic_compare_exchange_n(&monitor_state, &idle, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        return;
+    const char *reason = "UI: libObj mapping unavailable";
+    int detail = 0, failure = 1;
+    if (!base)
+        goto failed;
+    const u32 *create = (const u32 *)(base + 0x10C7C8u);
+    const u32 *detach = (const u32 *)(base + 0x10A1B4u);
+    if (create[0] != 0xe28fc612u || create[1] != 0xe28ccaccu ||
+        (create[2] != 0xe5bcfae0u && create[2] != 0xe5bcfb28u)) {
+        reason = "UI: pthread_create PLT mismatch";
+        detail = create[2];
+        failure = 2;
+        goto failed;
+    }
+    if (detach[0] != 0xe28fc612u || detach[1] != 0xe28ccaceu ||
+        (detach[2] != 0xe5bcf4f0u && detach[2] != 0xe5bcf538u)) {
+        reason = "UI: pthread_detach PLT mismatch";
+        detail = detach[2];
+        failure = 3;
+        goto failed;
+    }
+    u32 thread;
+    detail = ((int (*)(u32 *, const void *, void *(*)(void *), void *))create)(
+            &thread, 0, lcd_monitor_main, &zvc_ui_binding.lcd_boot_ready);
+    if (detail) {
+        reason = "UI: pthread_create error";
+        failure = 4;
+        goto failed;
+    }
+    detail = ((int (*)(u32))detach)(thread);
+    zvc_lcd_monitor_note("UI: native brightness monitor started; detach result", detail);
+    __atomic_store_n(&monitor_state, 2, __ATOMIC_RELEASE);
+    return;
+
+failed:
+    if (last_failure != failure)
+        zvc_lcd_monitor_note(reason, detail);
+    last_failure = failure;
+    __atomic_store_n(&monitor_state, 0, __ATOMIC_RELEASE);
+}
+#endif
+
+void zvc_lcd_start_after_ui(void)
+{
+#ifndef ZVC_LCD_READONLY
+    if (__atomic_load_n(&zvc_ui_binding.lcd_boot_ready, __ATOMIC_ACQUIRE) == 1 &&
+        !__atomic_load_n(&monitor_state, __ATOMIC_RELAXED))
+        start_lcd_monitor(zvc_ui_binding.libobj_base);
+#endif
+}
+
+__attribute__((visibility("default")))
+void zvc_sd_product_entry(uint32_t self)
+{
+#ifndef ZVC_LCD_READONLY
+    if (self && *(const uint32_t *)(uintptr_t)self == zvc_ui_binding.view_base + 0xBA7F38u) {
+        zvc_lcd_start_after_ui();
+#ifdef ZVC_MENU_TOUCH
+        zvc_menu_touch_on_boot();
+#endif
+    }
+#else
+    (void)self;
+#endif
+}
+
+#include "flight_diag.h"
+
 __attribute__((visibility("default")))
 void zvc_preload_init(void) {
     if (!is_im_elf()) return;
     if (has_disable_flag()) return;
+    zvc_install_crash_handler();
+    ZVC_FLIGHT("BOOT", (uint32_t)(uintptr_t)&zvc_crash_handler, 0, 0, 0);
     /* No persistent /tmp lock file (/tmp is vfat on nflasha10!).
      * im.elf only execs once per boot, and zvc_boot.elf is fully idempotent. */
     long pid = sc(SYS_FORK, 0, 0, 0, 0);
@@ -63,4 +179,8 @@ void zvc_preload_init(void) {
         }
         sc(SYS_EXIT, 0, 0, 0, 0);
     }
+#ifndef ZVC_LCD_READONLY
+    if (pid > 0)
+        start_lcd_worker(lcd_boot_stack + sizeof(lcd_boot_stack), &zvc_ui_binding.lcd_boot_ready);
+#endif
 }

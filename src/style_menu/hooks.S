@@ -183,4 +183,18 @@ da_native_menu_redraw:
 .align 2
 da_menu_redraw_handler: .word 0
 da_menu_redraw_resume: .word 0
+
+.global da_product_entry, da_product_entry_handler, da_product_entry_resume
+.thumb_func
+da_product_entry:
+    push {r0-r3, r12, lr}
+    ldr.w r12, da_product_entry_handler
+    blx r12
+    pop {r0-r3, r12, lr}
+    push {r3, r4, r7, lr}
+    mov r4, r0
+    ldr.w pc, da_product_entry_resume
+.align 2
+da_product_entry_handler: .word 0
+da_product_entry_resume: .word 0
 .endif

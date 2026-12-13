@@ -56,5 +56,4 @@ int zvc_remember_adjustments(const LvState *state, u32 selected);
 u32 zvc_recall_pack_selection(const LvState *state);
 void zvc_remember_pack_selection(const LvState *state);
 void zvc_remember_pack_switch(const LvState *previous, const LvState *next);
-void zvc_forget_pack_state(const uint8_t *pack_bytes);
 void zvc_config_from_view(ZvcConfigState *cfg, const LvState *state, u32 selected);

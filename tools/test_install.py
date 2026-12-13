@@ -1,5 +1,6 @@
 """Offline regressions for the public installers and the preset bundle CLI."""
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -13,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from camera_install import (
-    BUNDLE, Camera, CameraError, DEVICE_DIR, DISABLED, FILES, LOCK, PRELOAD, PRELOAD_LINE,
+    BUNDLE, Camera, CameraError, DEVICE_DIR, DISABLED, FILES, LCD_ICONS, LCD_UI, LOCK, PRELOAD, PRELOAD_LINE,
     ROOT, UnknownResult, md5, read_payloads,
 )
 from install import install
@@ -95,6 +96,33 @@ class PublicInstallTest(unittest.TestCase):
             manager = redirect(io.StringIO())
             manager.__enter__()
             self.addCleanup(manager.__exit__, None, None, None)
+
+    def test_optional_lcd_modules_are_verified_and_promoted(self):
+        camera = MemoryCamera()
+        code = bytes.fromhex("1eff2fe1")  # ARM bx lr, only header validation is exercised here.
+        images = {name: struct.pack("<4sIII", magic, abi, len(body), zlib.crc32(body)) + body
+                  for name, magic, abi, body in ((LCD_UI, b"ZVUI", 1, code),
+                                                (LCD_ICONS, b"ZVIC", 4, code * 5000))}
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            for name, data in camera.bundled.items():
+                (directory / name).write_bytes(data)
+            manifest = json.loads((ROOT / "prebuilt/manifest.json").read_text(encoding="utf-8"))
+
+            def stage(name, blob):
+                manifest["files"][name] = {"bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest()}
+                (directory / name).write_bytes(blob)
+                (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            for name, image in images.items():
+                stage(name, image[:-1] + b"\x00")
+                with self.assertRaisesRegex(ValueError, "header or CRC"):
+                    read_payloads(directory)
+                stage(name, image)
+            install(camera, read_payloads(directory), skip_preload=True)
+        for name, image in images.items():
+            self.assertEqual(camera.files[f"{DEVICE_DIR}/{name}"], image)
+            self.assertIn(f"{DEVICE_DIR}/{name}", camera.promotions)
 
     def test_version_and_session_gate(self):
         args = SimpleNamespace(
@@ -290,6 +318,29 @@ class FastUploadTest(unittest.TestCase):
              patch.object(camera, "verify"):
             camera.write_stage(b"data", f"{DEVICE_DIR}/stage-ab12/0")
         run.assert_not_called()
+        self.assertTrue(any("printf %s" in call.args[0]
+                            for call in shell.call_args_list))
+
+    def test_routes_at_65536_boundary_and_falls_back_above(self):
+        camera = self.make_camera({"state": "ready", "write_mode": True,
+                                   "upload": {"action": "upload-file", "max_bytes": 65536}})
+        exact = b"A" * 65536
+        over = b"B" * 65537
+        with patch.object(camera, "verify") as verify, \
+             patch.object(subprocess, "run") as run:
+            run.return_value = SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps({"action": "upload-file", "readback": True}))
+            camera.write_stage(exact, f"{DEVICE_DIR}/stage-ab12/exact")
+        run.assert_called_once()
+        verify.assert_called_once_with(f"{DEVICE_DIR}/stage-ab12/exact", md5(exact))
+
+        with patch.object(camera, "shell") as shell, \
+             patch.object(subprocess, "run") as run, \
+             patch.object(camera, "verify") as verify:
+            camera.write_stage(over, f"{DEVICE_DIR}/stage-ab12/over")
+        run.assert_not_called()
+        verify.assert_called_once_with(f"{DEVICE_DIR}/stage-ab12/over", md5(over))
         self.assertTrue(any("printf %s" in call.args[0]
                             for call in shell.call_args_list))
 

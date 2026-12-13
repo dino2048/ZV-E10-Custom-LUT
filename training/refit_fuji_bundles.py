@@ -92,7 +92,7 @@ def fit_grid(pre, target, standard, split, old):
     source_lab = E.srgb_to_lab(standard)
     train_design = design[train]
     delta = (compress(target[train] @ P.M_RGB2YCC.T) - z[train]) * 256.
-    roughness = P.build_laplacian_405()
+    roughness = P.build_curvature_405()
     smooth = (roughness.T @ roughness).toarray()
     ridge = np.full(405, .35)
     ridge[:81] = .6

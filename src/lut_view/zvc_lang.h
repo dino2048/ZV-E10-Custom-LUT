@@ -31,6 +31,16 @@ enum {
     ZVC_TXT_PACK_FAILED,
     ZVC_TXT_IMPORT_FAILED,
     ZVC_TXT_NO_INTERNAL_PACK,
+    ZVC_TXT_LCD, ZVC_TXT_LCD_EDIT, ZVC_TXT_LCD_PRESET, ZVC_TXT_LCD_SYNC, ZVC_TXT_LCD_RESET,
+    ZVC_TXT_LCD_ON, ZVC_TXT_LCD_OFF, ZVC_TXT_LCD_CONFIRM, ZVC_TXT_LCD_FAILED,
+    ZVC_TXT_LCD_FACTORY, ZVC_TXT_LCD_CLEAR, ZVC_TXT_LCD_WARM, ZVC_TXT_LCD_OUTDOOR,
+    ZVC_TXT_LCD_MINUS2, ZVC_TXT_LCD_MINUS1, ZVC_TXT_LCD_ZERO, ZVC_TXT_LCD_PLUS1,
+    ZVC_TXT_LCD_PLUS2, ZVC_TXT_LCD_SUNNY, ZVC_TXT_LCD_ALL,
+    ZVC_TXT_LCD_TEMPERATURE, ZVC_TXT_LCD_TINT, ZVC_TXT_LCD_SATURATION, ZVC_TXT_LCD_CONTRAST,
+    ZVC_TXT_LCD_GAMMA, ZVC_TXT_LCD_RED, ZVC_TXT_LCD_GREEN, ZVC_TXT_LCD_BLUE,
+    ZVC_TXT_LCD_PRESET_STORED,
+    ZVC_TXT_MENU_TOUCH,
+    ZVC_TXT_DISPLAY_PAGE,
     ZVC_TXT_COUNT
 };
 
@@ -57,7 +67,38 @@ enum {
     X(DELETED, "已删除滤镜包", "已刪除濾鏡包", "Pack deleted") \
     X(PACK_FAILED, "滤镜包操作失败", "濾鏡包操作失敗", "Pack operation failed") \
     X(IMPORT_FAILED, "已导入 %u 个，导入中断", "已匯入 %u 個，匯入中斷", "Imported %u; import stopped") \
-    X(NO_INTERNAL_PACK, "机内没有滤镜包", "機內沒有濾鏡包", "No internal LUT packs")
+    X(NO_INTERNAL_PACK, "机内没有滤镜包", "機內沒有濾鏡包", "No internal LUT packs") \
+    X(LCD, "屏幕校色", "螢幕校色", "LCD Calibration") \
+    X(LCD_EDIT, "自定义校色", "自訂校色", "Custom Calibration") \
+    X(LCD_PRESET, "应用预设", "套用預設", "Apply Preset") \
+    X(LCD_SYNC, "同步到全部亮度", "同步到所有亮度", "Sync All Brightness") \
+    X(LCD_RESET, "重置校色", "重設校色", "Reset Calibration") \
+    X(LCD_ON, "开", "開", "On") \
+    X(LCD_OFF, "关", "關", "Off") \
+    X(LCD_CONFIRM, "确认", "確認", "Confirm") \
+    X(LCD_FAILED, "暂无法应用校色", "暫無法套用校色", "Calibration unavailable") \
+    X(LCD_FACTORY, "原厂", "原廠", "Factory") \
+    X(LCD_CLEAR, "去绿清透", "去綠清透", "Clear Neutral") \
+    X(LCD_WARM, "暖润通透", "暖潤通透", "Warm Clear") \
+    X(LCD_OUTDOOR, "户外高对比", "戶外高對比", "Outdoor Contrast") \
+    X(LCD_MINUS2, "亮度 -2", "亮度 -2", "Brightness -2") \
+    X(LCD_MINUS1, "亮度 -1", "亮度 -1", "Brightness -1") \
+    X(LCD_ZERO, "亮度 0", "亮度 0", "Brightness 0") \
+    X(LCD_PLUS1, "亮度 +1", "亮度 +1", "Brightness +1") \
+    X(LCD_PLUS2, "亮度 +2", "亮度 +2", "Brightness +2") \
+    X(LCD_SUNNY, "晴朗天气", "晴朗天氣", "Sunny Weather") \
+    X(LCD_ALL, "全部亮度", "所有亮度", "All Brightness Levels") \
+    X(LCD_TEMPERATURE, "色温", "色溫", "Temperature") \
+    X(LCD_TINT, "色调", "色調", "Tint") \
+    X(LCD_SATURATION, "饱和度", "飽和度", "Saturation") \
+    X(LCD_CONTRAST, "对比度", "對比度", "Contrast") \
+    X(LCD_GAMMA, "伽马", "伽瑪", "Gamma") \
+    X(LCD_RED, "红增益", "紅增益", "Red Gain") \
+    X(LCD_GREEN, "绿增益", "綠增益", "Green Gain") \
+    X(LCD_BLUE, "蓝增益", "藍增益", "Blue Gain") \
+    X(LCD_PRESET_STORED, "已保存到所选亮度", "已儲存至所選亮度", "Saved for selected brightness") \
+    X(MENU_TOUCH, "菜单触控", "選單觸控", "Menu Touch") \
+    X(DISPLAY_PAGE, "屏幕校色与触控", "螢幕校色與觸控", "Display & Touch")
 
 static inline const char *zvc_lang_pick(int mode, const char *zh_cn,
                                         const char *zh_tw, const char *en)

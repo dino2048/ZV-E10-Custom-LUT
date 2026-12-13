@@ -227,7 +227,7 @@ def fit_grid_irls(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarra
     z_a = P.compress_ycc(a_ycc) if grid_model == "nonlinear" else a_ycc
     z_b = P.compress_ycc(b_ycc) if grid_model == "nonlinear" else b_ycc
     design = P.build_grid_design(z_a, grid_model=grid_model)
-    smooth = P.build_laplacian_405()
+    smooth = P.build_curvature_405()
     smooth_gram = (smooth.T @ smooth).toarray()
     delta = (z_b - z_a) * 256.0
     b_lab = E.srgb_to_lab(b)
@@ -270,7 +270,7 @@ def refine_grid_de00(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.nda
     z = P.compress_ycc(src_ycc) if grid_model == "nonlinear" else src_ycc
     design = P.build_grid_design(z, grid_model=grid_model)
     base_weights = balanced_weights(st_lab[train]) ** 2
-    roughness = P.build_laplacian_405()
+    roughness = P.build_curvature_405()
 
     ridge = np.repeat(0.004, 405)
     ridge[:81] = 0.012

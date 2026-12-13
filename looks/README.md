@@ -2,16 +2,21 @@
 
 中文 | [English](README.en.md)
 
-六个包均采用 v0.3.0 从 8 项升级而来的 24 项色度格式（8 项基础色度 + 2 组动态修正，复用原厂动态色度计算链路，提升不同白平衡／光照及参数调节下的表现，因此**自 v0.3.0 起与 v0.2.x 及更早版本的 8 项格式滤镜包互不通用**）。将需要的 BIN 放到 SD 卡根目录的 `ZVC/`，进入相机「自定义」菜单导入。 [SD 卡导入指南](../docs/sd-update.md)
+以下 11 个预置包均采用 v0.3.0 起的 24 项色度格式（8 项基础色度 + 2 组动态修正，复用原厂动态色度计算链路，提升不同白平衡／光照及参数调节下的表现，因此**自 v0.3.0 起与 v0.2.x 及更早版本的 8 项格式滤镜包互不通用**）。运行 `tools/install.py` 安装时会自动将全部 11 个包预装到机内 `/setting/zvc/packs/`，在相机「自定义」菜单即可直接切换；也可随时把自定义或新包放到 SD 卡根目录的 `ZVC/` 热导入。 [SD 卡导入指南](../docs/sd-update.md) · [自训滤镜指南](../training/README.md)
 
 | 下载 | 内容 |
 | --- | --- |
-| [default-18-film.bin](bundles/default-18-film.bin) | 按品牌排列的默认 18 款，含 Leica M9 Standard 和四款胶片风格 |
-| [sony-complete-10.bin](bundles/sony-complete-10.bin) | 完整索尼 10 款 |
-| [fuji-complete-12.bin](bundles/fuji-complete-12.bin) | 完整富士 12 款 |
-| [ricoh-gr3-6.bin](bundles/ricoh-gr3-6.bin) | 理光 GR III 6 款 |
-| [kodak-film-14.bin](bundles/kodak-film-14.bin) | 柯达胶片 14 款，含 9 款彩色及 5 款黑白 |
-| [leica-looks-12.bin](bundles/leica-looks-12.bin) | 徕卡精选 12 款，含 M 系列与 D-Lux 7 |
+| [01-default-18.bin](bundles/01-default-18.bin) | 按品牌排列的默认 18 款，含 Leica M9 Standard 和四款胶片风格 |
+| [02-sony-creative-11.bin](bundles/02-sony-creative-11.bin) | 索尼创意外观 11 款（`ST / PT / NT / VV / VV2 / FL / FL2 / FL3 / IN / SH / BW`） |
+| [03-fuji-digital-12.bin](bundles/03-fuji-digital-12.bin) | 富士数码胶片模拟 12 款（RFCEX 目标，二阶曲率非线性网格重训） |
+| [04-fuji-film-12.bin](bundles/04-fuji-film-12.bin) | 富士实体胶片 12 款（`F3513DI D55/D60/D65`、`Pro 400H / 160C / 800Z`、`Superia 200/800/1600`、`Reala 100`、`Velvia 50`、`Provia 100F`） |
+| [05-kodak-film-16.bin](bundles/05-kodak-film-16.bin) | 柯达胶片 16 款（Portra / Gold / Ektar / Ultramax / ColorPlus / E100 / 5 款黑白 + `Kodak 2383 D55/D60/D65`） |
+| [06-leica-looks-12.bin](bundles/06-leica-looks-12.bin) | 徕卡精选 12 款，含 M9 / M10-R / M8 与 D-Lux 7 |
+| [07-ricoh-gr3-7.bin](bundles/07-ricoh-gr3-7.bin) | 理光 GR III 7 款（含 Positive / Negative / HardMono） |
+| [08-nikon-pc-10.bin](bundles/08-nikon-pc-10.bin) | 尼康 Picture Control 10 款（含 Flat 与三色黑白滤镜） |
+| [09-canon-ps-6.bin](bundles/09-canon-ps-6.bin) | 佳能 Picture Style 6 款（Standard / Portrait / Landscape / Neutral / Faithful / Monochrome） |
+| [10-panasonic-lumix-6.bin](bundles/10-panasonic-lumix-6.bin) | 松下 Lumix 6 款（Standard / Natural / Portrait / Scenery / Vivid / Monochrome） |
+| [11-hasselblad-hncs-2.bin](bundles/11-hasselblad-hncs-2.bin) | 哈苏 HNCS 2 款（X1D II / Portrait） |
 
 **安装套件已包含默认 18 款。升级时会覆盖机内当前的自定义滤镜包，包括之前从 SD 卡导入的包。** 升级前请备份。 [安装与升级](../docs/install.md)
 

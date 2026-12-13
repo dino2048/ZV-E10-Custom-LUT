@@ -224,6 +224,33 @@ def build_laplacian_405() -> csr_matrix:
     return csr_matrix((v_list, (r_list, c_list)), shape=(row, 405))
 
 
+def build_curvature_405() -> csr_matrix:
+    """Second-order 3D finite-difference curvature regularizer on the 5x9x9 lattice.
+
+    Affine/linear color ramps incur zero penalty, while local node bumps and
+    banding discontinuities are penalized along Y, Cb, and Cr axes.
+    """
+    r_list, c_list, v_list = [], [], []
+    row = 0
+    for i in range(5):
+        for j in range(9):
+            for k in range(9):
+                p = i * 81 + j * 9 + k
+                for (di, dj, dk), (limit, coord) in (
+                    ((1, 0, 0), (5, i)),
+                    ((0, 1, 0), (9, j)),
+                    ((0, 0, 1), (9, k)),
+                ):
+                    if 0 < coord < limit - 1:
+                        p_prev = (i - di) * 81 + (j - dj) * 9 + (k - dk)
+                        p_next = (i + di) * 81 + (j + dj) * 9 + (k + dk)
+                        r_list.extend([row, row, row])
+                        c_list.extend([p_prev, p, p_next])
+                        v_list.extend([1.0, -2.0, 1.0])
+                        row += 1
+    return csr_matrix((v_list, (r_list, c_list)), shape=(row, 405))
+
+
 def compress_ycc(ycc: np.ndarray) -> np.ndarray:
     """Apply Issue #4 nonlinear chroma companding to full-range BT.601 YCbCr."""
     out = np.asarray(ycc, dtype=np.float64).copy()

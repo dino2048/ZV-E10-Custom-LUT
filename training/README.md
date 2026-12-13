@@ -24,10 +24,11 @@ python -B training/fit_look.py --dcp profile.dcp --id my-dcp --name "My DCP" -o 
 python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id my-grade --name "My Grade" -o my_grade.zvelook
 ```
 
-> **输入色彩空间提示（必读）**
-> - **`--cube`**：仅适用于预期输入为 **`sRGB` / `Rec.709`**（默认 `--cube-space srgb`）或 **`Display P3`**（`--cube-space display-p3`）的**风格类 LUT**；**切勿直接输入 `S-Log2 / S-Log3 / F-Log / V-Log` 等 Log 还原 LUT**（会导致严重过曝、死黑与偏色）。
-> - **`--dcp`**：建议仅使用专为 **Sony ZV-E10** 制作的标准配置文件（其他机型的 `.dcp` 绑定了不同传感器基色，可能偏色）。
-> - **Log LUT、Lightroom `.xmp` 预设或复杂多节点调色**：请统一使用**方式 C（配对 16-bit sRGB TIFF）**，在调色软件里所见即所得导出标准原图和目标图即可，避免色彩空间错配。
+> **输入色彩空间与训练前自检清单（用户 & AI 助手必读）**
+> - **1. 核查 `.cube` 灰阶（防误把 Log LUT 当 sRGB 训）**：`--cube` 仅适用于输入为 **`sRGB` / `Rec.709`**（默认）或 **`Display P3`**（`--cube-space display-p3`）的**风格类 LUT**。训练前请先抽样检查灰阶 `(0.0, 0.18, 0.50, 0.80, 1.0)`：若 `0.18` 被压到 `< 0.05` 或 `0.50` 跳变极大，说明它是 **S-Log / F-Log / V-Log 转 Rec.709 技术还原 LUT**，**切勿直接 `--cube` 训练**（会导致严重死黑、过曝与偏色），请改用**方式 C（配对 16-bit sRGB TIFF）**。
+> - **2. 核查 `.dcp` 绑定机身（消除跨机型色偏）**：训练 `.dcp` 前请先检查其 `UniqueCameraModel` 标签。若是其他机型（如 `Sony ILCE-7CM2`、富士、松下等），**务必传入同机型的标准配置作为 `--base-dcp`**（例如 A7C II 的 `.dcp` 配 `Sony ILCE-7CM2 Camera ST.dcp`），在同一线性场景光空间配对可显著降低跨机型基色与 `BaselineExposureOffset` 误差。
+> - **3. 核查拟合报告 `.fit.json`**：干净的 `ST-sRGB` `.cube` 量化后 `Valid dE00` 通常在 **0.5 ~ 2.0** 之间；若 `Valid dE00 > 5.0`，请优先核查输入色彩空间是否错配或目标反差是否超出硬件 5×9×9 网格范围，确认后再导入相机。
+> - **4. Log LUT、Lightroom `.xmp` 预设或复杂多节点调色**：请统一使用**方式 C（配对 16-bit sRGB TIFF）**，在调色软件里所见即所得导出标准原图和目标图即可，最稳、零色彩空间错配。
 
 常用进阶参数：
 - `--joint-polish 1`（或 `2`）：对反差/色相变化大的风格开启交替联合精修（固定网格回头再优化前三段，再重算网格）。

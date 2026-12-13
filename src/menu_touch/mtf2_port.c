@@ -1,0 +1,1051 @@
+/* Guarded full-menu touch prototype — ZV-E10 port:
+ * - Main menu (PAS_MenuListTab): tap tabs, page dots, rows (1st=select, 2nd=enter),
+ *   plus horizontal swipe left/right for next/prev page.
+ * - Popup menu (PAS_MenuListPopup): tap row to select+confirm, vertical swipe to scroll,
+ *   tap outside popup panel to cancel/close.
+ *
+ * ZV-E10 (BIONZ X / CXD90045, CE Linux 8.2.7.6, FW 2.02 / 2.03).
+ * Verified against on-device firmware dump symbols and disassembly.
+ * RAM-only injection via ptrace into libObj.so RX zero padding (0x011964f0).
+ * Dynamic base addresses resolved via state block in libObj.so .data (0x013f8000).
+ */
+#include <stdint.h>
+
+#define MT_FULL_MAGIC 0x4d544632u /* "MTF2" */
+#define MT_FULL_VERSION 2u
+
+/* libObj.so relative offsets */
+#define MT_SYSTEM_ADDR       0x0145cb1cu  /* WidgetSystem instance in .bss */
+#define MT_OFFSET_GET_POS    0x006172cdu  /* WidgetSystem::getMousePosInFramebuffer */
+#define MT_OFFSET_LOOKUP     0x005f05afu  /* WidgetLayouter::getWidget */
+#define MT_OFFSET_IS_HIT     0x00613335u  /* Widget::isHit */
+#define MT_OFFSET_INHERITED  0x00613bd1u  /* Widget::calcFinalMode */
+#define MT_OFFSET_CREATE_EVT 0x0012c651u  /* Event factory: create_event(ulong id, u8 type) */
+#define MT_OFFSET_PUSH_EVT   0x0012c62du  /* Event dispatcher: push_event(Event* ev) */
+#define MT_OFFSET_VIEW_MGR_PTR     0x0149221cu /* pViewManager in libObj.so .bss (2.02) */
+#define MT_OFFSET_VIEW_MGR_GOT     0x013dc7b4u /* GOT entry for pViewManager (2.02) */
+#define MT_OFFSET_VIEW_MGR_PTR_ALT 0x014921d4u /* pViewManager in libObj.so .bss (alt/2.03) */
+#define MT_OFFSET_VIEW_MGR_GOT_ALT 0x013dc76cu /* GOT entry for pViewManager (alt/2.03) */
+
+/* viewUnified2.so relative offsets */
+#define MT_OFFSET_VTV_PAS_TAB 0x00c09e28u /* PAS_MenuListTab vtable addr pt (verified live: 0x168d8e28 - 0x15ccf000) */
+#define MT_OFFSET_POPUP_PREV  0x00861b4fu /* PAS_MenuListTab::setPopupPrev */
+#define MT_OFFSET_POPUP_NEXT  0x00861b79u /* PAS_MenuListTab::setPopupNext */
+#define MT_OFFSET_REFRESH     0x008629f9u /* PAS_MenuListTab::refresh */
+#define MT_OFFSET_VTV_SETTING_MENU 0x00ba2c8cu /* ViewSettingMenu primary vtable addr pt (viewUnified2.so) */
+#define MT_OFFSET_VTV_SINGLE_PB    0x00ba68a8u /* ViewSinglePb primary vtable addr pt (viewUnified2.so) */
+#define MT_OFFSET_VTV_ZOOM_PB      0x00c18cf0u /* ViewZoomPb primary vtable addr pt (viewUnified2.so) */
+#define MT_OFFSET_ACTION_DISPATCH  0x0030412bu /* ViewSettingMenu::ProductAction(this, action_id) */
+#define MT_OFFSET_FN_EXISTENCE     0x0059140du /* CmnForUseMultipleViewStatus::getFnMenuExistenceStatus */
+
+/* viewUnified4.so relative offsets */
+#define MT_OFFSET_VTV_VIEW_FN      0x00317bd8u /* ViewFnMenu primary vtable offset */
+#define MT_OFFSET_VTV_VIEW_FN_SEC  0x00317d84u /* ViewFnMenu secondary vtable offset */
+#define MT_OFFSET_FN_SET_CURSOR    0x00227bccu /* ViewFnMenu::setCursorFocus (Thumb +1) */
+#define MT_OFFSET_FN_NOTIFY        0x0022a0ceu /* ViewFnMenu::notifyLayout (Thumb +1) */
+#define MT_OFFSET_FN_UPDATE_TILE   0x0022c438u /* ViewFnMenu::updateTileVisual (Thumb +1) */
+#define MT_OFFSET_FN_ACTION        0x0023249eu /* ViewFnMenu::ProductAction (Thumb +1) */
+#define MT_OFFSET_FN_SHOW_CURSOR   0x002284b4u /* ViewFnMenu::showCursor (Thumb +1) */
+#define MT_OFFSET_FN_UPDATE_SEL    0x00227af4u /* ViewFnMenu::updateSelection (Thumb +1) */
+
+/* Key event codes (category 0x1501: 4=Center/Enter, 5=Up, 6=Down, 7=Left, 8=Right, F=Fn) */
+#define MT_EVT_KEY_ENTER           0x15010042u /* Physical Center button (ENTER/DECIDE) */
+#define MT_EVT_KEY_UP              0x15010052u /* Physical Up button */
+#define MT_EVT_KEY_DOWN            0x15010062u /* Physical Down button */
+#define MT_EVT_KEY_LEFT            0x15010072u /* Physical Left button */
+#define MT_EVT_KEY_RIGHT           0x15010082u /* Physical Right button */
+#define MT_EVT_KEY_FN              0x150100f2u /* Physical Fn key */
+
+/* CautionConfig.so relative offsets */
+#define MT_OFFSET_VTV_NODE    0x00fab968u /* CmnViewSettingNode vtable addr pt */
+#define MT_OFFSET_SEL_INDEX   0x00b8e127u /* CmnViewSettingNode::getIndexSelectedItem */
+#define MT_OFFSET_IDX_CHILD   0x00b8e0cbu /* CmnViewSettingNode::getSubItemByIndex */
+#define MT_OFFSET_SET_INDEX   0x00b8e5ebu /* CmnViewSettingNode::setItemSelectedByIndex */
+
+#define MT_EVENT_CAP 16u
+
+#define MT_ACT_NONE 0u
+#define MT_ACT_TAB 1u
+#define MT_ACT_PAGE 2u
+#define MT_ACT_ROW_SELECT 3u
+#define MT_ACT_ROW_ENTER 4u
+#define MT_ACT_SWIPE_PAGE 5u
+#define MT_ACT_POPUP_SELECT 6u
+#define MT_ACT_POPUP_SCROLL 7u
+#define MT_ACT_POPUP_CANCEL 8u
+#define MT_ACT_FN_SELECT    10u
+#define MT_ACT_FN_ENTER     11u
+#define MT_ACT_FN_CANCEL    12u
+
+#ifndef MT_MAX_TABS
+#define MT_MAX_TABS 6u
+#endif
+#define MT_MAX_PAGES 15u
+#define MT_MAX_ROWS 6u
+
+struct mt_point {
+    float x;
+    float y;
+};
+
+struct mt_full_event {
+    uint32_t seq;
+    uint32_t tid;
+    uint32_t action;
+    uint32_t target;
+    int32_t x;
+    int32_t y;
+    uint32_t tab;
+    uint32_t page;
+    uint32_t row;
+};
+
+struct mt_full_state {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t enabled;
+    uint32_t count;
+    uint32_t inflight;
+    uint32_t capacity;
+    uint32_t last_action;
+    uint32_t last_target;
+    int32_t last_x;
+    int32_t last_y;
+    uint32_t last_err;
+    int32_t press_x;
+    int32_t press_y;
+    uint32_t press_valid;
+    uint32_t lib_base;
+    uint32_t view_base;
+    uint32_t caution_base;
+    uint32_t reserved;
+    uint32_t view4_base;
+    uint32_t live_menu;
+    uint32_t press_mouse, press_fn;
+    struct mt_full_event events[MT_EVENT_CAP];
+};
+
+_Static_assert(sizeof(struct mt_full_state) <= 768, "touch host state budget");
+#include "menu_touch.h"
+extern void *zvt_bound_state(void);
+extern uint32_t zvt_stock_press(void *, void *);
+extern uint32_t zvt_stock_release(void *, void *);
+
+static inline uint32_t mt_original_release(void *a, void *b) { return zvt_stock_release(a, b); }
+static inline uint32_t mt_original_press(void *a, void *b) { return zvt_stock_press(a, b); }
+static inline volatile struct mt_full_state *mt_get_state_ptr(void) {
+    return (volatile struct mt_full_state *)zvt_bound_state();
+}
+
+static inline volatile struct mt_full_state *get_state(void) {
+    return mt_get_state_ptr();
+}
+
+static inline uint32_t rd32(uint32_t addr, unsigned off) {
+    return *(const volatile uint32_t *)(addr + off);
+}
+
+static inline unsigned rd8(uint32_t addr, unsigned off) {
+    return *(const volatile uint8_t *)(addr + off);
+}
+
+static inline void wr32(uint32_t addr, unsigned off, uint32_t val) {
+    *(volatile uint32_t *)(addr + off) = val;
+}
+
+static inline void wr8(uint32_t addr, unsigned off, uint8_t val) {
+    *(volatile uint8_t *)(addr + off) = val;
+}
+
+static uint32_t get_tid(void) {
+    register uint32_t r0 __asm__("r0") = 0;
+    register uint32_t r7 __asm__("r7") = 224;
+    __asm__ volatile("svc 0" : "+r"(r0) : "r"(r7) : "memory", "cc");
+    return r0;
+}
+
+static inline int iabs(int v) {
+    return v < 0 ? -v : v;
+}
+
+static inline int is_valid_ptr(uint32_t p) {
+    return p >= 0x00010000u && p < 0xc0000000u && (p & 3u) == 0u;
+}
+
+#ifdef ZVC_FLIGHT_DIAG
+static inline long mt_sc3(long n, long a, long b, long c);
+
+static void mt_hex8(char *out, uint32_t v) {
+    for (int i = 7; i >= 0; --i) {
+        unsigned d = v & 0xfu;
+        out[i] = (char)(d < 10u ? ('0' + d) : ('a' + d - 10u));
+        v >>= 4;
+    }
+}
+#endif
+
+static void record_event(volatile struct mt_full_state *s, uint32_t action, uint32_t target,
+                         int32_t x, int32_t y, uint32_t tab, uint32_t page, uint32_t row) {
+    uint32_t idx = __sync_fetch_and_add(&s->count, 1u);
+    s->last_action = action;
+    s->last_target = target;
+    s->last_x = x;
+    s->last_y = y;
+    if (idx < MT_EVENT_CAP) {
+        volatile struct mt_full_event *e = &s->events[idx];
+        e->tid = get_tid();
+        e->action = action;
+        e->target = target;
+        e->x = x;
+        e->y = y;
+        e->tab = tab;
+        e->page = page;
+        e->row = row;
+        __sync_synchronize();
+        e->seq = idx + 1u;
+    }
+#ifdef ZVC_FLIGHT_DIAG
+    long fd = mt_sc3(5, (long)"/setting/zvc/touch_diag.log", 1 | 0x40 | 0x400, 0600);
+    if (fd >= 0) {
+        char line[60];
+        mt_hex8(line + 0, action); line[8] = ' ';
+        mt_hex8(line + 9, target); line[17] = ' ';
+        mt_hex8(line + 18, (uint32_t)x); line[26] = ' ';
+        mt_hex8(line + 27, (uint32_t)y); line[35] = ' ';
+        mt_hex8(line + 36, (tab << 16) | (page & 0xffffu)); line[44] = ' ';
+        mt_hex8(line + 45, row); line[53] = '\n';
+        mt_sc3(4, fd, (long)line, 54);
+        mt_sc3(6, fd, 0, 0);
+    }
+#endif
+}
+
+static void sync_refresh(volatile struct mt_full_state *s, uint32_t menu) {
+    void (*refresh)(uint32_t, uint32_t) = (void *)(s->view_base + MT_OFFSET_REFRESH);
+    refresh(menu, 0u);
+}
+
+static void push_async_event(volatile struct mt_full_state *s, uint32_t event_id, uint8_t ev_type) {
+    if (!event_id) {
+        return;
+    }
+    void *(*create_evt)(uint32_t, uint8_t) = (void *)(s->lib_base + MT_OFFSET_CREATE_EVT);
+    void (*push_evt)(void *) = (void *)(s->lib_base + MT_OFFSET_PUSH_EVT);
+    void *ev = create_evt(event_id, ev_type);
+    if (!ev) {
+        return;
+    }
+    push_evt(ev);
+}
+
+static void push_key_click(volatile struct mt_full_state *s, uint32_t key);
+
+static uint32_t get_view_mgr(volatile struct mt_full_state *s) {
+    static const uint32_t ptr_offs[2] = { MT_OFFSET_VIEW_MGR_PTR, MT_OFFSET_VIEW_MGR_PTR_ALT };
+    static const uint32_t got_offs[2] = { MT_OFFSET_VIEW_MGR_GOT, MT_OFFSET_VIEW_MGR_GOT_ALT };
+    for (int i = 0; i < 2; i++) {
+        uint32_t vm = rd32(s->lib_base + ptr_offs[i], 0u);
+        if (is_valid_ptr(vm)) {
+            int cnt = (int)rd32(vm, 0u);
+            if (cnt > 0 && cnt <= 128 && is_valid_ptr(rd32(vm, 0x20u)))
+                return vm;
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        uint32_t got = rd32(s->lib_base + got_offs[i], 0u);
+        if (is_valid_ptr(got)) {
+            uint32_t vm = rd32(got, 0u);
+            if (is_valid_ptr(vm)) {
+                int cnt = (int)rd32(vm, 0u);
+                if (cnt > 0 && cnt <= 128 && is_valid_ptr(rd32(vm, 0x20u)))
+                    return vm;
+            }
+        }
+    }
+    return 0u;
+}
+
+static uint32_t find_setting_menu_view(volatile struct mt_full_state *s, uint32_t menu) {
+    uint32_t vid = rd32(menu, 0x14cu);
+    uint32_t vm = get_view_mgr(s);
+    if (!is_valid_ptr(vm)) {
+        return 0u;
+    }
+    int cnt = (int)rd32(vm, 0u);
+    if (cnt <= 0 || cnt > 128) {
+        return 0u;
+    }
+    uint32_t vtv = s->view_base + MT_OFFSET_VTV_SETTING_MENU;
+
+    /* Path 1: Check views pointer array at [vm + 4] */
+    uint32_t views_arr = rd32(vm, 4u);
+    if (is_valid_ptr(views_arr)) {
+        for (int i = 0; i < cnt; i++) {
+            uint32_t vwrap = rd32(views_arr, (uint32_t)i * 4u);
+            if (is_valid_ptr(vwrap)) {
+                if (rd32(vwrap, 0u) == vtv) {
+                    return vwrap;
+                }
+                uint32_t inner = rd32(vwrap, 0x18u);
+                if (is_valid_ptr(inner) && rd32(inner, 0u) == vtv) {
+                    return inner;
+                }
+            }
+        }
+    }
+
+    /* Path 2: Check entries table at [vm + 0x20] */
+    uint32_t entries = rd32(vm, 0x20u);
+    if (is_valid_ptr(entries)) {
+        for (int i = 0; i < cnt; i++) {
+            uint32_t ent = entries + (uint32_t)i * 16u;
+            uint32_t vwrap = rd32(ent, 4u);
+            if (!is_valid_ptr(vwrap) || (vid && rd32(ent, 8u) != vid)) {
+                continue;
+            }
+            if (rd32(vwrap, 0u) == vtv) {
+                return vwrap;
+            }
+            uint32_t inner = rd32(vwrap, 0x18u);
+            if (is_valid_ptr(inner) && rd32(inner, 0u) == vtv) {
+                return inner;
+            }
+        }
+    }
+    return 0u;
+}
+
+static void handle_popup_touch(volatile struct mt_full_state *s, uint32_t menu,
+                               int16_t x, int16_t y, int dx, int dy, int has_press) {
+    uint32_t lib = s->lib_base;
+    uint32_t view = s->view_base;
+
+    uint32_t popup = menu + 0xfb20u;
+    uint32_t pnode = rd32(popup, 0x6490u);
+    if (!is_valid_ptr(pnode)) {
+        s->last_err = 201u; /* popup node null */
+        return;
+    }
+    uint32_t pvtv = rd32(pnode, 0u);
+    /* Allow both CautionConfig.so vtables and our custom Tab 7 MenuNode vtable. */
+    if (!is_valid_ptr(pvtv)) {
+        s->last_err = 202u; /* popup node vtable invalid */
+        s->last_target = pvtv;
+        return;
+    }
+
+    int (*is_hit)(uint32_t, const struct mt_point *) = (void *)(lib + MT_OFFSET_IS_HIT);
+    void (*popup_up)(uint32_t) = (void *)(view + MT_OFFSET_POPUP_PREV);
+    void (*popup_down)(uint32_t) = (void *)(view + MT_OFFSET_POPUP_NEXT);
+
+    unsigned total = rd32(pnode, 8u);
+    unsigned vis_cnt = rd8(popup, 0x6480u);
+    if (total < 1u || total > 128u || vis_cnt < 1u || vis_cnt > MT_MAX_ROWS) {
+        s->last_err = 203u; /* popup counts out of range */
+        s->last_target = (total << 16) | vis_cnt;
+        return;
+    }
+
+    if (has_press && iabs(dy) >= 36 && iabs(dy) > iabs(dx)) {
+        uint32_t dir = dy < 0 ? 1u : 0u;
+        if (dir) {
+            popup_down(menu);
+        } else {
+            popup_up(menu);
+        }
+        record_event(s, MT_ACT_POPUP_SCROLL, dir, x, y, 0u, 0u, rd8(popup, 0x648du));
+        return;
+    }
+
+    unsigned top = rd8(popup, 0x648cu);
+    struct mt_point pt = {(float)x, (float)y};
+
+    for (unsigned r = 0; r < vis_cnt; r++) {
+        unsigned opt = top + r + 1u;
+        if (opt > total) {
+            break;
+        }
+        if (is_hit(popup + 0x1070u + r * 0x398u, &pt) ||
+            is_hit(popup + 0x36a8u + r * 0x220u, &pt)) {
+            /* Confirm through the view, which owns both the popup and key mode. */
+            unsigned cur = rd8(popup, 0x648du);
+            if (cur >= total) return;
+            while (cur < opt - 1) { push_key_click(s, MT_EVT_KEY_DOWN); cur++; }
+            while (cur > opt - 1) { push_key_click(s, MT_EVT_KEY_UP); cur--; }
+            push_key_click(s, MT_EVT_KEY_ENTER);
+            record_event(s, MT_ACT_POPUP_SELECT, opt, x, y, 0u, top, r + 1u);
+            return;
+        }
+    }
+
+    if ((!is_hit(popup + 0x64cu, &pt) || x < 80 || x > 560 || y < 32 || y > 456) &&
+        !is_hit(popup + 0x60d8u, &pt) && !is_hit(popup + 0x5c04u, &pt) &&
+        !is_hit(popup + 0x2780u, &pt)) {
+        /* Action 6 is the firmware's MENU/LEFT in popup mode. Closing the
+         * widget alone strands ViewSettingMenu in mode 2. */
+        uint32_t sm = find_setting_menu_view(s, menu);
+        if (!sm || rd32(sm, 0x164u) != 2u || rd32(sm, 0x1b8u) != rd32(menu, 0x186acu))
+            return;
+        void (*action)(uint32_t, int) = (void *)(view + MT_OFFSET_ACTION_DISPATCH);
+        record_event(s, MT_ACT_POPUP_CANCEL, 0u, x, y, 0u, 0u, rd8(popup, 0x648du));
+        action(sm, 6);
+        return;
+    }
+
+    s->last_err = 204u; /* popup touch missed hit targets */
+    s->last_target = ((uint32_t)(uint16_t)x << 16) | (uint16_t)y;
+}
+
+static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) {
+    uint32_t lib = s->lib_base;
+    uint32_t view = s->view_base;
+    uint32_t caution = s->caution_base;
+
+    int16_t x = 0, y = 0;
+    void (*get_pos)(uint32_t, unsigned, int16_t *, int16_t *) = (void *)(lib + MT_OFFSET_GET_POS);
+    get_pos(lib + MT_SYSTEM_ADDR, mouse, &x, &y);
+
+    int has_press = (s->press_valid != 0u);
+    int dx = (int)x - s->press_x;
+    int dy = (int)y - s->press_y;
+    s->press_valid = 0u;
+
+    if (x == 32767 || y == 32767) {
+        s->last_err = 99u; /* invalid coordinate */
+        return;
+    }
+
+    s->last_x = x;
+    s->last_y = y;
+    s->last_action = 100u; /* reached handle_menu_touch */
+
+    uint32_t expected_vtv = view + MT_OFFSET_VTV_PAS_TAB;
+    uint32_t err = ~0u;
+    uint32_t (*lookup)(uint32_t, uint32_t, uint32_t, uint32_t *) = (void *)(lib + MT_OFFSET_LOOKUP);
+    uint32_t menu = lookup(0xaadca2c7u, 0xdfdc8dddu, 0xa056f604u, &err);
+    if (err || !menu) {
+        /* If lookup failed because popup/modal dialog is active, consult the live menu owner */
+        ZvtMenu snapshot;
+        snapshot.menu = 0;
+        int (*live_menu)(void *, ZvtMenu *) = (void *)s->live_menu;
+        uint32_t cached = live_menu && live_menu(0, &snapshot) ?
+                          (uint32_t)(uintptr_t)snapshot.menu : 0;
+        if (is_valid_ptr(cached) && rd32(cached, 0u) == expected_vtv && rd32(cached, 0x1cu) == cached) {
+            menu = cached;
+            err = 0;
+        } else {
+            s->last_err = 101u; /* lookup failed */
+            s->last_target = err;
+            return;
+        }
+    }
+    s->last_target = menu;
+    uint32_t menu_vtv = rd32(menu, 0u);
+    if (menu_vtv != expected_vtv) {
+        s->last_err = 103u; /* menu vtable mismatch */
+        s->last_target = menu_vtv;
+        return;
+    }
+    if (rd32(menu, 0x1cu) != menu) {
+        s->last_err = 104u; /* self pointer mismatch */
+        s->last_target = rd32(menu, 0x1cu);
+        return;
+    }
+
+    int (*inherited_mode)(uint32_t) = (void *)(lib + MT_OFFSET_INHERITED);
+    uint8_t m21 = rd8(menu, 0x21u);
+    int inh = inherited_mode(menu);
+    if (m21 != 2u) {
+        s->last_err = 105u; /* mode byte != 2 */
+        s->last_target = (uint32_t)m21;
+        return;
+    }
+    if (inh > 2) {
+        s->last_err = 106u; /* inherited_mode > 2 */
+        s->last_target = (uint32_t)inh;
+        return;
+    }
+
+    uint32_t m_state = rd32(menu, 0x1e0u);
+    uint8_t popup_open_byte = rd8(menu + 0xfb20u, 0x648eu);
+    if (m_state == 3u || popup_open_byte != 0u) { /* popup_open */
+        s->last_action = 110u; /* in popup */
+        if (s->enabled >= 2u) {
+            handle_popup_touch(s, menu, x, y, dx, dy, has_press);
+        }
+        return;
+    }
+
+    if (m_state != 2u) {
+        s->last_err = 107u; /* main_state != 2 */
+        s->last_target = m_state;
+        return;
+    }
+
+    if (s->enabled < 2u) {
+        record_event(s, MT_ACT_NONE, 0u, x, y, menu, 0u, 0u);
+        return;
+    }
+
+    uint32_t root = rd32(menu, 0x186acu);
+    if (!root) {
+        s->last_err = 108u; /* root node null */
+        return;
+    }
+    uint32_t root_vtv = rd32(root, 0u);
+    uint32_t expected_node = caution + MT_OFFSET_VTV_NODE;
+    if (root_vtv != expected_node) {
+        s->last_err = 109u; /* root node vtable mismatch */
+        s->last_target = root_vtv;
+        return;
+    }
+
+    int (*selected_index)(uint32_t, unsigned *) = (void *)(caution + MT_OFFSET_SEL_INDEX);
+    int (*indexed_child)(uint32_t, unsigned, uint32_t *) = (void *)(caution + MT_OFFSET_IDX_CHILD);
+    int (*set_selected_index)(uint32_t, unsigned) = (void *)(caution + MT_OFFSET_SET_INDEX);
+    int (*is_hit)(uint32_t, const struct mt_point *) = (void *)(lib + MT_OFFSET_IS_HIT);
+
+    unsigned tabs = rd32(root, 8u), tab_sel = 0;
+    if (tabs < 1u || tabs > MT_MAX_TABS) {
+        s->last_err = 112u; /* tabs count out of range */
+        s->last_target = tabs;
+        return;
+    }
+    if (selected_index(root, &tab_sel) != 1 || tab_sel < 1u || tab_sel > tabs) {
+        s->last_err = 113u; /* tab_sel out of range */
+        s->last_target = tab_sel;
+        return;
+    }
+
+    s->last_action = 120u; /* reached hit tests */
+
+    struct mt_point pt = {(float)x, (float)y};
+    int is_swipe = has_press && iabs(dx) >= 48 && iabs(dx) > 2 * iabs(dy);
+
+    if (is_swipe) {
+        push_key_click(s, dx < 0 ? MT_EVT_KEY_LEFT : MT_EVT_KEY_RIGHT);
+        record_event(s, MT_ACT_SWIPE_PAGE, dx < 0 ? 1u : 2u, x, y, tab_sel, 0u, 0u);
+        return;
+    }
+
+
+    if (!is_swipe) {
+        for (unsigned i = 0; i < tabs; i++) {
+            if (is_hit(menu + 0x0b9cu + i * 0x220u, &pt)) {
+                if (i + 1u != tab_sel) {
+                    if (set_selected_index(root, i + 1u) == 1) {
+                        sync_refresh(s, menu);
+                    } else {
+                        s->last_err = 1u;
+                    }
+                }
+                record_event(s, MT_ACT_TAB, i + 1u, x, y, tab_sel, 0u, 0u);
+                return;
+            }
+        }
+    }
+
+    unsigned pages, page_sel, rows, row_sel = 0;
+    uint32_t tab_node, page_node;
+    for (unsigned attempt = 0; ; ++attempt) {
+        tab_node = page_node = page_sel = 0;
+        if (indexed_child(root, tab_sel, &tab_node) != 1 || !tab_node ||
+            (tab_sel != 7u && rd32(tab_node, 0u) != expected_node)) {
+            s->last_err = 115u;
+            return;
+        }
+        pages = rd32(tab_node, 8u);
+        if (pages < 1u || pages > MT_MAX_PAGES ||
+            selected_index(tab_node, &page_sel) != 1 || page_sel < 1u || page_sel > pages) {
+            s->last_err = 116u;
+        } else {
+            if (indexed_child(tab_node, page_sel, &page_node) != 1 || !page_node ||
+                (tab_sel != 7u && rd32(page_node, 0u) != expected_node)) {
+                s->last_err = 116u;
+                return;
+            }
+            rows = rd32(page_node, 8u);
+            if (tab_sel != 7u || pages != 1u || (rows && rows == rd32(menu, 0x1ecu)))
+                break;
+            s->last_err = 199u;
+        }
+
+        /* The virtual header can outlive the redraw that displayed it.
+         * Reconcile once via the owner, never force a row hit or replay OK. */
+        if (attempt || tab_sel != 7u || pages != 1u || rd32(tab_node, 0u) == expected_node)
+            return;
+        sync_refresh(s, menu);
+        if (rd32(menu, 0x186acu) != root || rd32(menu, 0x1e0u) != 2u ||
+            rd8(menu + 0xfb20u, 0x648eu) || selected_index(root, &tab_sel) != 1 || tab_sel != 7u)
+            return;
+        s->last_err = 0;
+    }
+    if (rows > MT_MAX_ROWS) {
+        rows = MT_MAX_ROWS;
+    }
+    if (selected_index(page_node, &row_sel) != 1 || row_sel < 1u || row_sel > rows) {
+        row_sel = 0u; /* no row currently highlighted/selected */
+    }
+    if (row_sel > 0u && rd32(menu, 0x1f8u) != row_sel - 1u) {
+        *(volatile uint32_t *)(menu + 0x1f8u) = row_sel - 1u;
+    }
+
+    /* The custom header advertises two positions on a single row owner.
+     * Navigate through the same key path so the destination rows are built. */
+    if (tab_sel == 7u && pages == 1u && rd32(menu, 0x1e8u) == 2u) {
+        unsigned current = rd32(menu, 0x1f4u);
+        for (unsigned p = 1; p <= 2; ++p) {
+            if (!is_hit(menu + 0x166b4u + (p - 1) * 0x220u, &pt))
+                continue;
+            if (p != current && current >= 1 && current <= 2) {
+                wr8(menu, 0x1d8u, 0);
+                push_key_click(s, p == 2 ? MT_EVT_KEY_RIGHT : MT_EVT_KEY_LEFT);
+            }
+            record_event(s, MT_ACT_PAGE, p, x, y, tab_sel, current, row_sel);
+            return;
+        }
+        pages = 0; /* Both virtual dots have already been tested. */
+    }
+    for (unsigned p = 0; p < pages; p++) {
+        if (is_hit(menu + 0x166b4u + p * 0x220u, &pt)) {
+            if (p + 1u != page_sel) {
+                if (set_selected_index(tab_node, p + 1u) == 1) {
+                    sync_refresh(s, menu);
+                } else {
+                    s->last_err = 2u;
+                }
+            }
+            record_event(s, MT_ACT_PAGE, p + 1u, x, y, tab_sel, page_sel, row_sel);
+            return;
+        }
+    }
+
+    for (unsigned r = 0; r < rows; r++) {
+        if (is_hit(menu + 0x9350u + r * 0x1118u, &pt)) {
+            if (r + 1u != row_sel) {
+                int sel_ok = (set_selected_index(page_node, r + 1u) == 1);
+                if (!sel_ok && tab_sel == 7u) {
+                    *(volatile uint32_t *)(page_node + 0x18u) = r + 1u;
+                    sel_ok = 1;
+                }
+                if (sel_ok) {
+                    *(volatile uint32_t *)(menu + 0x1f8u) = r;
+                    *(volatile uint32_t *)(menu + 0x1fcu) = r;
+                    *(volatile uint8_t *)(menu + 0x1d8u) = 0;
+                    sync_refresh(s, menu);
+                } else {
+                    s->last_err = 3u;
+                }
+                record_event(s, MT_ACT_ROW_SELECT, r + 1u, x, y, tab_sel, page_sel, row_sel);
+            } else {
+                /* Selection alone never changes the view's input mode.
+                 * Let the same OK gate as the physical key open the row. */
+                *(volatile uint32_t *)(menu + 0x1fcu) = r;
+                wr8(menu, 0x1d8u, 0);
+                push_key_click(s, MT_EVT_KEY_ENTER);
+                record_event(s, MT_ACT_ROW_ENTER, r + 1u, x, y, tab_sel, page_sel, row_sel);
+            }
+            return;
+        }
+    }
+
+    s->last_err = 199u; /* no widget hit at coordinates */
+}
+
+static void push_key_click(volatile struct mt_full_state *s, uint32_t key) {
+    push_async_event(s, key, 4u); /* Key down */
+    push_async_event(s, key, 2u); /* Key up */
+}
+
+static inline long mt_sc3(long n, long a, long b, long c) {
+    register long r0 asm("r0") = a;
+    register long r1 asm("r1") = b;
+    register long r2 asm("r2") = c;
+    register long r7 asm("r7") = n;
+    asm volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r7) : "memory");
+    return r0;
+}
+
+static uint32_t scan_v4_maps(void) {
+    long fd = mt_sc3(5, (long)"/proc/self/maps", 0, 0);
+    if (fd < 0)
+        return 0u;
+    char buf[512];
+    uint32_t line_addr = 0u, found = 0u;
+    int in_addr = 1, match = 0;
+    static const char needle[] = "viewUnified4.so";
+    for (;;) {
+        long n = mt_sc3(3, fd, (long)buf, (long)sizeof(buf));
+        if (n <= 0)
+            break;
+        for (long i = 0; i < n; ++i) {
+            char c = buf[i];
+            if (c == '\n') {
+                if (match == 15) {
+                    found = line_addr;
+                    goto done;
+                }
+                line_addr = 0u;
+                in_addr = 1;
+                match = 0;
+                continue;
+            }
+            if (in_addr) {
+                if (c >= '0' && c <= '9')
+                    line_addr = (line_addr << 4) | (uint32_t)(c - '0');
+                else if (c >= 'a' && c <= 'f')
+                    line_addr = (line_addr << 4) | (uint32_t)(c - 'a' + 10);
+                else if (c >= 'A' && c <= 'F')
+                    line_addr = (line_addr << 4) | (uint32_t)(c - 'A' + 10);
+                else
+                    in_addr = 0;
+            } else if (match < 15) {
+                if (c == needle[match])
+                    ++match;
+                else
+                    match = (c == needle[0]) ? 1 : 0;
+            }
+        }
+    }
+done:
+    mt_sc3(6, fd, 0, 0);
+    return found;
+}
+
+static inline uint32_t get_v4_base(volatile struct mt_full_state *s) {
+    if (!s->view4_base) {
+        uint32_t found = scan_v4_maps();
+        if (found)
+            s->view4_base = found;
+    }
+    return s->view4_base;
+}
+
+static uint32_t find_fn_menu_view(volatile struct mt_full_state *s) {
+    uint32_t v4_base = get_v4_base(s);
+    uint32_t vtv = v4_base + MT_OFFSET_VTV_VIEW_FN;
+    uint32_t sec_vtv = v4_base + MT_OFFSET_VTV_VIEW_FN_SEC;
+
+    /* Resolve against the current view list on every tap. A detached
+     * instance can retain its class signature after the menu closed. */
+    if (!v4_base)
+        return 0u;
+    uint32_t vm = get_view_mgr(s);
+    if (is_valid_ptr(vm)) {
+        int cnt = (int)rd32(vm, 0u);
+        if (cnt > 0 && cnt <= 128) {
+            uint32_t views_arr = rd32(vm, 4u);
+            if (is_valid_ptr(views_arr)) {
+                for (int i = 0; i < cnt; i++) {
+                    uint32_t vwrap = rd32(views_arr, (uint32_t)i * 4u);
+                    if (is_valid_ptr(vwrap)) {
+                        if (rd32(vwrap, 0u) == vtv && rd32(vwrap, 0x28u) == sec_vtv) {
+                            return vwrap;
+                        }
+                        uint32_t inner = rd32(vwrap, 0x18u);
+                        if (is_valid_ptr(inner) && rd32(inner, 0u) == vtv && rd32(inner, 0x28u) == sec_vtv) {
+                            return inner;
+                        }
+                    }
+                }
+            }
+            uint32_t entries = rd32(vm, 0x20u);
+            if (is_valid_ptr(entries)) {
+                for (int i = 0; i < cnt; i++) {
+                    uint32_t ent = entries + (uint32_t)i * 16u;
+                    uint32_t vwrap = rd32(ent, 4u);
+                    if (is_valid_ptr(vwrap)) {
+                        if (rd32(vwrap, 0u) == vtv && rd32(vwrap, 0x28u) == sec_vtv) {
+                            return vwrap;
+                        }
+                        uint32_t inner = rd32(vwrap, 0x18u);
+                        if (is_valid_ptr(inner) && rd32(inner, 0u) == vtv && rd32(inner, 0x28u) == sec_vtv) {
+                            return inner;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return 0u;
+}
+
+static inline void step_fn_action(uint32_t view_fn, int action, void (*fn_action)(uint32_t, int)) {
+    /* Ensure focus mode is active and clear inhibit/busy flags on every step */
+    wr8(view_fn, 0x221u, 1u);
+    wr8(view_fn, 0x3b4u, 0u);
+    wr8(view_fn, 0x230u, 0u);
+    wr8(view_fn, 0x231u, 0u);
+    fn_action(view_fn, action);
+}
+
+static void handle_fn_touch(volatile struct mt_full_state *s, uint32_t mouse) {
+    uint32_t lib = s->lib_base;
+    int16_t x = 0, y = 0;
+    void (*get_pos)(uint32_t, unsigned, int16_t *, int16_t *) = (void *)(lib + MT_OFFSET_GET_POS);
+    get_pos(lib + MT_SYSTEM_ADDR, mouse, &x, &y);
+
+    if (x == 32767 || y == 32767) {
+        s->last_err = 99u;
+        s->press_valid = 0u;
+        return;
+    }
+
+    /* Resolve the released tile, never snap across row/column boundaries.
+     * A tap that started inside the grid cannot dismiss it by drifting up. */
+    if (y < 260 && s->press_y >= 260) {
+        if (s->press_y - y > 25) {
+            s->press_valid = 0;
+            return;  /* A drag out of the grid is neither a tile tap nor dismiss. */
+        }
+        y = 260;
+    }
+    s->press_valid = 0u;
+
+    s->last_x = x;
+    s->last_y = y;
+
+    /* 1. Tap outside Fn menu grid (upper screen area: y < 260) -> CANCEL / DISMISS Fn menu or submenu */
+    if (y < 260) {
+        push_key_click(s, MT_EVT_KEY_FN);
+        record_event(s, MT_ACT_FN_CANCEL, 0u, x, y, 0u, 0u, 0u);
+        s->last_action = MT_ACT_FN_CANCEL;
+        s->last_err = 0u;
+        return;
+    }
+
+    /* 2. Locate ViewFnMenu instance */
+    uint32_t view_fn = find_fn_menu_view(s);
+    if (!view_fn) {
+        s->last_err = 301u; /* ViewFnMenu not found */
+        return;
+    }
+
+    /* 3. Compute target tile index (2 rows of 6 tiles)
+     * Calibrated 6-column widths to ensure full LCD edge coverage:
+     * Col 0: < 110 (extreme left edge down to 0)
+     * Col 1: < 215
+     * Col 2: < 320
+     * Col 3: < 425
+     * Col 4: < 530
+     * Col 5: >= 530 (extreme right edge up to 640+)
+     */
+    int col;
+    if (x < 110) {
+        col = 0;
+    } else if (x < 215) {
+        col = 1;
+    } else if (x < 320) {
+        col = 2;
+    } else if (x < 425) {
+        col = 3;
+    } else if (x < 530) {
+        col = 4;
+    } else {
+        col = 5;
+    }
+
+    int row = (y >= 370) ? 1 : 0;
+    uint32_t target_idx = (uint32_t)(row * 6 + col);
+    if (target_idx > 11u) target_idx = 11u;
+
+    uint32_t cur_idx = rd32(view_fn, 0x17cu);
+    if (cur_idx > 11u) cur_idx = 0u;
+
+    uint32_t v4_base = get_v4_base(s);
+    void (*fn_action)(uint32_t, int) = (void *)(v4_base + MT_OFFSET_FN_ACTION + 1u);
+
+    uint8_t focus_active = (uint8_t)rd8(view_fn, 0x221u);
+
+    if (focus_active && cur_idx == target_idx) {
+        /* Second tap on same tile: open setting dialogue */
+        step_fn_action(view_fn, 4, fn_action); /* Action 4 = DECIDE / ENTER */
+        record_event(s, MT_ACT_FN_ENTER, target_idx, x, y, cur_idx, target_idx, 0u);
+        s->last_action = MT_ACT_FN_ENTER;
+        s->last_target = target_idx;
+        s->last_err = 0u;
+        return;
+    }
+
+    /* If focus is not yet active (menu just opened without D-pad movement), activate it */
+    if (!focus_active) {
+        wr8(view_fn, 0x221u, 1u);
+        wr8(view_fn, 0x3b4u, 0u);
+        void (*show_cursor)(uint32_t) = (void *)(v4_base + MT_OFFSET_FN_SHOW_CURSOR + 1u);
+        show_cursor(view_fn);
+        void (*update_visual)(uint32_t) = (void *)(v4_base + MT_OFFSET_FN_UPDATE_TILE + 1u);
+        update_visual(view_fn);
+    }
+
+    /* Ring navigation: shortest circular path on 12-tile continuous ring */
+    int diff = (int)target_idx - (int)cur_idx + 12;
+    if (diff >= 12) diff -= 12;
+    if (diff <= 6) {
+        for (int k = 0; k < diff; k++) {
+            step_fn_action(view_fn, 1, fn_action); /* Action 1 = RIGHT (+1) */
+        }
+    } else {
+        int steps = 12 - diff;
+        for (int k = 0; k < steps; k++) {
+            step_fn_action(view_fn, 0, fn_action); /* Action 0 = LEFT (-1) */
+        }
+    }
+
+    uint32_t new_idx = rd32(view_fn, 0x17cu);
+    s->last_target = new_idx;
+    s->last_action = MT_ACT_FN_SELECT;
+    record_event(s, MT_ACT_FN_SELECT, new_idx, x, y, cur_idx, target_idx, 0u);
+    s->last_err = 0u;
+}
+
+uint32_t mt_full_press(void *system, void *message) {
+    volatile struct mt_full_state *s = get_state();
+    if (!s || s->magic != MT_FULL_MAGIC || s->version != MT_FULL_VERSION) {
+        return mt_original_press(system, message);
+    }
+    __sync_fetch_and_add(&s->inflight, 1u);
+    s->press_valid = 0u;
+    uint32_t result = mt_original_press(system, message);
+    if (s->enabled && message) {
+        unsigned mouse = ((const uint8_t *)message)[0x14];
+        if (mouse < 4u) {
+            int16_t px = 0, py = 0;
+            void (*get_pos)(uint32_t, unsigned, int16_t *, int16_t *) = (void *)(s->lib_base + MT_OFFSET_GET_POS);
+            get_pos(s->lib_base + MT_SYSTEM_ADDR, mouse, &px, &py);
+            if (px != 32767 && py != 32767) {
+                s->press_x = px;
+                s->press_y = py;
+                s->press_mouse = mouse;
+                s->press_fn = !!((int (*)(void))(s->view_base + MT_OFFSET_FN_EXISTENCE))();
+                s->press_valid = 1u;
+            }
+        }
+    }
+    __sync_fetch_and_sub(&s->inflight, 1u);
+    return result;
+}
+
+static uint32_t vm_find_view(volatile struct mt_full_state *s, uint32_t target_vtv) {
+    uint32_t vm = get_view_mgr(s);
+    if (!is_valid_ptr(vm)) return 0u;
+    int cnt = (int)rd32(vm, 0u);
+    if (cnt <= 0 || cnt > 128) return 0u;
+    uint32_t views_arr = rd32(vm, 4u);
+    if (is_valid_ptr(views_arr)) {
+        for (int i = 0; i < cnt; i++) {
+            uint32_t vwrap = rd32(views_arr, (uint32_t)i * 4u);
+            if (!is_valid_ptr(vwrap)) continue;
+            if (rd32(vwrap, 0u) == target_vtv) return vwrap;
+            uint32_t inner = rd32(vwrap, 0x18u);
+            if (is_valid_ptr(inner) && rd32(inner, 0u) == target_vtv) return inner;
+        }
+    }
+    uint32_t entries = rd32(vm, 0x20u);
+    if (is_valid_ptr(entries)) {
+        for (int i = 0; i < cnt; i++) {
+            uint32_t vwrap = rd32(entries + (uint32_t)i * 16u, 4u);
+            if (!is_valid_ptr(vwrap)) continue;
+            if (rd32(vwrap, 0u) == target_vtv) return vwrap;
+            uint32_t inner = rd32(vwrap, 0x18u);
+            if (is_valid_ptr(inner) && rd32(inner, 0u) == target_vtv) return inner;
+        }
+    }
+    return 0u;
+}
+
+static int vm_has_view(volatile struct mt_full_state *s, uint32_t target_vtv) {
+    return vm_find_view(s, target_vtv) != 0u;
+}
+
+static void handle_playback_swipe(volatile struct mt_full_state *s, uint32_t mouse) {
+    if (!s->press_valid) return;
+    int has_single = vm_has_view(s, s->view_base + MT_OFFSET_VTV_SINGLE_PB);
+    int has_zoom = vm_has_view(s, s->view_base + MT_OFFSET_VTV_ZOOM_PB);
+    int16_t x = 0, y = 0;
+    void (*get_pos)(uint32_t, unsigned, int16_t *, int16_t *) = (void *)(s->lib_base + MT_OFFSET_GET_POS);
+    get_pos(s->lib_base + MT_SYSTEM_ADDR, mouse, &x, &y);
+    int dx = (int)x - (int)s->press_x;
+    int dy = (int)y - (int)s->press_y;
+    s->press_valid = 0u;
+    if (!has_single || has_zoom) return;
+    if (x == 32767 || y == 32767) return;
+    if (iabs(dx) >= 48 && iabs(dx) > 2 * iabs(dy)) {
+        push_key_click(s, dx < 0 ? MT_EVT_KEY_LEFT : MT_EVT_KEY_RIGHT);
+        record_event(s, MT_ACT_SWIPE_PAGE, dx < 0 ? 3u : 4u, x, y, 0u, 0u, 0u);
+    }
+}
+
+static int is_menu_active(volatile struct mt_full_state *s) {
+    uint32_t sm = vm_find_view(s, s->view_base + MT_OFFSET_VTV_SETTING_MENU);
+    return sm && rd32(sm, 4u) != 0u;
+}
+
+uint32_t mt_full_release(void *system, void *message) {
+    volatile struct mt_full_state *s = get_state();
+    if (!s || s->magic != MT_FULL_MAGIC || s->version != MT_FULL_VERSION) {
+        return mt_original_release(system, message);
+    }
+    __sync_fetch_and_add(&s->inflight, 1u);
+    uint32_t result = mt_original_release(system, message);
+    if (s->enabled && message) {
+        unsigned mouse = ((const uint8_t *)message)[0x14];
+        if (mouse < 4u) {
+            int (*get_fn_active)(void) = (void *)(s->view_base + MT_OFFSET_FN_EXISTENCE);
+            unsigned fn = !!get_fn_active();
+            if (!s->press_valid || mouse != s->press_mouse || fn != s->press_fn) {
+                s->press_valid = 0;
+                s->last_err = 97;
+            } else if (fn) {
+                handle_fn_touch(s, mouse);
+            } else {
+                uint32_t saved_pv = s->press_valid;
+                s->last_err = 0u;
+                handle_menu_touch(s, mouse);
+                if (s->last_err >= 101u && s->last_err <= 107u) {
+                    s->press_valid = saved_pv;
+                    handle_playback_swipe(s, mouse);
+                }
+            }
+        } else {
+            s->press_valid = 0;
+            s->last_err = 98u; /* mouse index >= 4 */
+        }
+    } else {
+        s->press_valid = 0;
+    }
+    __sync_fetch_and_sub(&s->inflight, 1u);
+    return result;
+}
+
+int zvt_prepare(ZvtState *raw_state, const ZvtHost *host, const char *config, uint32_t bytes)
+{
+    if (!raw_state || !host || host->abi != ZVT_ABI || host->bytes < sizeof(*host) ||
+        !host->ui_ready || !host->libobj || !host->context)
+        return -1;
+    const uint32_t *bases = (const uint32_t *)host->context;
+    if (!bases[0] || !bases[1])
+        return -1;
+    volatile struct mt_full_state *s = (volatile struct mt_full_state *)raw_state;
+    s->magic = MT_FULL_MAGIC;
+    s->version = MT_FULL_VERSION;
+    s->enabled = s->press_valid = 0;
+    s->live_menu = (uint32_t)(uintptr_t)host->main_menu;
+    static const char opt_in[] = "menu_touch=1\n";
+    if (!config || bytes != sizeof(opt_in) - 1u)
+        return 0;
+    for (unsigned i = 0; i < bytes; ++i)
+        if (config[i] != opt_in[i])
+            return 0;
+    s->enabled = 2u;
+    s->capacity = MT_EVENT_CAP;
+    s->lib_base = (uint32_t)(uintptr_t)host->libobj;
+    s->view_base = bases[0];
+    s->caution_base = bases[1];
+    s->reserved = 0;
+    s->view4_base = 0u;
+    return 1;
+}
+
+uint32_t zvt_press(void *system, void *message) { return mt_full_press(system, message); }
+uint32_t zvt_release(void *system, void *message) { return mt_full_release(system, message); }

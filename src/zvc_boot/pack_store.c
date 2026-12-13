@@ -395,7 +395,10 @@ static void touch_adjustment(AdjustmentStore *store, u32 index, LookAdjustment e
 
 static void remember_slot(AdjustmentStore *store, const LvState *state, u32 slot)
 {
-    LookAdjustment entry = {state->look_crc[slot], state->adjust[slot], state->sharpness[slot], 0};
+    LookAdjustment entry = {
+        state->look_crc[slot],
+        state->adjust[slot], state->sharpness[slot], 0
+    };
     touch_adjustment(store, adjustment_index(store, entry.crc), entry);
 }
 
@@ -443,6 +446,15 @@ int zvc_restore_adjustments(LvState *state, u32 legacy_matches, int touch)
     for (u32 slot = 1; slot < state->num_slots; slot++) {
         u32 crc = state->look_crc[slot];
         u32 index = adjustment_index(&store, crc);
+        /* Older 128-entry files use the recipe CRC directly. Some 256-entry
+         * builds used a pack-specific key. Promote it on first matching load. */
+        if (index == store.count && status == sizeof(store)) {
+            index = adjustment_index(&store, state->pack_fingerprint ^ crc);
+            if (index < store.count) {
+                store.records[index].crc = crc;
+                dirty = 1;
+            }
+        }
         if (index < store.count) {
             LookAdjustment item = store.records[index];
             state->adjust[slot] = item.adjust;
@@ -562,45 +574,6 @@ void zvc_remember_pack_switch(const LvState *previous, const LvState *next)
         save_pack_selections(&store);
 }
 
-void zvc_forget_pack_state(const uint8_t *pack_bytes)
-{
-    u32 fingerprint = zvc_bundle_fingerprint(pack_bytes);
-    PackSelections sel;
-    load_pack_selections(&sel);
-    u32 idx = pack_selection_index(&sel, fingerprint);
-    if (idx < sel.count) {
-        for (u32 i = idx; i + 1 < sel.count; i++)
-            sel.records[i] = sel.records[i + 1];
-        sel.count--;
-        sel.records[sel.count] = (PackSelection){0, 0};
-        save_pack_selections(&sel);
-    }
-
-    u32 count = zvc_le32(pack_bytes + 12);
-    u32 stride = zvc_le32(pack_bytes + 16);
-    if (count == 0 || count >= NUM_SLOTS || stride < 8)
-        return;
-    AdjustmentStore adj;
-    int status = load_adjustments(&adj);
-    if (status < 0)
-        return;
-    if (status == ADJ_LEGACY_SIZE)
-        adj.records[ADJ_LEGACY_LIMIT].crc = 0;
-    int adj_dirty = 0;
-    for (u32 i = 0; i < count; i++) {
-        u32 look_crc = zvc_le32(pack_bytes + BUNDLE_HEADER + i * stride + stride - 4);
-        u32 pos = adjustment_index(&adj, look_crc);
-        if (pos < adj.count) {
-            for (u32 j = pos; j + 1 < adj.count; j++)
-                adj.records[j] = adj.records[j + 1];
-            adj.count--;
-            adj.records[adj.count] = (LookAdjustment){0};
-            adj_dirty = 1;
-        }
-    }
-    if (adj_dirty)
-        save_adjustments(&adj);
-}
 #endif
 
 void zvc_config_from_view(ZvcConfigState *cfg, const LvState *state, u32 selected)

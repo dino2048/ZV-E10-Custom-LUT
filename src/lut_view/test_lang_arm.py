@@ -51,6 +51,13 @@ int test_main(void)
         {ZVC_TXT_IMPORTED_FULL, {"已导入 %u 个，机内已满18个",
                                 "已匯入 %u 個，機內已滿18個", "Imported %u; storage full (18)"}},
         {ZVC_TXT_DELETED, {"已删除滤镜包", "已刪除濾鏡包", "Pack deleted"}},
+        {ZVC_TXT_LCD, {"屏幕校色", "螢幕校色", "LCD Calibration"}},
+        {ZVC_TXT_LCD_EDIT, {"自定义校色", "自訂校色", "Custom Calibration"}},
+        {ZVC_TXT_LCD_PRESET, {"应用预设", "套用預設", "Apply Preset"}},
+        {ZVC_TXT_LCD_SYNC, {"同步到全部亮度", "同步到所有亮度", "Sync All Brightness"}},
+        {ZVC_TXT_LCD_RESET, {"重置校色", "重設校色", "Reset Calibration"}},
+        {ZVC_TXT_LCD_SUNNY, {"晴朗天气", "晴朗天氣", "Sunny Weather"}},
+        {ZVC_TXT_LCD_GAMMA, {"伽马", "伽瑪", "Gamma"}},
         {ZVC_TXT_NO_BUNDLE, {"未找到可导入的 24 项滤镜包",
                              "未找到可匯入的 24 項濾鏡包", "No 24-coef bundle found"}},
     };
@@ -111,7 +118,7 @@ def test():
         assert u.reg_read(UC_ARM_REG_PC) == RETURN_PC
         result = u.reg_read(UC_ARM_REG_R0)
         assert result == 0, f'language picker case {result} failed'
-    print('PASS: LUT, pack management and SD menu strings for zh-CN, zh-TW and English')
+    print('PASS: LUT, pack management, SD import and LCD strings for zh-CN, zh-TW and English')
 
 
 if __name__ == '__main__':

@@ -6,10 +6,16 @@
  */
 #include <stdint.h>
 #include "lv_state.h"
+#include "../zvc_boot/flight_diag.h"
+#include "lcd_ui.h"
+#ifdef ZVC_LCD_ICONS
+#include "../lcd_icons/zvi_belt.h"
+#endif
 #include "zvc_lang.h"
 #include "../zvc_boot/zvc_guard.h"
 #include "../zvc_boot/sd_update.h"
 #include "../zvc_boot/pack_store.h"
+#include "../zvc_boot/lcd_cal.h"
 
 #define NAME_TITLE    0x0204E0DEu  /* 原厂: 自定义 / Custom (原 0x0204E95B 为空槽) */
 #define STOCK_TITLE   0x0204E0E7u  /* 创意风格 */
@@ -38,6 +44,7 @@
 #define WID_BG_FRAME1 0x3E08B7C1u  /* Bottom bar 1-row border frame 1 */
 #define WID_BG_FRAME2 0x654CB9E6u  /* Bottom bar 1-row border frame 2 */
 #define WID_ADJ_LBL   0xF317DD02u
+#define WID_VIEW_TITLE 0xF3F34818u
 #define WID_NAME_LBL  0xB93B403Bu  /* Middle-left Look name PAS_LabelCustom */
 #define WID_NAME_LBL2 0x01AB1A80u  /* Upper name PAS_LabelCustom */
 
@@ -67,6 +74,15 @@
 #define lv_fn_set_scale (zvc_ui_binding.libobj_base + 0x613765u)
 
 LvState g_lv;
+enum { LCD_TILE_COUNT = 6 };
+static struct {
+    int active;
+    int icons_pending;
+    unsigned focus;
+    ZvcLcdSettings draft;
+    ZvcLcdUiEntry entry;
+    _Alignas(8) uint8_t rendering[LCD_UI_STATE_BYTES];
+} lcd_editor;
 
 static int ensure_rw(void *p) {
     register u32 r0 __asm__("r0") = ((u32)p) & ~0xFFFu;
@@ -318,6 +334,7 @@ static void render_adjustments(u32 view_obj, u32 focus_slot) {
         if (vc < -5) vc = -5;
         if (vc > 5) vc = 5;
         set_val(w, vc);
+        ((fn_set_t)(vb + 0x8BFC21u))(w, 1);
         i32 is_hi = (focus_slot == (i + 1u)) ? 1 : 0;
         if (i == 2u || i == 5u) set_hi2(w, is_hi); /* WID_BOX5 (i=2) & WID_BOX2 (i=5) */
         else set_hi01(w, is_hi);
@@ -376,7 +393,7 @@ static const uint8_t row_fields[] = {0, 3, 4, 6, 8};
 static void patch_names_custom(void) {
     if (g_lv.names_saved) return;
     u32 vb = *(volatile u32 *)&lv_view_base;
-    u32 nslots = g_lv.num_slots;
+    u32 nslots = lcd_editor.active ? ZVC_LCD_LEVELS : g_lv.num_slots;
     g_lv.names_saved = nslots;
     volatile u32 *row = (volatile u32 *)(vb + 0xDA62DCu);
     for (u32 i = 0; i < nslots; i++, row += 10u) {
@@ -388,7 +405,13 @@ static void patch_names_custom(void) {
         *child_count = 0;
         row[0] = 0;
         u32 r3 = 0x0204E9B7u, r4 = 0x0205C8BEu, r6 = 0x20Bu, r8 = 0x0205C863u;
-        if (i == 0u) {
+        if (lcd_editor.active) {
+            /* Keep the native icon for each of the six belt positions. */
+            r3 = g_lv.orig_rows[i][1];
+            r4 = g_lv.orig_rows[i][2];
+            r6 = g_lv.orig_rows[i][3];
+            r8 = g_lv.orig_rows[i][4];
+        } else if (i == 0u) {
             r3 = 0x0204E970u; /* 关闭 */
         } else if (zvc_id_equal(g_lv.look_ids[i], "zv1m2-pt")) {
             r3 = 0x0204E0EAu; r4 = 0x0205C8C4u; r6 = 0x211u; r8 = 0x0205C869u;
@@ -416,20 +439,87 @@ __attribute__((noinline)) static void restore_names_stock(void) {
     g_lv.names_saved = 0u;
 }
 
+static struct {
+    u32 label, resid, size[2];
+} lut_title;
+
+static u32 find_lut_title(u32 name_lbl) {
+    u32 lib = zvc_ui_binding.libobj_base;
+    u32 (*parent)(u32) = (void *)(lib + 0x613A2Du);
+    u32 (*child)(u32) = (void *)(lib + 0x613A9Du);
+    u32 (*next)(u32) = (void *)(lib + 0x613A6Du);
+    u32 (*visible)(u32) = (void *)(lib + 0x6278C5u);
+    u32 (*label_resid)(u32) = (void *)(lib + 0x115723u);
+    void (*project)(u32 *, u32, const u32 *) = (void *)(lib + 0x61359Du);
+    u32 ref = name_lbl + 0x1D8u;
+    const u32 origin[2] = {0, 0};
+    u32 root = name_lbl;
+    for (unsigned i = 0; i < 6; ++i) {
+        u32 upper = parent(root);
+        if (!upper || upper == root) break;
+        root = upper;
+    }
+    u32 pending[12];
+    unsigned depth = 0;
+    u32 widget = child(root);
+    for (unsigned seen = 0; seen < 320 && widget; ++seen) {
+        if (*(const u32 *)widget == *(const u32 *)ref && visible(widget + 0x30)) {
+            u32 resid = label_resid(widget);
+            if (resid == NAME_TITLE || resid == STOCK_TITLE) {
+                u32 xy[2];
+                project(xy, widget, origin);
+                union { u32 bits; float number; } x = {xy[0]}, y = {xy[1]};
+                if (x.number >= 85.0f && x.number < 400.0f && y.number >= 0.0f && y.number < 105.0f)
+                    return widget;
+            }
+        }
+        u32 sibling = next(widget);
+        u32 first = depth < sizeof(pending) / sizeof(*pending) ? child(widget) : 0;
+        if (first) {
+            pending[depth++] = sibling;
+            widget = first;
+        } else {
+            widget = sibling;
+            while (!widget && depth)
+                widget = pending[--depth];
+        }
+    }
+    return 0;
+}
+
 static void apply_dynamic_look_name(u32 view_obj, u32 sel) {
-    if (sel == 0u || sel >= NUM_SLOTS || g_lv.look_names[sel][0] == 0) return;
     u32 vb = *(volatile u32 *)&lv_view_base;
     typedef u32 (*fn_getw_t)(u32, u32);
     typedef u32 (*fn_cast_t)(u32);
+    typedef void (*fn_dir_t)(u32, const char *);
     fn_getw_t getw = (fn_getw_t)(vb + 0x186DB0u);
     fn_cast_t cast_lbl = (fn_cast_t)(vb + 0x18DB58u);
+    fn_dir_t set_dir = (fn_dir_t)lv_fn_label_set_text_direct;
     u32 spare = strength_label_id(view_obj);
     u32 name_lbl = cast_lbl(getw(view_obj, spare == WID_NAME_LBL ? WID_NAME_LBL2 : WID_NAME_LBL));
-    if (name_lbl) {
-        typedef void (*fn_dir_t)(u32, const char *);
-        fn_dir_t set_dir = (fn_dir_t)lv_fn_label_set_text_direct;
-        if (set_dir) set_dir(name_lbl + 0x1D8u, g_lv.look_names[sel]);
+    if (!lut_title.label && name_lbl) {
+        u32 title = find_lut_title(name_lbl);
+        if (!title) {
+            u32 fallback = cast_lbl(getw(view_obj, WID_VIEW_TITLE));
+            if (fallback) title = fallback + 0x1D8u;
+        }
+        if (title) {
+            lut_title.label = title;
+            lut_title.resid = ((u32 (*)(u32))(zvc_ui_binding.libobj_base + 0x115723u))(title);
+            lut_title.size[0] = *(const u32 *)(title + 0x164u);
+            lut_title.size[1] = *(const u32 *)(title + 0x168u);
+            union { u32 bits; float number; } w = {lut_title.size[0]};
+            if (w.number > 0.0f && w.number < 256.0f) {
+                union { float number; u32 bits; } wide = {256.0f};
+                ((void (*)(u32, u32, u32))(zvc_ui_binding.libobj_base + 0x1161F1u))(title, wide.bits, lut_title.size[1]);
+            }
+        }
     }
+    if (lut_title.label && set_dir)
+        set_dir(lut_title.label, zvc_sd_lang_text(ZVC_TXT_MENU_LUT));
+    if (sel == 0u || sel >= NUM_SLOTS || g_lv.look_names[sel][0] == 0) return;
+    if (name_lbl && set_dir)
+        set_dir(name_lbl + 0x1D8u, g_lv.look_names[sel]);
 }
 
 
@@ -521,11 +611,16 @@ int lv_save_config(u32 sel, const LvState *state)
 
 void lv_settings_value(u32 button, u32 resid, void (*native)(u32, u32))
 {
+    if (!button || !native)
+        return;
     u32 sel = g_lv.saved_sel;
     if (resid == ZVC_DYNAMIC_VALUE_RESID) {
         if (g_lv.active == LV_OPENING) {
             /* The originating menu resumed without the selector claiming it. */
             g_lv.active = LV_IDLE;
+            lcd_editor.active = 0;
+            lcd_editor.icons_pending = 0;
+            zvc_lcd_set_editing(0);
             restore_names_stock();
         }
         if (sel && sel < g_lv.num_slots && lv_sc3(4u, ZVC_FD_STAT, 0u, 1u) > 0)
@@ -609,7 +704,9 @@ static int restore_committed(u32 view_obj, int closing)
 /* Arm the selector before openView, which may synchronously enter it. */
 static int prepare_selector(u32 da_ctx)
 {
-    if (!g_lv.num_slots || g_lv.num_slots > NUM_SLOTS ||
+    if (!da_ctx || !lv_view_base ||
+        (!lcd_editor.active && (!g_lv.num_slots || g_lv.num_slots > NUM_SLOTS ||
+                                g_lv.saved_sel >= g_lv.num_slots)) ||
         ensure_rw((void *)da_ctx) ||
         ensure_rw((void *)(lv_view_base + 0x8CAFB0u)))
         return 0;
@@ -635,11 +732,170 @@ static void open_creative_style(u32 cond, int prepared)
         g_lv.active = LV_OPENING;
 }
 
-void lv_on_cs_custom_key(void)
+int lv_open_lcd(void)
 {
+    if (g_lv.active != LV_IDLE || lcd_editor.active)
+        return -16;
+    zvc_lcd_view_stage(0);
+    lcd_editor.entry = zvc_lcd_ui_reload();
+    for (unsigned i = 0; i < sizeof(lcd_editor.rendering); ++i)
+        lcd_editor.rendering[i] = 0;
+    zvc_copy(&lcd_editor.draft, zvc_lcd_settings(), sizeof(lcd_editor.draft));
+    lcd_editor.draft.active = zvc_lcd_current_level();
+    lcd_editor.active = 1;
+    lcd_editor.icons_pending = 0;
+    lcd_editor.focus = 0;
+    if (!prepare_selector(lv_da_ctx_addr)) {
+        lcd_editor.active = 0;
+        lcd_editor.icons_pending = 0;
+        return -16;
+    }
+    zvc_lcd_set_editing(1);
+    zvc_lcd_view_stage(1);
+    open_creative_style(0, 1);
+    return 0;
+}
+
+static int lcd_ui_read(const char *path, uint8_t *data, u32 bytes)
+{
+    return zvc_read_all(PACK_CALL(5, path, O_NOFOLLOW | O_NONBLOCK, 0), data, bytes);
+}
+
+#ifdef ZVC_LCD_ICONS
+static int lut_icons_pending;
+
+static void lut_icons(u32 view, int exiting)
+{
+    const ZvcLcdUiHost host = {LCD_UI_ABI, sizeof(host), lv_view_base, zvc_ui_binding.libobj_base,
+        zvc_sd_lang_text, zvc_lcd_preview, zvc_lcd_commit, zvc_lcd_current_level,
+        zvc_lcd_view_values, lcd_ui_read};
+    _Static_assert(NUM_SLOTS == 19 && ZVC_LOOK_ID_BYTES == 32, "LUT icon pack ABI");
+    if (exiting) {
+        lut_icons_pending = 0;
+        zvc_lcd_icons_update(&host, view | 1u);
+    } else {
+        lut_icons_pending = g_lv.num_slots > 1u &&
+            !zvc_lcd_icons_first_frame_lut(&host, view, g_lv.pack_fingerprint,
+                                           g_lv.num_slots, g_lv.look_ids);
+    }
+}
+#endif
+
+static void lcd_ui(unsigned operation, u32 view, unsigned argument)
+{
+    const ZvcLcdUiHost host = {LCD_UI_ABI, sizeof(host), lv_view_base, zvc_ui_binding.libobj_base,
+        zvc_sd_lang_text, zvc_lcd_preview, zvc_lcd_commit, zvc_lcd_current_level,
+        zvc_lcd_view_values, lcd_ui_read};
+    const ZvcLcdUiFrame frame = {view, lcd_editor.focus, lcd_editor.draft.active,
+                               lcd_editor.draft.profile[lcd_editor.draft.active].value};
+#ifdef ZVC_LCD_ICONS
+    if (operation == LCD_UI_FIRST_FRAME) {
+        if (!*(const u32 *)lcd_editor.rendering) {
+            lcd_editor.icons_pending = 1;
+            return;
+        }
+        lcd_editor.icons_pending = !zvc_lcd_icons_first_frame(&host, view);
+        return;
+    }
+    if (operation == LCD_UI_RESTORE)
+        zvc_lcd_icons_update(&host, view | 1u);
+#endif
+    if (lcd_editor.entry)
+        lcd_editor.entry(&host, lcd_editor.rendering, &frame, operation, argument);
+#ifdef ZVC_LCD_ICONS
+    if (operation == LCD_UI_LAYOUT && lcd_editor.icons_pending && *(const u32 *)lcd_editor.rendering) {
+        if (zvc_lcd_icons_first_frame(&host, view))
+            lcd_editor.icons_pending = 0;
+    }
+#endif
+}
+
+static void lcd_preview_draft(void)
+{
+    ZvcLcdSettings next;
+    zvc_copy(&next, &lcd_editor.draft, sizeof(next));
+    next.enabled = 1;
+    g_lv.preview_error = zvc_lcd_preview(&next);
+}
+
+static int lcd_action(u32 view, u32 action)
+{
+    u32 base = lv_view_base;
+    u32 util = *(const u32 *)(view + 0x15cu);
+    u32 belt = *(const u32 *)(view + 0x160u);
+    if (action == 0) {
+        zvc_lcd_view_stage(2);
+        ((void (*)(u32, u32, u32))(base + 0x18c1a8u))(util, view + 0x158u, base + 0xda65d4u);
+        for (unsigned i = 0; i < NUM_SLOTS; ++i)
+            ((void (*)(u32, u32, u32))(base + 0x8cd791u))(view, i, i < ZVC_LCD_LEVELS);
+        zvc_lcd_view_stage(3);
+        lcd_ui(LCD_UI_LAYOUT, view, 0);
+        zvc_lcd_view_stage(4);
+#ifdef ZVC_LCD_ICONS
+        lcd_ui(LCD_UI_FIRST_FRAME, view, 0);
+#endif
+        lcd_ui(LCD_UI_LABELS, view, 0);
+    } else if (action == 16 && util && belt) {
+        ((void (*)(u32, u32, u32, u32))(base + 0x18dee0u))(util, belt, 1, 0);
+        u32 level = ((u32 (*)(u32))(base + 0x18ded4u))(util);
+        if (level < ZVC_LCD_LEVELS) {
+            lcd_editor.draft.active = level;
+            lcd_editor.focus = 0;
+            lcd_preview_draft();
+        }
+        ((void (*)(u32, u32))(base + 0x8cc475u))(view, 0);
+        lcd_ui(LCD_UI_LAYOUT, view, 0);
+        lcd_ui(LCD_UI_LABELS, view, 0);
+    } else if (action == 5 || action == 6) {
+        unsigned previous = lcd_editor.focus;
+        if (action == 5 && lcd_editor.focus < ZVC_LCD_CONTROLS)
+            ++lcd_editor.focus;
+        if (action == 6 && lcd_editor.focus)
+            --lcd_editor.focus;
+        if (previous == lcd_editor.focus)
+            return 1;
+        *(volatile u32 *)(view + 0x170u) = lcd_editor.focus ? 1 : 0;
+        if (previous > LCD_TILE_COUNT || lcd_editor.focus > LCD_TILE_COUNT) {
+            lcd_ui(LCD_UI_LAYOUT, view, 0);
+            lcd_ui(LCD_UI_LABELS, view, 0);
+            return 1;
+        }
+        lcd_ui(LCD_UI_FOCUS, view, previous);
+        lcd_ui(LCD_UI_LABELS, view, 0);
+    } else if (action == 7 || action == 8 || action == 11 || action == 12) {
+        if (!lcd_editor.focus)
+            return 0;
+        int8_t *v = &lcd_editor.draft.profile[lcd_editor.draft.active].value[lcd_editor.focus - 1];
+        int previous = *v;
+        int next = previous + (action == 7 || action == 12 ? 1 : -1);
+        if (next >= -30 && next <= 30) {
+            *v = (int8_t)next;
+            lcd_ui(LCD_UI_VALUE, view, (previous == -30 || previous == 30 || next == -30 || next == 30));
+            lcd_preview_draft();
+        }
+    } else if (action == 1 || action == 13) {
+        if (action == 1)
+            lcd_editor.draft.enabled = 1;
+        int rc = action == 1 ? zvc_lcd_commit(&lcd_editor.draft) : zvc_lcd_refresh();
+        if (!rc) {
+            g_lv.confirmed = action == 1 ? 1 : 2;
+            ((void (*)(u32, u32))(base + 0x188d48u))(view, 0x21u);
+        }
+        return 1;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+void lv_on_cs_custom_key(u32 view, u32 id)
+{
+    ZVC_FLIGHT("C1", view, id, g_lv.active, g_lv.shortcut_enabled);
+    (void)view;
+    zvc_lcd_start_after_ui();
     /* Custom keys (C1/Delete/etc. bound to Creative Style) enter ViewBase::openView(0x21).
      * PP/PE and a failed status query leave the native view in charge. */
-    if (g_lv.shortcut_enabled && g_lv.active == LV_IDLE &&
+    if (view && lv_view_base && lv_da_ctx_addr && id == 0x21 && g_lv.shortcut_enabled && g_lv.active == LV_IDLE &&
         lv_sc3(4u, ZVC_FD_STAT, 0u, 1u) == 0 && prepare_selector(lv_da_ctx_addr)) {
         g_lv.active = LV_OPENING;
     }
@@ -667,10 +923,32 @@ int lv_before_enter(u32 menu, u32 leaf_addr, u32 da_ctx) {
 /* Called from ViewCreativeStyle::Action hook (0x8CE9A4).
  * Returns 1 if handled (skip stock Action), 0 to run stock Action. */
 int lv_on_action(u32 view_obj, u32 action_id) {
+    if (!lv_view_base || view_obj < 0x10000u || (view_obj & 3u))
+        return 0;
+    if (action_id == 0u || action_id == 1u || action_id == 2u)
+        ZVC_FLIGHT("LV_ACT", view_obj, action_id, g_lv.active, lcd_editor.active);
     if (action_id == 0u && g_lv.active >= LV_OPENING)
         g_lv.active = LV_ACTIVE;
     if (g_lv.active != LV_ACTIVE)
         return 0;
+    if (action_id == 0u || action_id == 16u) {
+        u32 util = *(volatile u32 *)(view_obj + 0x15cu);
+        if (util < 0x10000u || (util & 3u))
+            return 1;
+        if (action_id == 16u) {
+            u32 belt = *(volatile u32 *)(view_obj + 0x160u);
+            if (belt < 0x10000u || (belt & 3u))
+                return 1;
+#ifdef ZVC_LCD_ICONS
+            /* Cursor movement can arrive before the first valid grid. */
+            if ((lcd_editor.active ? lcd_editor.icons_pending : lut_icons_pending) &&
+                !zvi_find_belt(lv_view_base, view_obj))
+                return 1;
+#endif
+        }
+    }
+    if (lcd_editor.active)
+        return lcd_action(view_obj, action_id);
     u32 vb = *(volatile u32 *)&lv_view_base;
 
     if (action_id == 0u) {
@@ -681,6 +959,10 @@ int lv_on_action(u32 view_obj, u32 action_id) {
         void (*set_vis)(u32, u32, u32) = (void (*)(u32, u32, u32))(vb + 0x8CD790u + 1u);
         u32 nslots = g_lv.num_slots;
         for (u32 i = 0; i < NUM_SLOTS; i++) set_vis(view_obj, i, (i < nslots) ? 1u : 0u);
+#ifdef ZVC_LCD_ICONS
+        lut_icons(view_obj, 0);
+#endif
+        apply_dynamic_look_name(view_obj, g_lv.saved_sel);
         return 1;
     }
 
@@ -701,6 +983,10 @@ int lv_on_action(u32 view_obj, u32 action_id) {
             } else {
                 g_lv.preview_error = refresh_preview(view_obj, g_lv.sharpness[mid]);
             }
+#ifdef ZVC_LCD_ICONS
+            if (lut_icons_pending)
+                lut_icons(view_obj, 0);
+#endif
             ((void (*)(u32, u32))(vb + 0x8CC475u))(view_obj, 0u);
             apply_dynamic_look_name(view_obj, mid);
             g_lv.preview_sel = mid;
@@ -793,28 +1079,53 @@ int lv_on_action(u32 view_obj, u32 action_id) {
  * Returns >= 0 (visible menu ID) when active to decouple initial cursor from
  * stock Creative Style; returns -1 when inactive so stock runs untouched. */
 i32 lv_on_cursor(u32 view_obj) {
+    if (!lv_view_base || view_obj < 0x10000u || (view_obj & 3u))
+        return -1;
     if (g_lv.active >= LV_OPENING)
         g_lv.active = LV_ACTIVE;
     if (g_lv.active != LV_ACTIVE)
         return -1;
     u32 vb = *(volatile u32 *)&lv_view_base;
     u32 util = *(volatile u32 *)(view_obj + 0x15Cu);
-    if (util) {
+    if (util >= 0x10000u && !(util & 3u)) {
         ((void (*)(u32, u32))(vb + 0x18D108u))(util, 0x61u);
     }
-    return (i32)(g_lv.saved_sel < g_lv.num_slots ? g_lv.saved_sel : 0);
+    return lcd_editor.active ? lcd_editor.draft.active :
+           (i32)(g_lv.saved_sel < g_lv.num_slots ? g_lv.saved_sel : 0);
 }
 
 /* Called from ViewCreativeStyle::Exit hook (0x8CD3F0). */
 void lv_on_exit(u32 view_obj) {
+    if (!lv_view_base || view_obj < 0x10000u || (view_obj & 3u))
+        return;
+    ZVC_FLIGHT("LV_EXT", view_obj, g_lv.active, lcd_editor.active, g_lv.confirmed);
     if (g_lv.active != LV_ACTIVE) return;
 
     /* S1 can close the view without an Action. If saving fails after
      * the view is already closing, discard the session's edits. */
-    if (!g_lv.confirmed && commit_preview()) {
-        i32 error = g_lv.last_error;
-        restore_committed(view_obj, 1);
-        g_lv.last_error = error;
+    if (lcd_editor.active) {
+        if (!g_lv.confirmed && zvc_lcd_commit(&lcd_editor.draft))
+            zvc_lcd_refresh();
+        lcd_ui(LCD_UI_RESTORE, view_obj, g_lv.confirmed == 1u);
+        lcd_editor.active = 0;
+        lcd_editor.icons_pending = 0;
+        zvc_lcd_set_editing(0);
+    } else {
+#ifdef ZVC_LCD_ICONS
+        lut_icons(view_obj, 1);
+#endif
+        if (!g_lv.confirmed && commit_preview()) {
+            i32 error = g_lv.last_error;
+            restore_committed(view_obj, 1);
+            g_lv.last_error = error;
+        }
+    }
+    if (lut_title.label) {
+        if (*(const u32 *)(lut_title.label + 0x164u) != lut_title.size[0])
+            ((void (*)(u32, u32, u32))(zvc_ui_binding.libobj_base + 0x1161F1u))(lut_title.label, lut_title.size[0], lut_title.size[1]);
+        if (lut_title.resid != 0xFFFFFFFFu)
+            ((void (*)(u32, u32))(zvc_ui_binding.libobj_base + 0x1157D3u))(lut_title.label, lut_title.resid);
+        lut_title.label = 0;
     }
     restore_strength_widget();
     restore_names_stock();

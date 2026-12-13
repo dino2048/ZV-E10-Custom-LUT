@@ -5,8 +5,8 @@ from pathlib import Path
 import sys
 
 from camera_install import (
-    Camera, CameraError, DEVICE_DIR, DISABLED, FILES, LOCK, PRELOAD,
-    SUPPORTED_SESSIONS, UnknownResult, parser,
+    Camera, CameraError, DEVICE_DIR, DISABLED, FILES, LOCK, OPTIONAL_IMAGES,
+    PRELOAD, SUPPORTED_SESSIONS, UnknownResult, parser,
 )
 
 
@@ -53,9 +53,10 @@ def collect_diagnostics(camera):
         },
         "lsmod_zvc": lsmod_zvc,
         "boot_log": _safe_shell(camera, "cat /tmp/zvc_boot.log"),
+        "menu_touch_cfg": _safe_shell(camera, f"cat {DEVICE_DIR}/menu_touch.cfg"),
         "warmboot_dmesg": _safe_shell(camera, "busybox dmesg | busybox grep -i -E 'WARMBOOT|liro resume' || true"),
     }
-    for name in (*FILES, "zvc.cfg"):
+    for name in (*FILES, *OPTIONAL_IMAGES, "zvc.cfg"):
         path = f"{DEVICE_DIR}/{name}"
         report["md5"][name] = _safe_shell(camera, f"busybox md5sum {path}")
     return report

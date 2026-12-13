@@ -1,6 +1,8 @@
 /* Runs on the same UI thread as the existing custom LUT actions. */
 #include "sd_update.h"
 #include "pack_store.h"
+#include "lcd_cal.h"
+#include "menu_touch_loader.h"
 #include "../lut_view/zvc_lang.h"
 
 #define CALL PACK_CALL
@@ -100,7 +102,7 @@ static long pread_at(long fd, void *buf, u32 len, uint64_t off)
 
 typedef char PackName[NAME_BYTES];
 static PackName initial_names[ZVC_PACK_LIMIT];
-static PackName *names = initial_names;
+static PackName *names;
 static u32 name_capacity = ZVC_PACK_LIMIT, pack_count;
 static char current_name[NAME_BYTES];
 static int current_name_loaded;
@@ -572,7 +574,7 @@ static int import_pack(long dir, const char *name, u32 *count, int make_active)
     return rc;
 }
 
-/* Use the existing level-two popup only for the custom-key switch. */
+/* Native level-two radio buttons for the Custom LUT switches. */
 typedef struct MenuNode {
     uintptr_t *vtable;
     struct MenuNode **children;
@@ -586,6 +588,21 @@ _Static_assert(sizeof(MenuNode) == 0x28, "DA node ABI");
 
 static uintptr_t shortcut_vtable[72], shortcut_option_vtable[72];
 static MenuNode shortcut_items[2], shortcut_marker, *shortcut_children[2];
+typedef struct {
+    MenuNode row, items[2], marker, *children[2];
+} LcdRadio;
+static LcdRadio lcd_switch, lcd_reset, touch_switch;
+
+static void lcd_radio_confirmed(u32 view, LcdRadio *radio, const MenuNode *item);
+
+static LcdRadio *lcd_radio(const MenuNode *row)
+{
+    if (row == &lcd_switch.row)
+        return &lcd_switch;
+    if (row == &touch_switch.row)
+        return &touch_switch;
+    return row == &lcd_reset.row ? &lcd_reset : 0;
+}
 
 static int child_int(MenuNode *row, i32 index, i32 prop, i32 *out)
 {
@@ -605,8 +622,8 @@ static int shortcut_child_resid(MenuNode *row, i32 index, i32 prop, u32 *out)
 
 static int shortcut_current_marker(MenuNode *row, MenuNode **out)
 {
-    (void)row;
-    *out = &shortcut_marker;
+    LcdRadio *radio = lcd_radio(row);
+    *out = radio ? &radio->marker : &shortcut_marker;
     return 1;
 }
 
@@ -630,18 +647,34 @@ static int shortcut_row_resid(MenuNode *row, i32 prop, u32 *out)
 
 static int shortcut_option_resid(MenuNode *item, i32 prop, u32 *out)
 {
-    if (item == &shortcut_marker && (prop == 0 || prop == 2)) {
+    if (item == &lcd_switch.marker && (prop == 0 || prop == 2)) {
+        *out = zvc_lcd_settings()->enabled ? ZVC_SWITCH_ON_RESID : ZVC_SWITCH_OFF_RESID;
+        return 1;
+    }
+    if ((item == &shortcut_marker || item == &lcd_reset.marker) && (prop == 0 || prop == 2)) {
         *out = ZVC_SHORTCUT_VALUE_RESID;
         return 1;
     }
     return shortcut_child_resid(item->parent, (i32)item->index, prop, out);
 }
 
-static void sync_shortcut_popup(MenuNode *row)
+static void sync_switch_popup(MenuNode *row, u32 enabled)
 {
-    row->selected = g_lv.shortcut_enabled + 1u;
+    row->selected = enabled + 1u;
     for (u32 i = 0; i < 2; i++)
-        row->children[i]->state = i == g_lv.shortcut_enabled ? 2u : 1u;
+        row->children[i]->state = i == enabled ? 2u : 1u;
+}
+
+static void init_switch_popup(MenuNode *row, MenuNode *page, u32 index,
+                              MenuNode *items, MenuNode **children, u32 enabled)
+{
+    *row = (MenuNode){shortcut_vtable, children, 2, page->props, page, 4, 1, index, index, 1};
+    for (u32 i = 0; i < 2; i++) {
+        u32 option = i + 1;
+        items[i] = (MenuNode){shortcut_option_vtable, 0, 0, page->props, row, 5, 1, option, option, 1};
+        children[i] = &items[i];
+    }
+    sync_switch_popup(row, enabled);
 }
 
 void zvc_sd_shortcut_init(MenuNode *row, MenuNode *page)
@@ -654,22 +687,23 @@ void zvc_sd_shortcut_init(MenuNode *row, MenuNode *page)
     shortcut_vtable[32] = (uintptr_t)shortcut_row_resid;
     shortcut_vtable[34] = (uintptr_t)shortcut_child_resid;
     shortcut_option_vtable[32] = (uintptr_t)shortcut_option_resid;
-    *row = (MenuNode){shortcut_vtable, shortcut_children, 2, page->props, page, 4, 1, 4, 4, 1};
     shortcut_marker = (MenuNode){shortcut_option_vtable, 0, 0, page->props, row, 5, 1, 0, 0, 1};
-    for (u32 i = 0; i < 2; i++) {
-        u32 index = i + 1;
-        shortcut_items[i] = (MenuNode){shortcut_option_vtable, 0, 0, page->props, row, 5, 1, index, index, 1};
-        shortcut_children[i] = &shortcut_items[i];
-    }
-    sync_shortcut_popup(row);
+    init_switch_popup(row, page, 4, shortcut_items, shortcut_children, g_lv.shortcut_enabled);
 }
 
 int zvc_sd_enter(u32 menu, u32 leaf, u32 ctx)
 {
     const ZvcUiBinding *b = &zvc_ui_binding;
     if (ctx == b->da_ctx) {
+        LcdRadio *radio = lcd_radio((MenuNode *)leaf);
+        if (radio) {
+            u32 state = radio == &lcd_switch ? zvc_lcd_settings()->enabled :
+                        radio == &touch_switch ? (u32)zvc_menu_touch_enabled() : 0;
+            sync_switch_popup(&radio->row, state);
+            return -1;
+        }
         if (leaf == b->shortcut_row) {
-            sync_shortcut_popup((MenuNode *)leaf);
+            sync_switch_popup((MenuNode *)leaf, g_lv.shortcut_enabled);
             return -1;
         }
         if (leaf == b->sd_row || leaf == b->manage_row)
@@ -687,7 +721,20 @@ void zvc_sd_draw(u32 popup, u32 label, const u32 *resid)
 {
     const ZvcUiBinding *b = &zvc_ui_binding;
     ((void (*)(u32, u32, const u32 *))(b->view_base + 0x88CDC5u))(popup, label, resid);
-    if (b->shortcut_row && *(const u32 *)(popup + 0x6490u) == b->shortcut_row) {
+    u32 row = *(const u32 *)(popup + 0x6490u);
+    LcdRadio *radio = lcd_radio((MenuNode *)row);
+    if (radio) {
+        int reset = radio == &lcd_reset;
+        u32 title = reset ? ZVC_TXT_LCD_RESET :
+                    radio == &touch_switch ? ZVC_TXT_MENU_TOUCH : ZVC_TXT_LCD;
+        set_text(popup + 0x60D8u, zvc_sd_lang_text(title));
+        if (*resid == ZVC_SWITCH_OFF_RESID || *resid == ZVC_SWITCH_ON_RESID) {
+            u32 text = *resid == ZVC_SWITCH_ON_RESID ?
+                       (reset ? ZVC_TXT_LCD_CONFIRM : ZVC_TXT_LCD_ON) :
+                       (reset ? ZVC_TXT_CANCEL : ZVC_TXT_LCD_OFF);
+            set_text(label, zvc_sd_lang_text(text));
+        }
+    } else if (b->shortcut_row && row == b->shortcut_row) {
         set_text(popup + 0x60D8u, zvc_sd_lang_text(ZVC_TXT_LUT_SHORTCUT));
         if (*resid == ZVC_SWITCH_ON_RESID)
             set_text(label, zvc_sd_lang_text(ZVC_TXT_KEY_LUT_ON));
@@ -697,6 +744,11 @@ void zvc_sd_draw(u32 popup, u32 label, const u32 *resid)
 int zvc_sd_confirm(u32 view, MenuNode *row, MenuNode *item)
 {
     const ZvcUiBinding *b = &zvc_ui_binding;
+    LcdRadio *radio = lcd_radio(row);
+    if (radio) {
+        lcd_radio_confirmed(view, radio, item);
+        return 0;
+    }
     if ((u32)row != b->shortcut_row)
         return ((int (*)(u32, MenuNode *, MenuNode *))(b->view_base + 0x301D4Fu))(view, row, item);
     if (item && item->parent == row && item->index >= 1 && item->index <= 2 &&
@@ -710,7 +762,7 @@ int zvc_sd_confirm(u32 view, MenuNode *row, MenuNode *item)
                 g_lv.last_error = rc;
             }
         }
-        sync_shortcut_popup(row);
+        sync_switch_popup(row, g_lv.shortcut_enabled);
     }
     ((void (*)(u32))(b->view_base + 0x2F43F5u))(view);
     return 0;
@@ -741,8 +793,14 @@ int zvc_sd_confirm(u32 view, MenuNode *row, MenuNode *item)
 #define LABEL_HEIGHT 0x168u
 #define MENU_ROWS 6u
 
-enum PackPage { ROOT, MANAGE, IMPORT, DELETE_LIST, DELETE_CONFIRM, NOTICE };
-enum RowAction { PACK, IMPORT_ALL, DELETE, CANCEL, CONFIRM, ACK };
+enum PackPage {
+    ROOT, MANAGE, IMPORT, DELETE_LIST, DELETE_CONFIRM, NOTICE, LCD,
+    LCD_PRESETS, LCD_TARGET, LCD_SYNC
+};
+enum RowAction {
+    PACK, IMPORT_ALL, DELETE, CANCEL, CONFIRM, ACK, LCD_TOGGLE, LCD_EDIT, LCD_OPEN,
+    LCD_PICK_PRESET, LCD_APPLY, LCD_EXECUTE, LCD_RESET, MENU_TOUCH
+};
 
 typedef struct {
     enum PackPage page;
@@ -767,10 +825,15 @@ static struct {
     PackRow rows[MENU_ROWS];
     LabelSize widths[MENU_ROWS];
     u32 widened, row_count, page_count, notice_id, notice_count;
+    u32 lcd_preset;
     char delete_name[NAME_BYTES];
 } browser;
 
 static char count_text[96];
+static u32 restore_lcd, restore_menu, restore_cursor;
+
+static void enter_pages(u32 view, u32 menu, MenuNode *page, enum PackPage entry);
+static void prepare_page(void);
 
 static const char *format_count(u32 id, u32 count)
 {
@@ -813,6 +876,8 @@ static int scan_internal(const char *excluded)
 
 static int scan_page(enum PackPage page)
 {
+    if (!names)
+        names = initial_names;
     pack_count = 0;
     int rc = page == IMPORT ? sd_bundle(0) :
              scan_internal(page == DELETE_LIST ? zvc_current_pack_label() : 0);
@@ -823,24 +888,46 @@ static int scan_page(enum PackPage page)
 
 static MenuNode *pack_page(void)
 {
-    return ((MenuNode *)zvc_ui_binding.manage_row)->parent;
+    MenuNode *manage = (MenuNode *)zvc_ui_binding.manage_row;
+    return manage ? manage->parent : 0;
 }
 
 static MenuNode *menu_root(u32 menu)
 {
-    return *(MenuNode **)(menu + MENU_ROOT);
+    return menu ? *(MenuNode **)(menu + MENU_ROOT) : 0;
 }
 
 static u32 menu_widget(u32 view)
 {
     u32 base = zvc_ui_binding.view_base;
+    if (!view || !base)
+        return 0;
     u32 menu = ((u32 (*)(u32, u32))(base + 0x186DB0u))(view, MENU_WIDGET_ID);
+    if (!menu)
+        return 0;
     return ((u32 (*)(u32))(base + 0x18DA6Cu))(menu);
+}
+
+/* Only the array installed by payload_before_set_root has a known seventh
+ * slot. Never probe past the end of an independent six-tab stock array. */
+static MenuNode **mounted_tabs;
+/* The payload builds this row array once. Virtual lists use another array. */
+static MenuNode **mounted_rows;
+static i32 mounted_row_count;
+
+static int mounted_root(MenuNode *root, MenuNode *page)
+{
+    if (!root || !page || !page->parent || root != page->parent->parent ||
+        !mounted_tabs || root->children != mounted_tabs || mounted_tabs[6] != page->parent)
+        return 0;
+    if (root->child_count == 6)
+        root->child_count = 7;
+    return root->child_count == 7;
 }
 
 static int is_custom_tab(MenuNode *root, MenuNode *page)
 {
-    if (!root || !page || !page->parent || root != page->parent->parent)
+    if (!mounted_root(root, page) || root->selected != 7 || !root->vtable || !root->vtable[10])
         return 0;
     MenuNode *tab = 0;
     ((int (*)(MenuNode *, MenuNode **))root->vtable[10])(root, &tab);
@@ -878,28 +965,121 @@ static void reset_pages(int restore_labels)
 {
     if (!browser.depth)
         return;
-    browser.page->children = browser.root_rows;
-    browser.page->child_count = browser.root_count;
-    browser.page->selected = browser.root_cursor;
+    if (browser.page->children == browser.children) {
+        browser.page->children = browser.root_rows;
+        browser.page->child_count = browser.root_count;
+        browser.page->selected = browser.root_cursor;
+    }
     if (restore_labels)
         for (u32 i = 0; i < MENU_ROWS; i++)
             if (browser.widened & (1u << i))
                 set_label_size(row_label(browser.menu, i), browser.widths[i].width, browser.widths[i].height);
     browser.depth = browser.widened = 0;
-    browser.view = browser.menu = 0;
+    browser.view = browser.menu = browser.row_count = browser.page_count = 0;
+    browser.page = 0;
+    browser.root_rows = 0;
+}
+
+static void remember_lcd_page(void)
+{
+    if (browser.frames[0].page != LCD || browser.page->children != browser.children)
+        return;
+    restore_menu = 0;
+    restore_lcd = 1;
+    restore_cursor = browser.depth == 1 ? browser.page->selected - 1 : browser.frames[0].cursor;
+}
+
+static u32 lcd_model_plt(u32 offset)
+{
+    u32 address = zvc_ui_binding.view_base + offset;
+    return address + (*(const u32 *)address == 0x46C04778u ? 4u : 0u);
+}
+
+static int lcd_model_value(u32 view, unsigned info, u32 key)
+{
+    u32 list[8];
+    for (unsigned i = 0; i < 8; ++i)
+        ((volatile u32 *)list)[i] = 0;
+    ((void (*)(u32 *, u32))lcd_model_plt(0x18C020u))(list, 0);
+    int value = ZVC_LCD_QUERY_FAILED;
+    u32 query = zvc_ui_binding.view_base + 0x6C90F3u;
+    int rc = view ? ((int (*)(u32, int, unsigned, u32 *, u32))lcd_model_plt(0x18DB70u))(view, 6, info, list, 0) :
+                    ((int (*)(int, unsigned, u32 *, u32))query)(6, info, list, 0);
+    if (rc) {
+        const int *param = ((const int *(*)(u32 *, u32, u32))lcd_model_plt(0x18EAB4u))(list, key, 1);
+        value = !param ? ZVC_LCD_NO_PARAM : param[4] < 0 ? ZVC_LCD_BAD_VALUE : param[4];
+    }
+    ((void (*)(u32 *))lcd_model_plt(0x18B880u))(list);
+    return value;
+}
+
+static int lcd_read_level(u32 view)
+{
+    u32 base = zvc_ui_binding.view_base;
+    if (!base || (!view && (*(const uint16_t *)(base + 0x6C90F2u) != 0xE92Du ||
+                            *(const uint16_t *)(base + 0x6C90F4u) != 0x41F0u)))
+        return ZVC_LCD_NO_MODEL;
+    if (lcd_model_value(view, 11, 0x12006010u) > 0)
+        return ZVC_LCD_LEVELS - 1;
+    int manual = lcd_model_value(view, 10, 0x12006011u);
+    return manual >= (int)ZVC_LCD_LEVELS - 1 ? ZVC_LCD_BAD_VALUE : manual;
+}
+
+int zvc_sd_read_lcd_level(void)
+{
+    return lcd_read_level(0);
+}
+
+static void lcd_observe_view(void)
+{
+    zvc_lcd_observe_level(zvc_sd_read_lcd_level());
 }
 
 u32 zvc_sd_set_root(u32 menu, u32 root, u32 ctx)
 {
-    if (browser.depth && (menu == browser.menu || root == (u32)browser.page->parent->parent))
+    zvc_lcd_start_after_ui();
+    if (browser.depth && (menu == browser.menu || root == (u32)browser.page->parent->parent)) {
+        remember_lcd_page();
         reset_pages(menu == browser.menu);
-    return ((u32 (*)(u32, u32, u32))zvc_ui_binding.stock_set_root)(menu, root, ctx);
+    }
+    u32 result = ((u32 (*)(u32, u32, u32))zvc_ui_binding.stock_set_root)(menu, root, ctx);
+    MenuNode *node = (MenuNode *)result, *page = pack_page();
+    if (node && page && page->parent && node == page->parent->parent &&
+        node->child_count == 7 && node->children && node->children[6] == page->parent) {
+        /* Both the widget and root can be new after a view rebuild. The
+         * payload reuses a single page; never resize the retired widget. */
+        if (browser.depth)
+            reset_pages(0);
+        mounted_tabs = node->children;
+        if (page->children && page->children != mounted_rows &&
+            page->children != browser.children &&
+            (page->child_count == 3 || page->child_count == 4) &&
+            (u32)page->children[1] == zvc_ui_binding.manage_row &&
+            (u32)page->children[2] == zvc_ui_binding.sd_row) {
+            mounted_rows = page->children;
+            mounted_row_count = page->child_count;
+        }
+        if (restore_lcd)
+            restore_menu = menu;
+    }
+    return result;
 }
 
 void zvc_sd_menu_exit(u32 view)
 {
-    if (browser.depth && view == browser.view)
-        reset_pages(menu_widget(view) == browser.menu);
+    if (!view)
+        return;
+    zvc_menu_touch_on_exit(menu_widget(view));
+    if (*(const u32 *)(view + VIEW_LIST_MODE) == 1 && zvc_lcd_settings()->enabled && menu_widget(view))
+        lcd_observe_view();
+    if (browser.depth && (view == browser.view || !browser.view)) {
+        int same_menu = menu_widget(view) == browser.menu;
+        if (same_menu || view == browser.view) {
+            if (!same_menu || is_custom_tab(menu_root(browser.menu), browser.page))
+                remember_lcd_page();
+            reset_pages(same_menu);
+        }
+    }
 }
 
 static PageFrame *frame(void)
@@ -915,6 +1095,10 @@ static const char *heading(enum PackPage page)
     case NOTICE: page = browser.frames[0].page; break;
     default: break;
     }
+    if (page >= LCD)
+        return zvc_sd_lang_text(page == LCD_SYNC ? ZVC_TXT_LCD_SYNC :
+                                page == LCD_PRESETS || page == LCD_TARGET ? ZVC_TXT_LCD_PRESET :
+                                page == LCD ? ZVC_TXT_DISPLAY_PAGE : ZVC_TXT_LCD);
     return zvc_sd_lang_text(page == IMPORT ? ZVC_TXT_MENU_SD : ZVC_TXT_MENU_MANAGE);
 }
 
@@ -947,28 +1131,86 @@ static void set_page_number(u32 label, u32 number)
     ((void (*)(u32 *))(base + 0x1867ACu))(variant);
 }
 
-static void draw_page_indicator(u32 menu)
+static void draw_page_indicator(u32 menu, u32 current, u32 count)
 {
-    u32 current = frame()->slice + 1;
     set_page_number(menu + MENU_PAGE_LABEL, current);
-    set_page_number(menu + MENU_PAGE_COUNT_LABEL, browser.page_count);
+    set_page_number(menu + MENU_PAGE_COUNT_LABEL, count);
     /* The native redraw has already positioned both arrow widgets. */
     void (*set_mode)(u32, u32) = (void *)(zvc_ui_binding.view_base + 0x18E24Cu);
     set_mode(menu + MENU_LEFT_ARROW, current > 1 ? 2 : 3);
-    set_mode(menu + MENU_RIGHT_ARROW, current < browser.page_count ? 2 : 3);
+    set_mode(menu + MENU_RIGHT_ARROW, current < count ? 2 : 3);
 }
 
 void zvc_sd_menu_redraw(u32 menu, u32 flags)
 {
-    if (browser.depth && menu == browser.menu && !is_custom_tab(menu_root(menu), browser.page))
+    if (!menu || !zvc_ui_binding.stock_menu_redraw)
+        return;
+    zvc_menu_touch_on_redraw(menu);
+    if (browser.depth && menu == browser.menu &&
+        (!is_custom_tab(menu_root(menu), browser.page) || browser.page->children != browser.children))
         reset_pages(1);
+    MenuNode *page = pack_page();
+    MenuNode *tab = is_custom_tab(menu_root(menu), page) ? page->parent : 0;
+    /* Virtual position 2 is only a drawing coordinate. Never propagate it
+     * to the physical one-page tree read by the next touch. */
+    int single_page = tab && tab->child_count == 1 && tab->children && tab->children[0] == page;
+    if (single_page) {
+        tab->selected = 1;
+        if (!browser.depth && mounted_rows && page->children == mounted_rows)
+            page->child_count = mounted_row_count;
+        else if (browser.depth && browser.menu == menu && page->children == browser.children)
+            page->child_count = (i32)browser.row_count;
+        if (page->child_count > 0 && page->selected - 1 >= (u32)page->child_count)
+            page->selected = 1;
+    }
+    if (restore_lcd && menu == restore_menu && !tab)
+        restore_lcd = restore_menu = 0;
+    if (!browser.depth && restore_lcd && menu == restore_menu && tab) {
+        restore_lcd = restore_menu = 0;
+        enter_pages(0, menu, page, LCD);
+        frame()->cursor = restore_cursor;
+        prepare_page();
+    }
+    /* The two top-level pages share a row owner. Expose both positions
+     * only for synchronous native pager layout, never for key navigation. */
+    int lcd = browser.depth && menu == browser.menu && frame()->page == LCD;
+    int virtual_pair = single_page && (!browser.depth || lcd);
+    MenuNode **original = 0;
+    static MenuNode *positions[2];
+    if (virtual_pair) {
+        original = tab->children;
+        positions[0] = positions[1] = page;
+        tab->children = positions;
+        tab->child_count = 2;
+        tab->selected = lcd ? 2 : 1;
+    }
     ((void (*)(u32, u32))zvc_ui_binding.stock_menu_redraw)(menu, flags);
+    if (virtual_pair) {
+        tab->selected = 1;
+        tab->child_count = 1;
+        tab->children = original;
+    }
     if (browser.depth && menu == browser.menu) {
         char active[NAME_BYTES + 2];
         set_text(menu + MENU_TITLE_LABEL, heading(frame()->page));
-        draw_page_indicator(menu);
+        if (frame()->page == LCD)
+            draw_page_indicator(menu, 2, 2);
+        else
+            draw_page_indicator(menu, frame()->slice + 1, browser.page_count);
         for (u32 i = 0; i < browser.row_count; i++)
             set_text(row_label(menu, i), row_text(browser.rows[i], active));
+        if (frame()->page == LCD) {
+            set_text(menu + MENU_FIRST_BUTTON + BUTTON_VALUE_LABEL,
+                     zvc_sd_lang_text(zvc_lcd_settings()->enabled ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
+            set_text(menu + MENU_FIRST_BUTTON + 1 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL, "");
+            set_text(menu + MENU_FIRST_BUTTON + 2 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL, "");
+            set_text(menu + MENU_FIRST_BUTTON + 3 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL, "");
+            set_text(menu + MENU_FIRST_BUTTON + 4 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
+                     zvc_sd_lang_text(zvc_menu_touch_enabled() ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
+        }
+    } else if (is_custom_tab(menu_root(menu), pack_page())) {
+        set_text(menu + MENU_TITLE_LABEL, zvc_sd_lang_text(ZVC_TXT_MENU_LUT));
+        draw_page_indicator(menu, 1, 2);
     }
 }
 
@@ -1004,7 +1246,36 @@ static void make_list(PageFrame *current)
     }
 }
 
-static void display_page(u32 menu)
+static void make_lcd_list(PageFrame *current)
+{
+    switch (current->page) {
+    case LCD:
+        append_row(LCD_TOGGLE, 0, ZVC_TXT_LCD);
+        append_row(LCD_EDIT, 0, ZVC_TXT_LCD_EDIT);
+        append_row(LCD_OPEN, LCD_PRESETS, ZVC_TXT_LCD_PRESET);
+        append_row(LCD_RESET, 0, ZVC_TXT_LCD_RESET);
+        append_row(MENU_TOUCH, 0, ZVC_TXT_MENU_TOUCH);
+        break;
+    case LCD_PRESETS:
+        for (u32 i = 0; i < ZVC_LCD_PRESETS; ++i)
+            append_row(LCD_PICK_PRESET, i, ZVC_TXT_LCD_FACTORY + i);
+        break;
+    case LCD_TARGET:
+        browser.page_count = 2;
+        if (current->slice)
+            append_row(LCD_APPLY, ZVC_LCD_ALL, ZVC_TXT_LCD_ALL);
+        else
+            for (u32 i = 0; i < ZVC_LCD_LEVELS; ++i)
+                append_row(LCD_APPLY, i, ZVC_TXT_LCD_MINUS2 + i);
+        break;
+    default:
+        append_row(CANCEL, 0, ZVC_TXT_CANCEL);
+        append_row(LCD_EXECUTE, 0, ZVC_TXT_LCD_CONFIRM);
+        break;
+    }
+}
+
+static void prepare_page(void)
 {
     if (browser.depth) {
         PageFrame *current = frame();
@@ -1015,12 +1286,26 @@ static void display_page(u32 menu)
             append_row(CONFIRM, 0, ZVC_TXT_CONFIRM_DELETE);
         } else if (current->page == NOTICE) {
             append_row(ACK, 0, browser.notice_id);
+        } else if (current->page >= LCD) {
+            make_lcd_list(current);
         } else {
             make_list(current);
         }
 
         MenuNode *page = browser.page;
         for (u32 i = 0; i < browser.row_count; i++) {
+            enum RowAction action = browser.rows[i].action;
+            if (action == LCD_TOGGLE || action == LCD_RESET || action == MENU_TOUCH) {
+                LcdRadio *radio = action == LCD_TOGGLE ? &lcd_switch :
+                                  action == MENU_TOUCH ? &touch_switch : &lcd_reset;
+                u32 init_val = radio == &lcd_switch ? zvc_lcd_settings()->enabled :
+                               radio == &touch_switch ? (u32)zvc_menu_touch_enabled() : 0;
+                init_switch_popup(&radio->row, page, i + 1, radio->items, radio->children, init_val);
+                radio->marker = (MenuNode){shortcut_option_vtable, 0, 0, page->props,
+                                           &radio->row, 5, 1, 0, 0, 1};
+                browser.children[i] = &radio->row;
+                continue;
+            }
             MenuNode *row = &browser.nodes[i];
             *row = (MenuNode){page->vtable, 0, 0, page->props, page, 4, 1, i + 1, i + 1, 1};
             browser.children[i] = row;
@@ -1031,6 +1316,11 @@ static void display_page(u32 menu)
         page->child_count = (i32)browser.row_count;
         page->selected = current->cursor + 1;
     }
+}
+
+static void display_page(u32 menu)
+{
+    prepare_page();
     zvc_sd_menu_redraw(menu, 1);
 }
 
@@ -1044,6 +1334,44 @@ static void notice(u32 id, u32 count)
     browser.notice_id = id;
     browser.notice_count = count;
     push_page(NOTICE);
+}
+
+static int lcd_radio_page(const LcdRadio *radio)
+{
+    u32 index = radio->row.index - 1;
+    return browser.depth && frame()->page == LCD && browser.page->children == browser.children &&
+           index < browser.row_count && browser.children[index] == &radio->row;
+}
+
+static void lcd_radio_confirmed(u32 view, LcdRadio *radio, const MenuNode *item)
+{
+    u32 menu = view == browser.view && lcd_radio_page(radio) ? browser.menu : 0;
+    int rc = 0;
+    if (menu && (item == &radio->items[0] || item == &radio->items[1])) {
+        if (radio == &lcd_switch)
+            lcd_observe_view();
+        ZvcLcdSettings next;
+        zvc_copy(&next, zvc_lcd_settings(), sizeof(next));
+        u32 second = item == &radio->items[1];
+        if (radio == &touch_switch) {
+            if ((u32)zvc_menu_touch_enabled() != second)
+                rc = zvc_menu_touch_set((int)second);
+        } else if (radio == &lcd_reset) {
+            if (second) {
+                zvc_lcd_reset(&next);
+                rc = zvc_lcd_commit(&next);
+            }
+        } else if (next.enabled != second) {
+            next.enabled = second;
+            rc = zvc_lcd_commit(&next);
+        }
+    }
+    ((void (*)(u32))(zvc_ui_binding.view_base + 0x2F43F5u))(view);
+    if (menu && browser.menu == menu && lcd_radio_page(radio)) {
+        if (rc)
+            notice(ZVC_TXT_LCD_FAILED, 0);
+        display_page(menu);
+    }
 }
 
 static void go_back(void)
@@ -1117,7 +1445,7 @@ static int delete_selected(void)
     if (!rc)
         rc = zvc_delete_pack(browser.delete_name);
     if (!rc) {
-        zvc_forget_pack_state(prior_stored);
+        /* Selections and shared recipe adjustments survive removal/reimport. */
         rc = zvc_sync_directory(ZVC_PACK_DIR);
     }
     CALL(6, dir, 0, 0);
@@ -1150,6 +1478,51 @@ static void choose_row(u32 index)
     current->cursor = index;
     PackRow row = browser.rows[index];
     switch (row.action) {
+    case LCD_OPEN:
+        push_page(row.index);
+        break;
+    case LCD_PICK_PRESET:
+        browser.lcd_preset = row.index;
+        push_page(LCD_TARGET);
+        break;
+    case LCD_EDIT:
+        break; /* The caller opens the view and skips the parent redraw. */
+    case MENU_TOUCH:
+        if (zvc_menu_touch_set(!zvc_menu_touch_enabled()))
+            notice(ZVC_TXT_LCD_FAILED, 0);
+        break;
+    case LCD_APPLY:
+    case LCD_EXECUTE: {
+        if (row.action == LCD_APPLY)
+            zvc_lcd_preset_attempt(browser.lcd_preset, row.index);
+        int live = zvc_sd_read_lcd_level();
+        if (live < 0 && browser.view)
+            live = lcd_read_level(browser.view);
+        ZvcLcdSettings next;
+        zvc_copy(&next, zvc_lcd_settings(), sizeof(next));
+        if (row.action == LCD_APPLY) {
+            int rc = zvc_lcd_preset(&next, browser.lcd_preset, row.index);
+            if (rc) {
+                zvc_lcd_preset_result(browser.lcd_preset, row.index, live, rc);
+                notice(ZVC_TXT_LCD_FAILED, 0);
+                break;
+            }
+            next.enabled = 1;
+        } else {
+            zvc_lcd_sync(&next, live >= 0 ? (unsigned)live : zvc_lcd_current_level());
+        }
+        int rc = zvc_lcd_commit_at_level(&next, live);
+        if (row.action == LCD_APPLY)
+            zvc_lcd_preset_result(browser.lcd_preset, row.index, live, rc);
+        if (rc) {
+            notice(ZVC_TXT_LCD_FAILED, 0);
+        } else {
+            browser.depth = 1;
+            if (row.action == LCD_APPLY && row.index != ZVC_LCD_ALL && row.index != zvc_lcd_current_level())
+                notice(ZVC_TXT_LCD_PRESET_STORED, 0);
+        }
+        break;
+    }
     case PACK:
         select_pack(row.index);
         break;
@@ -1190,8 +1563,15 @@ static void enter_pages(u32 view, u32 menu, MenuNode *page, enum PackPage entry)
     browser.root_count = page->child_count;
     browser.root_cursor = (i32)page->selected;
     zvc_current_pack_label();
-    size_rows(menu);
+    if (entry != LCD)
+        size_rows(menu);
     push_page(entry);
+    if (entry == LCD) {
+        if (view)
+            lcd_observe_view();
+        zvc_lcd_refresh();
+        return;
+    }
     int rc = scan_page(entry);
     if (rc && rc != -2 && rc != -19)
         notice(error_text(rc), 0);
@@ -1211,61 +1591,152 @@ static void enter_pages(u32 view, u32 menu, MenuNode *page, enum PackPage entry)
     }
 }
 
+static int list_ready(u32 menu)
+{
+    return *(const u32 *)(menu + 0x1E0) == 2 &&
+           !*(const unsigned char *)(menu + 0xFB20 + 0x648E);
+}
+
 static u32 active_menu(u32 view, MenuNode *page)
 {
     if (*(const u32 *)(view + VIEW_LIST_MODE) != 1)
         return 0;
     MenuNode *root = *(MenuNode **)(view + VIEW_SETTING_ROOT);
-    if (!is_custom_tab(root, page))
-        return 0;
-
     u32 menu = menu_widget(view);
     if (!menu || menu_root(menu) != root)
         return 0;
-    if (browser.depth && (view != browser.view || menu != browser.menu))
+    /* A tab change can precede its redraw. Retire only our own overlay,
+     * including on the first key after the change. */
+    int custom = is_custom_tab(root, page);
+    if (browser.depth) {
+        if (menu != browser.menu)
+            return 0;
+        if (!custom || browser.page != page || page->children != browser.children ||
+            page->child_count != (i32)browser.row_count) {
+            reset_pages(1);
+            return 0;
+        }
+        if (browser.view && view != browser.view)
+            return 0;
+        browser.view = view;
+    }
+    if (!custom || !list_ready(menu))
         return 0;
     return menu;
 }
 
-/* Event 5 checks the selected row before emitting Action(1). Native popup
- * rows have property 12 == 0 and at least two options. Our subpage rows are
- * leaves, so allow only the selected leaf of the active browser through. */
+/* Event 5 checks the selected row before emitting Action(1). Allow browser
+ * commands through while the list owns input, including the LCD radio row. */
 int zvc_sd_menu_ok(u32 view)
 {
-    if (!browser.depth || view != browser.view || !active_menu(view, browser.page))
+    if (!view || !browser.depth || !active_menu(view, browser.page))
         return 0;
-    return !*(const unsigned char *)(browser.menu + MENU_TAB_FOCUS) &&
+    return (frame()->page == LCD_TARGET || !*(const unsigned char *)(browser.menu + MENU_TAB_FOCUS)) &&
            browser.page->children == browser.children &&
            browser.page->selected - 1 < browser.row_count;
+}
+
+/* setItemSelectedByIndex clears the previous child's selected state as
+ * well as changing the parent index. A raw index write leaves the old child
+ * selected, so selecting it again succeeds without moving the parent. */
+static int select_menu_index(MenuNode *parent, u32 index)
+{
+    if (!parent || !parent->vtable || !parent->vtable[47] || !parent->children ||
+        !index || parent->child_count < (i32)index || !parent->children[index - 1])
+        return 0;
+    int (*select_index)(MenuNode *, i32) = (void *)parent->vtable[47];
+    return select_index(parent, (i32)index) == 1 && parent->selected == index;
 }
 
 /* Keep native Action dispatch for stock menus and single-page directions. */
 int zvc_sd_menu_action(u32 view, u32 action)
 {
+    if (!view)
+        return 0;
+    zvc_lcd_start_after_ui();
     int flip = action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT;
-    if (action != MENU_ACTION_OK &&
-        (!browser.depth || (action != MENU_ACTION_BACK && (!flip || browser.page_count < 2))))
+    if (action != MENU_ACTION_OK && !flip && (action != MENU_ACTION_BACK || !browser.depth))
         return 0;
     MenuNode *page = pack_page();
     u32 menu = active_menu(view, page);
-    if (!menu)
+    if (!menu) {
+        if (action == MENU_ACTION_LEFT && !browser.depth && page &&
+            *(const u32 *)(view + VIEW_LIST_MODE) == 1) {
+            u32 m = menu_widget(view);
+            MenuNode *root = m ? menu_root(m) : 0;
+            if (root && root == *(MenuNode **)(view + VIEW_SETTING_ROOT) &&
+                mounted_root(root, page) && root->selected == 1 &&
+                list_ready(m) && root->children[0] && root->children[0]->child_count > 1 &&
+                root->children[0]->selected == 1 && select_menu_index(root, 7)) {
+                *(unsigned char *)(m + MENU_TAB_FOCUS) = 0;
+                enter_pages(view, m, page, LCD);
+                display_page(m);
+                return 1;
+            }
+        }
         return 0;
-    if (action == MENU_ACTION_OK && *(const unsigned char *)(menu + MENU_TAB_FOCUS))
+    }
+    int target = browser.depth && frame()->page == LCD_TARGET &&
+                 page->children == browser.children && page->selected - 1 < browser.row_count;
+    if (((action == MENU_ACTION_OK && !target) || (!browser.depth && flip)) &&
+        *(const unsigned char *)(menu + MENU_TAB_FOCUS))
         return 0;
 
     u32 index = page->selected - 1;
     if (action == MENU_ACTION_BACK) {
+        if (browser.depth == 1 && frame()->page == LCD) {
+            remember_lcd_page();
+            reset_pages(1);
+            return 0; /* Let the camera exit to live view. */
+        }
         go_back();
     } else if (flip) {
-        PageFrame *current = frame();
-        if (action == MENU_ACTION_LEFT)
-            current->slice = current->slice ? current->slice - 1 : browser.page_count - 1;
-        else
-            current->slice = current->slice + 1 == browser.page_count ? 0 : current->slice + 1;
-        current->cursor = 0;
+        if (!browser.depth) {
+            if (action != MENU_ACTION_RIGHT)
+                return 0;
+            enter_pages(view, menu, page, LCD);
+        } else {
+            PageFrame *current = frame();
+            if (current->page == LCD && action == MENU_ACTION_LEFT) {
+                go_back();
+            } else if (current->page == LCD && action == MENU_ACTION_RIGHT) {
+                MenuNode *root = menu_root(menu);
+                go_back();
+                if (mounted_root(root, page) && select_menu_index(root->children[0], 1) &&
+                    select_menu_index(root, 1)) {
+                    *(unsigned char *)(menu + MENU_TAB_FOCUS) = 0;
+                    display_page(menu);
+                    return 1;
+                }
+                return 0;
+            } else {
+                if (browser.page_count < 2)
+                    return 0;
+                if (action == MENU_ACTION_LEFT)
+                    current->slice = current->slice ? current->slice - 1 : browser.page_count - 1;
+                else
+                    current->slice = current->slice + 1 == browser.page_count ? 0 : current->slice + 1;
+                current->cursor = 0;
+            }
+        }
     } else if (browser.depth) {
-        if (index < browser.row_count)
+        if (index >= browser.row_count)
+            return 0;
+        if (browser.rows[index].action == LCD_TOGGLE || browser.rows[index].action == LCD_RESET ||
+            browser.rows[index].action == MENU_TOUCH) {
+            frame()->cursor = index;
+            /* Native Action(1) opens the radio popup and switches the
+             * owning ViewSettingMenu to popup input mode on success. */
+            return 0;
+        } else if (browser.rows[index].action == LCD_EDIT) {
+            frame()->cursor = index;
+            lcd_observe_view();
+            if (!lv_open_lcd())
+                return 1;
+            notice(ZVC_TXT_LCD_FAILED, 0);
+        } else {
             choose_row(index);
+        }
     } else {
         if (index >= (u32)page->child_count)
             return 0;

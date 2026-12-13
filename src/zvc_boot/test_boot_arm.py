@@ -2,8 +2,10 @@
 
 Set ZVC_ARM_FIXTURES to the directory containing verified 2.02 UI libraries and av-cam.bin.
 Set ZVC_ARM_BUILD to the matching build tree (defaults to src/).
+Set ZVC_ARM_BOOT_BUILD to use a separate boot payload build directory.
 The published prebuilt/ files are verified before use.
 """
+import hashlib
 import json
 import os
 import re
@@ -15,7 +17,7 @@ from pathlib import Path
 PUBLISHED = Path(__file__).resolve().parents[2]
 BASE = Path(os.environ.get("ZVC_ARM_FIXTURES", str(PUBLISHED / "src"))).resolve()
 BUILD = Path(os.environ.get("ZVC_ARM_BUILD", str(PUBLISHED / "src"))).resolve()
-HERE = BUILD / "zvc_boot"
+BOOT_BUILD = Path(os.environ.get("ZVC_ARM_BOOT_BUILD", BUILD / "zvc_boot/build"))
 sys.path.insert(0, str(PUBLISHED / "tools"))
 
 from unicorn import Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_INTR, UC_HOOK_CODE, UC_ERR_READ_UNMAPPED
@@ -47,6 +49,9 @@ def read_install_set():
 VIEW = 0x20000000
 LIBOBJ = 0x30000000
 PRELOAD = 0x40000000
+LCD_UI_MMAP = 0x41000000
+LCD_UI_FILE = "/setting/zvc/zvc_lcd_ui.bin"
+LCD_ICONS_FILE = "/setting/zvc/zvc_lcd_icons.bin"
 PID = 123
 DATA = "/setting/zvc/"
 PACKS = DATA + "packs/"
@@ -75,7 +80,7 @@ LOAD = 0x7E5C
 
 def build_constants():
     return {name: int(value, 0) for name, value in re.findall(
-        r"#define (\w+)\s+(0x[0-9a-f]+|[0-9]+)u", (HERE / "build/boot_cfg.h").read_text())}
+        r"#define (\w+)\s+(0x[0-9a-f]+|[0-9]+)u", (BOOT_BUILD / "boot_cfg.h").read_text())}
 
 
 def map_preload(u, contents):
@@ -140,7 +145,7 @@ class Boot:
         self.state = PRELOAD + self.cfg["UI_SO_STATE"]
         self.binding = PRELOAD + self.cfg["UI_SO_BINDING"]
         preload_path = DATA + "libzvc_preload.so"
-        preload = (HERE / "build/libzvc_preload.so").read_bytes()
+        preload = (BOOT_BUILD / "libzvc_preload.so").read_bytes()
         self.files[preload_path] = preload
         text_end = PRELOAD + ((self.cfg["SD_TEXT_SIZE"] + 4095) & ~4095)
         self.files[f"/proc/{PID}/maps"] += (
@@ -163,9 +168,14 @@ class Boot:
         self.fail_load = fail_load
         self.fail_guard = fail_guard
         self.guard_syncs = 0
+        self.ui_maps = {}
+        self.ui_cacheflushes = []
+        self.ui_next_map = LCD_UI_MMAP
+        self.ui_fail_flush = False
+        self.ui_icon_inode = 1
         self.result = None
         self.logs = bytearray()
-        self.u, self.entry = load_elf((HERE / "build/zvc_boot.elf").read_bytes())
+        self.u, self.entry = load_elf((BOOT_BUILD / "zvc_boot.elf").read_bytes())
         self.preload_end = map_preload(self.u, preload)
         self.u.hook_add(UC_HOOK_INTR, self.syscall)
 
@@ -193,6 +203,10 @@ class Boot:
 
     def dispatch(self, call, a, b, c, e):
         u = self.u
+        if call == 263:
+            assert a == 1
+            u.mem_write(b, struct.pack("<II", 1, 0))
+            return 0
         if call == 1:
             self.result = a
             u.emu_stop()
@@ -202,7 +216,7 @@ class Boot:
             if b & 0x40:
                 self.files[path] = b"" if b & 0x200 else self.files.get(path, b"")
             if path not in self.files and path not in self.dirs and path not in (
-                "/setting/zvc", f"/proc/{PID}/mem", f"/proc/{PID}/status", "/proc/124/status"
+                "/setting/zvc", "/proc/self/mem", f"/proc/{PID}/mem", f"/proc/{PID}/status", "/proc/124/status"
             ):
                 return -2
             fd = next(x for x in range(3, 100) if x not in self.fds)
@@ -288,7 +302,41 @@ class Boot:
             assert a == PID and b in (18, 19)
             self.stopped = b == 19
             return 0
-        if call == 125:  # UI pages are mapped writable in Unicorn.
+        if call == 197:
+            path = self.fds[a][0]
+            assert path in (LCD_UI_FILE, LCD_ICONS_FILE)
+            stamp = bytearray(104)
+            struct.pack_into("<I", stamp, 16, 0o100600)
+            struct.pack_into("<Q", stamp, 48, len(self.files[path]))
+            struct.pack_into("<4I", stamp, 80, 123, 456, 123, 456)
+            if path == LCD_ICONS_FILE:
+                struct.pack_into("<Q", stamp, 96, self.ui_icon_inode)
+            u.mem_write(b, bytes(stamp))
+            return 0
+        if call == 192:
+            assert (a, c, u.reg_read(UC_ARM_REG_R3), e) == (0, 3, 0x22, 0xffffffff)
+            address = self.ui_next_map
+            allocation = (b + 4095) & ~4095
+            self.ui_next_map += allocation
+            u.mem_map(address, allocation, 3)
+            self.ui_maps[address] = (allocation, b, 3)
+            return address
+        if call == 125:
+            if a in self.ui_maps:
+                allocation, size, prot = self.ui_maps[a]
+                assert (b, c, prot) == (size, 5, 3)
+                u.mem_protect(a, allocation, c)
+                self.ui_maps[a] = (allocation, size, c)
+            return 0
+        if call == 0x0f0002:
+            _, size, prot = self.ui_maps[a]
+            assert (b, c, prot) == (a + size, 0, 5)
+            self.ui_cacheflushes.append(a)
+            return -5 if self.ui_fail_flush else 0
+        if call == 91 and a in self.ui_maps:
+            allocation, size, _ = self.ui_maps.pop(a)
+            assert b == size
+            u.mem_unmap(a, allocation)
             return 0
         if call == 118:
             if self.fds[a][0].endswith("boot.guard.new"):
@@ -302,6 +350,12 @@ class Boot:
             assert bytes(u.mem_read(a, b)) == IMAGES["zvc_fl4.ko"].read_bytes()
             self.kmod = True
             return 0
+        if call == 180 and self.fds[a][0] == "/proc/self/mem":
+            try:
+                u.mem_write(b, bytes(u.mem_read(e, c)))
+                return c
+            except UcError:
+                return -5
         if call in (180, 181):
             assert self.stopped or call == 180
             if call == 181:
@@ -333,7 +387,7 @@ class Boot:
 
 
 
-def verify_ui(boot, manifest, kernel=None):
+def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
     u = boot.u
     state = boot.state
     u.reg_write(UC_ARM_REG_C1_C0_2, u.reg_read(UC_ARM_REG_C1_C0_2) | 0x00F00000)
@@ -364,9 +418,13 @@ def verify_ui(boot, manifest, kernel=None):
     close = VIEW + 0x188D48
     returned = 0x70001000
     called = []
+    icon_calls = []
+    icon_packs = []
+    icon_entry_prefix = None
+    icon_sequence = []
     widgets = {widget_id: 0x71000000 + i * 0x2000 for i, widget_id in enumerate((
         0x6C1AE279, 0xCE1DDAAF, 0x278A4743, 0xA52216B1, 0xBF331BAA, 0xC25939DA,
-        0x01AB1A80, 0xB93B403B, 0xF317DD02,
+        0x01AB1A80, 0xB93B403B, 0xF317DD02, 0xF3F34818,
     ))}
     sharp = widgets[0xC25939DA]
     strength = widgets[0x01AB1A80]
@@ -408,7 +466,38 @@ def verify_ui(boot, manifest, kernel=None):
             u.mem_write(label + 0x6F, b"\xff")
 
     def run_address(uc, address, size, data):
+        if icon_entry_prefix and address in boot.ui_cacheflushes and uc.mem_read(address, 16) == icon_entry_prefix:
+            view = uc.reg_read(UC_ARM_REG_R2)
+            host = uc.reg_read(UC_ARM_REG_R0)
+            abi, host_size, view_base, lib_base = struct.unpack("<4I", uc.mem_read(host, 16))
+            assert (abi, host_size, view_base, lib_base) == (1, 40, VIEW, LIBOBJ)
+            assert uc.reg_read(UC_ARM_REG_R3) == PRELOAD + boot.cfg["ICON_BRIDGE_SO"]
+            icon_calls.append(view)
+            pack, = struct.unpack("<I", uc.mem_read(uc.reg_read(UC_ARM_REG_SP), 4))
+            if pack:
+                fp, slots, ids = struct.unpack("<III", uc.mem_read(pack, 12))
+                icon_packs.append((fp, slots, boot.text(ids + 32)))
+            if not view & 1:
+                icon_sequence.append("activate")
+        if address == VIEW + 0x18DEE0:
+            assert uc.reg_read(UC_ARM_REG_R1) not in (0, 0x62a, 0x0c676b00, 0x7101c000)
+        if address == VIEW + 0x59C66E and "ICON_BRIDGE_SO" in boot.cfg:
+            util, belt = (uc.reg_read(reg) for reg in (UC_ARM_REG_R0, UC_ARM_REG_R1))
+            assert util == owner
+            if icon_sequence and icon_sequence[-1] == "activate":
+                bridge = PRELOAD + boot.cfg["ICON_BRIDGE_SO"]
+                context, = struct.unpack("<I", uc.mem_read(bridge, 4))
+                scope, = struct.unpack("<I", uc.mem_read(context + 12, 4))
+                assert scope & ~3 == belt + 0x410
+                assert uc.mem_read(button + 0x19c, 1) == bytes(1)
+                icon_sequence.append("rebind")
+            else:
+                icon_sequence.append("unvalidated-bind")
+        if address == VIEW + 0x8CC474 and icon_sequence and icon_sequence[-1] == "rebind":
+            assert (uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)) == (button, 0)
+            icon_sequence.append("caption")
         if (address < VIEW or PRELOAD <= address < PRELOAD + boot.cfg["SD_TEXT_SIZE"]
+                or LCD_UI_MMAP <= address < boot.ui_next_map
                 or VIEW + cave_offset <= address < VIEW + cave_offset + 12000
                 or any(libobj + start <= address < libobj + end for start, end in stock_scan)):
             return
@@ -435,8 +524,26 @@ def verify_ui(boot, manifest, kernel=None):
                 uc.mem_write(a + 0x4C, bytes(uc.mem_read(b, 8)))
             elif address == 0x30613764:
                 uc.mem_write(a + 0x54, bytes(uc.mem_read(b, 8)))
+            elif address in (0x301157D2, 0x301157F8, 0x3011581E):
+                offset = {0x301157D2: 0x2bc, 0x301157F8: 0x2b8, 0x3011581E: 0x2b4}[address]
+                uc.mem_write(a + offset, struct.pack("<I", b))
+            elif address == 0x301158D0:
+                flags, = struct.unpack("<H", uc.mem_read(a + 0x2ac, 2))
+                uc.mem_write(a + 0x2ac, struct.pack("<H", flags | 4))
+                uc.mem_write(a + 0x2b2, bytes([b]))
+            elif address == 0x3061359C:
+                x, y = struct.unpack("<ff", uc.mem_read(uc.reg_read(UC_ARM_REG_R2), 8))
+                px, py, sx, sy = struct.unpack("<4f", uc.mem_read(b + 0x4c, 16))
+                uc.mem_write(a, struct.pack("<ff", px + x * sx, py + y * sy))
+            elif address == VIEW + 0x18963C:
+                uc.mem_write(a + 0x88, struct.pack("<II", b, uc.reg_read(UC_ARM_REG_R2)))
             elif address == 0x301161F0:
-                uc.mem_write(a + 0x164, struct.pack("<II", b, uc.reg_read(UC_ARM_REG_R2)))
+                dims = struct.pack("<II", b, uc.reg_read(UC_ARM_REG_R2))
+                uc.mem_write(a + 0x88, dims)
+                uc.mem_write(a + 0x164, dims)
+            elif address in (0x301157AC, 0x30115D68, 0x30115D80):
+                offset = {0x301157AC: 0x2c0, 0x30115D68: 0x2d0, 0x30115D80: 0x2cc}[address]
+                uc.mem_write(a + offset, struct.pack("<I", b))
             elif native_start <= pc < refresh_end:
                 if pc == refresh_site:
                     c, d = (uc.reg_read(reg) for reg in (UC_ARM_REG_R2, UC_ARM_REG_R3))
@@ -481,8 +588,9 @@ def verify_ui(boot, manifest, kernel=None):
         u.reg_write(UC_ARM_REG_R2, r2)
         u.reg_write(UC_ARM_REG_R3, r3)
         target = function(symbol) if isinstance(symbol, str) else symbol
-        u.emu_start(target, returned, count=500000)
-        assert u.reg_read(UC_ARM_REG_PC) == returned
+        u.emu_start(target, returned, count=12000000 if target == (VIEW + action_site | 1) and r1 == 0
+                    else 2000000)
+        assert u.reg_read(UC_ARM_REG_PC) == returned, hex(u.reg_read(UC_ARM_REG_PC))
 
     owner, table, button = stack - 0x1200, stack - 0x800, stack - 0x4000
     if kernel is not None:
@@ -499,6 +607,38 @@ def verify_ui(boot, manifest, kernel=None):
         def manager_exit():
             # S1 closes through the view manager, with no explicit OK or MENU action.
             invoke((VIEW + exit_site) | 1, button)
+
+        def setup_grid():
+            u.mem_map(VIEW + 0xC16000, 0x1000)
+            u.mem_write(VIEW + 0xC16E38 + 0x1b4, struct.pack("<II", VIEW + 0x8B7239, VIEW + 0x8B7C29))
+            belt = 0x7101e000
+            # Layout belongs to the native view, not the bind callback.
+            u.mem_write(belt + 0x410, struct.pack("<I", VIEW + 0xC16E38))
+            u.mem_write(button + 0x160, struct.pack("<I", belt))
+            boot.files["/version.txt"] = (b"30110_06.2026060501\n" if hashlib.sha256(LIBOBJ_ORIGINAL).hexdigest() ==
+                                           "cfdc59b94fa56116e9d99154ca03a2c1aaf6039dd272679b78b0b76e21c722ac"
+                                           else b"30110_05.2025031501\n")
+            return belt
+
+        if cold_shortcut:
+            icon_entry_prefix = boot.files[LCD_ICONS_FILE][16:32]
+            u.mem_write(state + 4, bytes(4))
+            u.mem_write(state + 1979, b"\1")
+            invoke("lv_on_cs_custom_key", button, 0x21)
+            assert u.mem_read(state + 4, 4) == struct.pack("<I", 2)
+            u.mem_write(button + 0x160, struct.pack("<I", 0x0c676b00))
+            action(0)
+            assert icon_sequence == ["activate"] and icon_calls == [button]
+            assert u.mem_read(PRELOAD + boot.cfg["ICON_BRIDGE_SO"], 4) == bytes(4)
+            icon_sequence.clear()
+            setup_grid()
+            action(16)
+            assert icon_sequence == ["activate", "rebind", "caption"]
+            action(13)
+            manager_exit()
+            assert u.mem_read(state + 4, 4) == bytes(4)
+            print("PASS: cold C1 without menu, stale belt rejected before first native bind")
+            return
 
         def focus():
             return struct.unpack("<I", u.mem_read(state + 28, 4))[0]
@@ -824,6 +964,301 @@ def verify_ui(boot, manifest, kernel=None):
         assert adjust()[0] == adjust(17)[0] == 1
         assert boot.files[DATA + "zvc.cfg"] == persisted and kernel.outputs() == current
         print("PASS: MENU discards drafts for both Looks without saving")
+
+        if (BOOT_BUILD / "icons" / "zvc_lcd_icons.bin").exists():
+            icon_sequence.clear()
+            def lcd_frame():
+                invoke("lv_open_lcd")
+                invoke("lv_on_cursor", button)
+                called.clear()
+                action(0)
+
+            def leave_lcd():
+                action(13)
+                manager_exit()
+
+            def with_icon_padding(image, padding):
+                body = image[16:] + padding
+                return image[:8] + struct.pack("<II", len(body), zlib.crc32(body)) + body
+
+            boot.files[LCD_UI_FILE] = (BOOT_BUILD / "zvc_lcd_ui.bin").read_bytes()
+            base_image = (BOOT_BUILD / "icons" / "zvc_lcd_icons.bin").read_bytes()
+            icon_image = with_icon_padding(base_image, b"\0")
+            boot.files[LCD_ICONS_FILE] = icon_image[:-1] + bytes([icon_image[-1] ^ 1])
+            lcd_frame()
+            assert any(op == 0x3011573e and value == "TMP +00" for op, _, value in called)
+            assert not icon_calls and not icon_sequence and len(boot.ui_cacheflushes) == 1
+            leave_lcd()
+
+            belt = setup_grid()
+            boot.files[LCD_ICONS_FILE] = icon_image
+            icon_entry_prefix = icon_image[16:32]
+            icon_sequence.clear()
+            lcd_frame()
+            assert icon_calls == [button] and len(boot.ui_cacheflushes) == 2, (icon_calls, boot.ui_cacheflushes)
+            assert icon_sequence == ["activate", "rebind", "caption"]
+            if b"lcd icon checked belt" in icon_image:
+                trace = boot.files[DATA + "lcd_view.log"]
+                assert b"lcd icon checked belt" in trace and b"lcd icon bank first address" in trace, trace
+            runtime, = struct.unpack("<I", u.mem_read(PRELOAD + boot.cfg["ICON_BRIDGE_SO"], 4))
+            assert boot.ui_maps[runtime][2] == 3
+            bank = runtime + boot.ui_maps[runtime][1] - 61636
+            assert struct.unpack("<I", u.mem_read(bank, 4))[0] == 0x0205FF70
+            sys.path.insert(0, str(PUBLISHED / "src/lcd_icons"))
+            from build_icons import badge, LABELS
+            for index in range(12):
+                record = bank + 4 + index * 5136
+                header = struct.unpack("<4I", u.mem_read(record, 16))
+                assert header == (0x1205FF70 + index, 0x80000000, 0x280040, 5120)
+                pixels = struct.unpack("<2560H", u.mem_read(record + 16, 5120))
+                assert pixels == badge(LABELS[index % 6], index >= 6), index
+            for _ in range(5):
+                action(5)
+            called.clear()
+            action(5)
+            values = [value for op, _, value in called if op == 0x3011573e]
+            assert all(value in values for value in ("R +00", "G +00", "B +00"))
+            leave_lcd()
+            assert icon_calls[-1] == button | 1
+
+            # C1 immediately after leaving calibration. Reproduce the observed
+            # stale belt, a mapped non-belt, and the not-yet-created state.
+            u.mem_write(state + 1979, b"\1")
+            for dirty in (0x0c676b00, 0x7101c000, 0, 0x62a):
+                icon_sequence.clear()
+                invoke("lv_on_cs_custom_key", button, 0x21)
+                assert u.mem_read(state + 4, 4) == struct.pack("<I", 2)
+                u.mem_write(button + 0x160, struct.pack("<I", dirty))
+                u.mem_write(button + 0x19c, b"\1")
+                action(0)
+                assert icon_sequence == (["activate"] if dirty >= 0x10000 else []), icon_sequence
+                assert u.mem_read(button + 0x19c, 1) == b"\1"
+                assert not struct.unpack("<I", u.mem_read(runtime + 12, 4))[0]
+                icon_sequence.clear()
+                action(16)  # Still unready. Do not invoke a native cursor update.
+                assert not icon_sequence
+                icon_sequence.clear()
+                u.mem_write(button + 0x160, struct.pack("<I", belt))
+                action(16)
+                assert icon_sequence == ["activate", "rebind", "caption"], icon_sequence
+                action(13)
+                manager_exit()
+            print("PASS: C1 stale/unready belt never bound, valid retry after LCD exit")
+            icon_packs.clear()
+            u.mem_write(state + 1979, b"\0")
+
+            def lut_frame():
+                icon_sequence.clear()
+                open_selector()
+                action(0)
+                assert icon_sequence == ["activate", "rebind", "caption"]
+                assert struct.unpack("<I", u.mem_read(runtime + 12, 4))[0] & 3 == 2
+
+            first_fp, = struct.unpack("<I", u.mem_read(state + 2056, 4))
+            lut_frame()
+            assert icon_packs == [(first_fp, 19, "fixture-01")]
+            action(13)
+            manager_exit()
+
+            # Apply the committed selector fields supplied by the pack-store path.
+            second_fp = first_fp ^ 0xA1234567
+            u.mem_write(state + 2056, struct.pack("<I", second_fp))
+            u.mem_write(state + 644 + 32, b"fuji-velvia".ljust(32, b"\0"))
+            lut_frame()
+            assert icon_packs[-1] == (second_fp, 19, "fuji-velvia")
+            assert len(boot.ui_cacheflushes) == 2
+            action(13)
+            manager_exit()
+
+            icon_sequence.clear()
+            open_selector()
+            u.mem_write(button + 0x160, bytes(4))
+            action(0)
+            assert icon_sequence == []
+            u.mem_write(button + 0x160, struct.pack("<I", belt))
+            action(16)
+            assert icon_sequence == ["activate", "rebind", "caption"]
+            assert icon_packs[-1] == (second_fp, 19, "fuji-velvia")
+            action(13)
+            manager_exit()
+
+            bridge = PRELOAD + boot.cfg["ICON_BRIDGE_SO"]
+            old_callbacks = bytes(u.mem_read(bridge + 4, 12))
+            old_code = boot.ui_cacheflushes[-1]
+            # Atomic file replacement can preserve size and mtime.
+            boot.ui_icon_inode += 1
+            boot.files[LCD_ICONS_FILE] = with_icon_padding(base_image, b"\1")
+            icon_sequence.clear()
+            lcd_frame()
+            assert icon_calls[-1] == button and len(boot.ui_cacheflushes) == 3
+            assert icon_sequence == ["activate", "rebind", "caption"]
+            assert bytes(u.mem_read(bridge + 4, 12)) != old_callbacks
+            assert bytes(u.mem_read(old_code, 16)) == icon_entry_prefix
+            assert struct.unpack("<I", u.mem_read(bridge, 4))[0] == runtime
+            leave_lcd()
+
+            replacement = boot.files[LCD_ICONS_FILE]
+            active_callbacks = bytes(u.mem_read(bridge + 4, 12))
+            for candidate in (replacement[:-1] + b"\2",
+                              replacement[:4] + struct.pack("<I", 3) + replacement[8:], None):
+                boot.ui_icon_inode += 1
+                if candidate is None:
+                    del boot.files[LCD_ICONS_FILE]
+                else:
+                    boot.files[LCD_ICONS_FILE] = candidate
+                icon_sequence.clear()
+                lcd_frame()
+                assert icon_sequence == ["activate", "rebind", "caption"]
+                assert bytes(u.mem_read(bridge + 4, 12)) == active_callbacks
+                assert len(boot.ui_cacheflushes) == 3
+                leave_lcd()
+            print("PASS: LCD/LUT entry ABI, pack change and pinned icon hot replacement with CRC/ABI fallback")
+            return
+
+        if b"lcd combo masks raw cast bound" in boot.files[DATA + "libzvc_preload.so"]:
+            invoke("lv_open_lcd")
+            invoke("lv_on_cursor", button)
+            called.clear()
+            action(0)
+            assert any(op == 0x3011573e and value == "TMP +00" for op, _, value in called)
+            for _ in range(6):
+                action(5)
+            assert any(op == 0x3011573e and value == "R +00" for op, _, value in called)
+            action(13)
+            manager_exit()
+            print("PASS: current built-in LCD renderer pages")
+            return
+
+        tile_addr = [widgets[key] for key in (0xCE1DDAAF, 0x278A4743, 0xBF331BAA,
+                                             0x6C1AE279, 0xA52216B1, 0xC25939DA,
+                                             0xF317DD02, 0x01AB1A80)]
+        label_addr = [widget + (0x878 if i < 6 else 0x1d8) for i, widget in enumerate(tile_addr)]
+        old_positions = [bytes(u.mem_read(widget + 0x4c, 8)) for widget in tile_addr]
+        u.mem_write(label_addr[5] + 0x2ac, struct.pack("<H", 4))
+        u.mem_write(label_addr[5] + 0x2b2, bytes([52]))
+        u.mem_write(label_addr[5] + 0x2b4, struct.pack("<II", 0x02076000, 0x0207A02D))
+        for widget in tile_addr[:6]:
+            u.mem_write(widget + 0x658 + 0x6f, b"\xff")
+        invoke("lv_open_lcd")
+        invoke("lv_on_cursor", button)
+        called.clear()
+        action(0)
+        assert [(label, value) for op, label, value in called if op == 0x3011573e and label in label_addr] == [
+            (label, "+00\n" + tag) for label, tag in zip(label_addr, ("TMP", "TNT", "SAT", "CON", "GAM", "R", "G", "B"))
+        ]
+        assert all((0x3061372C, widget + 0x658, 0) in called for widget in tile_addr[:6])
+        assert (0x3011573e, widgets[0xF3F34818] + 0x1d8, "\u81ea\u5b9a\u4e49\u6821\u8272") in called
+        view_log = boot.files.get(DATA + "lcd_view.log")
+        if view_log is not None:
+            assert all(name in view_log for name in (b"WID_BOX2", b"WID_ADJ_LBL", b"strength_label"))
+        action(5)
+        called.clear()
+        action(7)
+        assert called == [(0x3011573e, label_addr[0], "+01\nTMP")]
+        for _ in range(29):
+            action(7)
+        assert called[-1] == (0x3011573e, label_addr[0], "+30\nTMP")
+        called.clear()
+        action(7)
+        assert not called
+        def text_x(tile):
+            outer = struct.unpack("<f", u.mem_read(tile_addr[tile] + 0x4c, 4))[0]
+            inset = struct.unpack("<f", u.mem_read(label_addr[tile] + 0x4c, 4))[0]
+            return outer + inset * 0.75
+
+        for _ in range(5):
+            action(5)
+        assert [text_x(i) for i in (5, 6, 7)] == [449.0, 510.0, 571.0]
+        action(5)
+        assert (0x3011573e, label_addr[5], "+00\nG") in called
+        assert [text_x(i) for i in (6, 5, 7)] == [449.0, 510.0, 571.0]
+        action(5)
+        assert (0x3011573e, label_addr[5], "+00\nB") in called
+        assert [text_x(i) for i in (7, 6, 5)] == [449.0, 510.0, 571.0]
+        called.clear()
+        action(8)
+        assert called == [(0x3011573e, label_addr[5], "-01\nB")]
+        boot.files[DATA + "lcd_layout.cfg"] = b"value_y=10\r\nwidth=72\nheight=42\ng_dx=-4\nrgb_align=1\n"
+        action(6)  # G becomes the Combo, then returns to the passive label.
+        action(5)
+        assert text_x(6) == 507.0
+        assert struct.unpack("<f", u.mem_read(label_addr[6] + 0x50, 4))[0] == 10.0
+        assert struct.unpack("<ff", u.mem_read(label_addr[6] + 0x164, 8)) == (72.0, 42.0)
+        assert struct.unpack("<I", u.mem_read(label_addr[6] + 0x2c0, 4))[0] == 0x0207a001
+        del boot.files[DATA + "lcd_layout.cfg"]
+        action(13)
+        manager_exit()
+        assert bytes(u.mem_read(row_table, len(stock_rows))) == stock_rows
+        assert [bytes(u.mem_read(widget + 0x4c, 8)) for widget in tile_addr] == old_positions
+        assert u.mem_read(label_addr[5] + 0x2b2, 1) == bytes([52])
+        assert struct.unpack("<H", u.mem_read(label_addr[6] + 0x2ac, 2))[0] & 4 == 0
+        print("PASS: LCD title and eight fixed-width values; cancel restores geometry")
+        module_path = BOOT_BUILD / "zvc_lcd_ui.bin"
+        if module_path.exists():
+            module = module_path.read_bytes()
+            code = module[16:]
+            assert struct.unpack_from("<4sIII", module) == (b"ZVUI", 1, len(code), zlib.crc32(code))
+            assert code.count(b"TMP\0TNT\0SAT\0") == 1
+
+            def changed_tag(tag):
+                image = code.replace(b"TMP\0TNT\0SAT\0", tag + b"\0TNT\0SAT\0")
+                return module[:12] + struct.pack("<I", zlib.crc32(image)) + image
+
+            def lcd_frame():
+                invoke("lv_open_lcd")
+                invoke("lv_on_cursor", button)
+                called.clear()
+                action(0)
+
+            def close_lcd():
+                action(13)
+                manager_exit()
+
+            boot.files[LCD_UI_FILE] = module
+            lcd_frame()
+            assert (0x3011573e, label_addr[0], "+00\nTMP") in called
+            assert len(boot.ui_cacheflushes) == 1
+            assert list(boot.ui_maps) == boot.ui_cacheflushes
+            assert all(struct.unpack("<I", u.mem_read(label + 0x2bc, 4))[0] == 0x02066026
+                       for label in label_addr)
+            assert all(struct.unpack("<I", u.mem_read(label + 0x2c0, 4))[0] == 0x0207a000
+                       for label in label_addr[6:])
+            assert all(u.mem_read(label + 0x2b2, 1) == bytes([3]) for label in label_addr)
+            assert all(struct.unpack("<II", u.mem_read(label + 0x2b4, 8)) == (0x02076000, 0x0207A02D)
+                       for label in label_addr[6:])
+            replacement = changed_tag(b"NEW")
+            boot.files[LCD_UI_FILE] = replacement
+            invoke("lv_open_lcd")  # Refuses to reload during an active editor.
+            action(5)
+            assert (0x3011573e, label_addr[0], "+00\nTMP") in called
+            assert len(boot.ui_cacheflushes) == 1
+            close_lcd()
+            lcd_frame()
+            assert (0x3011573e, label_addr[0], "+00\nNEW") in called
+            assert len(boot.ui_cacheflushes) == 2
+            assert list(boot.ui_maps) == boot.ui_cacheflushes[-1:]
+            close_lcd()
+
+            for invalid in (b"BAD!" + module[4:], module[:4] + bytes(4) + module[8:],
+                            module[:-1], module[:-1] + bytes([module[-1] ^ 1]), replacement):
+                boot.files[LCD_UI_FILE] = invalid
+                lcd_frame()
+                assert (0x3011573e, label_addr[0], "+00\nNEW") in called
+                assert len(boot.ui_cacheflushes) == 2
+                assert list(boot.ui_maps) == boot.ui_cacheflushes[-1:]
+                close_lcd()
+            boot.ui_fail_flush = True
+            boot.files[LCD_UI_FILE] = module
+            lcd_frame()
+            assert len(boot.ui_cacheflushes) == 3
+            assert list(boot.ui_maps) == boot.ui_cacheflushes[1:2]
+            assert (0x3011573e, label_addr[0], "+00\nNEW") in called
+            close_lcd()
+            del boot.files[LCD_UI_FILE]
+            lcd_frame()
+            assert (0x3011573e, label_addr[0], "+00\nNEW") in called
+            close_lcd()
+            print("PASS: View 32 module A/B activation, RX/cacheflush, active-view pinning and invalid/missing fallback")
         return
     u.mem_write(owner, struct.pack("<I", table))
     u.mem_write(table + 444, struct.pack("<I", native | 1))
@@ -893,9 +1328,18 @@ def test_adjustments():
     bundle = pack_bundle(fixture_recipes())
     cfg = pack_config("fixture-18", "fixture-18", (0, 0, 0, 0, 0, 10))
     boot = Boot(bundle, cfg)
+    if "ICON_BRIDGE_SO" in boot.cfg:
+        boot.files[LCD_ICONS_FILE] = (BOOT_BUILD / "icons" / "zvc_lcd_icons.bin").read_bytes()
     kernel = KernelReplay(boot, dynamic_chroma=True)
     assert boot.run() == 0, boot.logs
+    boot.files.pop(LCD_ICONS_FILE, None)
     manifest = json.loads((BUILD / "lut_view/build/manifest.json").read_text())
+    if "ICON_BRIDGE_SO" in boot.cfg:
+        cold = Boot(bundle, cfg)
+        cold.files[LCD_ICONS_FILE] = (BOOT_BUILD / "icons" / "zvc_lcd_icons.bin").read_bytes()
+        cold_kernel = KernelReplay(cold, dynamic_chroma=True)
+        assert cold.run() == 0, cold.logs
+        verify_ui(cold, manifest, cold_kernel, cold_shortcut=True)
     verify_ui(boot, manifest, kernel)
     # Swap the records and their sharpness bytes to prove boot matches by ID.
     persisted = bytearray(boot.files[DATA + "zvc.cfg"])
@@ -1186,7 +1630,7 @@ def test_install_paths():
     files = read_install_set()
     full = files["zve10_looks.bin"]
     generation = DATA + "releases/" + install_generation(files) + "/"
-    assert files["zvc_boot.elf"] == (BUILD / "zvc_boot/build/zvc_boot.elf").read_bytes()
+    assert files["zvc_boot.elf"] == (BOOT_BUILD / "zvc_boot.elf").read_bytes()
     assert struct.unpack_from("<I", full, 12)[0] == 18
 
     flat = Boot(full)
@@ -1245,6 +1689,121 @@ def test_preload_gate():
     print("PASS: preload mapping, file/text CRC, binding ABI and dirty state gate all native UI writes")
 
 
+def test_preload_defers_native_lcd_monitor():
+    preload = read_install_set()["libzvc_preload.so"]
+    assert b"dlsym" not in preload and b"/proc/self/auxv" not in preload
+    elf = struct.unpack_from("<16sHHIIIIIHHHHHH", preload)
+    segments = [struct.unpack_from("<8I", preload, elf[5] + i * elf[9]) for i in range(elf[10])]
+    dynamic = next(segment for segment in segments if segment[0] == 2)
+    tags = dict(struct.iter_unpack("<II", preload[dynamic[1]:dynamic[1] + dynamic[4]]))
+    u = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    map_preload(u, preload)
+    obj, stack, returned = LIBOBJ, 0x7000F000, 0x71000000
+    u.mem_map(obj, 0x110000)
+    u.mem_map(0x70000000, 0x10000)
+    u.mem_map(returned, 0x1000)
+    create, detach = obj + 0x10C7C8, obj + 0x10A1B4
+    for address in (create, detach):
+        offset = address - obj
+        u.mem_write(address, LIBOBJ_ORIGINAL[offset:offset + 12])
+    cfg = build_constants()
+    binding = PRELOAD + cfg["UI_SO_BINDING"]
+    flight = b"/setting/zvc/flight.log" in preload
+    assert flight == (b"/setting/zvc/crash.log" in preload)
+    activity, startup_calls = [], []
+    in_init, display_ready = True, False
+    monitor_log = bytearray()
+
+    def syscall(uc, _number, _data):
+        n, a, b, c = (uc.reg_read(reg) for reg in (UC_ARM_REG_R7, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+        if in_init:
+            startup_calls.append(n)
+        if flight and n == 174:
+            assert in_init and a in (11, 7, 4, 6)
+            rc = 0
+        elif flight and n == 263:
+            assert a == 1
+            uc.mem_write(b, bytes(8))
+            rc = 0
+        elif flight and n == 5 and bytes(uc.mem_read(a, 24)) == b"/setting/zvc/flight.log\0":
+            rc = -2  # Simulate unavailable diagnostics storage.
+        elif n == 5:
+            name = bytes(uc.mem_read(a, 64)).split(b"\0", 1)[0]
+            if in_init:
+                assert name in (b"/proc/self/comm", b"/setting/zvc/zvc.disable"), name
+                rc = 200 if name == b"/proc/self/comm" else -2
+            else:
+                assert name in (b"/setting/zvc/lcd_monitor.log", b"/setting/zvc"), name
+                rc = 201
+        elif n == 3:
+            assert in_init and a == 200
+            uc.mem_write(b, b"im.elf\n")
+            rc = 7
+        elif n == 4:
+            assert display_ready and a == 201
+            monitor_log.extend(uc.mem_read(b, c))
+            rc = c
+        elif n in (6, 118):
+            rc = 0
+        elif n == 2:
+            assert in_init
+            rc = 123
+        else:
+            assert in_init and n == 120 and a == 0x50F00, (n, a)
+            rc = 124
+        uc.reg_write(UC_ARM_REG_R0, rc & 0xFFFFFFFF)
+
+    def executable(uc, address, _size, _data):
+        if in_init:
+            assert PRELOAD <= address < PRELOAD + len(preload), hex(address)
+
+    def native_thread(uc, address, _size, _data):
+        assert display_ready and not in_init, "pthread was called before native UI readiness"
+        a, b, c, d = (uc.reg_read(reg) for reg in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
+        if address == create:
+            assert not b and PRELOAD <= c < PRELOAD + len(preload)
+            assert d == binding + 44
+            uc.mem_write(a, struct.pack("<I", 0x1234))
+        else:
+            assert a == 0x1234
+        activity.append(address)
+        uc.reg_write(UC_ARM_REG_R0, 0)
+        uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+    def invoke(start):
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, returned)
+        u.reg_write(UC_ARM_REG_R1, 0x22)
+        u.emu_start(start, returned, count=100000)
+
+    u.hook_add(UC_HOOK_INTR, syscall)
+    u.hook_add(UC_HOOK_CODE, executable)
+    for address in (create, detach):
+        u.hook_add(UC_HOOK_CODE, native_thread, begin=address, end=address)
+    u.mem_write(binding + 8, struct.pack("<I", obj))
+    u.mem_write(binding + 44, struct.pack("<I", 1))
+    invoke(PRELOAD + tags[12])
+    has_worker = b"native brightness monitor" in preload
+    expected = [5, 3, 6, 5, 2] + ([120] if has_worker else [])
+    if flight:
+        expected[4:4] = [174] * 4 + [263, 5]
+    assert startup_calls == expected, startup_calls
+    assert not activity and not monitor_log
+    in_init = False
+    hook = PRELOAD + cfg["LV_SO_ON_CS_CUSTOM_KEY"]
+    u.mem_write(binding + 44, struct.pack("<I", 0))
+    invoke(hook)
+    assert not activity and not monitor_log
+    u.mem_write(binding + 44, struct.pack("<I", 1))
+    display_ready = True
+    invoke(hook)
+    invoke(hook)
+    assert activity == ([create, detach] if has_worker else [])
+    if b"/setting/zvc/lcd_monitor.log" in preload:
+        assert b"UI: native brightness monitor started" in monitor_log
+    print("PASS: DT_INIT only uses syscalls; pthread is gated by native UI readiness")
+
+
 def test():
     recipes = fixture_recipes()
     first, second = recipes[1], recipes[-1]
@@ -1284,15 +1843,16 @@ def test():
     assert good.libobj_memory[OPEN_VB + 8:open_vb_end] == LIBOBJ_ORIGINAL[OPEN_VB + 8:open_vb_end]
     assert good.memory[CS_EXEC_PLAIN:CS_EXEC_PLAIN + 12] == ORIGINAL[CS_EXEC_PLAIN:CS_EXEC_PLAIN + 12]
     assert good.memory[0x85720C:0x857210] == ORIGINAL[0x85720C:0x857210]
-    assert good.writes == 20
+    assert good.writes == 22, good.writes  # Includes ProductEntry.
+    assert good.u.mem_read(good.binding + 44, 4) == b"\x01\0\0\0"
     for i in range(1, good.writes + 1):
         fault = Boot(bundle, cfg, fail_write=i)
-        initial_ui = bytes(fault.u.mem_read(fault.binding, 44)), bytes(fault.u.mem_read(fault.state, 2060))
+        initial_ui = bytes(fault.u.mem_read(fault.binding, 48)), bytes(fault.u.mem_read(fault.state, 2060))
         assert fault.run() != 0 and not fault.stopped, (i, fault.logs)
         assert bytes(fault.memory) == ORIGINAL, i
         assert bytes(fault.libobj_memory) == LIBOBJ_ORIGINAL, i
-        assert fault.applied == [], i
-        assert (bytes(fault.u.mem_read(fault.binding, 44)), bytes(fault.u.mem_read(fault.state, 2060))) == initial_ui
+        assert [sel for sel, _ in fault.applied] == ([1, 0] if i == good.writes else []), i
+        assert (bytes(fault.u.mem_read(fault.binding, 48)), bytes(fault.u.mem_read(fault.state, 2060))) == initial_ui
     for offset in (0x86126A, 0xA8AFD4, 0xA8AFD8, 0x30412A, 0x2FB2A0, 0x2FF988, 0x8629F8):
         bad = Boot(bundle, cfg)
         bad.memory[offset] ^= 1
@@ -1323,6 +1883,7 @@ def test():
 if __name__ == "__main__":
     test_install_paths()
     test_preload_gate()
+    test_preload_defers_native_lcd_monitor()
     test_full_packets()
     test()
     test_adjustments()

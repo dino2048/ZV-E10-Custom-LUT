@@ -8,9 +8,11 @@ import json
 from pathlib import Path
 import re
 import shlex
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 DEVICE_DIR = "/setting/zvc"
@@ -21,6 +23,10 @@ DISABLED = f"{DEVICE_DIR}/zvc.disable"
 BUNDLE = "zve10_looks.bin"
 COMPANIONS = ("zvc_fl4.ko", "style_menu.bin", "lut_view.bin")
 FILES = (*COMPANIONS, BUNDLE, "zvc_boot.elf", "libzvc_preload.so")
+LCD_UI = "zvc_lcd_ui.bin"
+LCD_ICONS = "zvc_lcd_icons.bin"
+MENU_TOUCH = "zvc_menu_touch.bin"
+OPTIONAL_IMAGES = {LCD_UI: (b"ZVUI", (1,)), LCD_ICONS: (b"ZVIC", (3, 4)), MENU_TOUCH: (b"ZVMT", (1,))}
 SUPPORTED_SESSIONS = {
     ("terminal", "2.02"): "30110_05.2025031501",
     ("jiritsu", "2.02"): "30110_05.2025031501",
@@ -36,14 +42,24 @@ def md5(data):
 def read_payloads(directory):
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     entries = manifest["files"]
-    if set(entries) != set(FILES):
-        raise ValueError("manifest must contain exactly the six release files")
+    names = (*FILES, *(name for name in OPTIONAL_IMAGES if name in entries))
+    if set(entries) != set(names):
+        raise ValueError("manifest must contain the release files and only supported optional modules")
     payloads = {}
-    for name in FILES:
+    for name in names:
         data = (directory / name).read_bytes()
         actual = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
         if entries[name] != actual:
             raise ValueError(f"payload SHA-256 or length mismatch: {name}")
+        if name in OPTIONAL_IMAGES:
+            limit = 32768 if name == LCD_ICONS else 16400
+            if not 20 <= len(data) <= limit:
+                raise ValueError(f"invalid LCD module size: {name}")
+            magic, abi, size, crc = struct.unpack_from("<4sIII", data)
+            expected_magic, supported_abis = OPTIONAL_IMAGES[name]
+            if (magic != expected_magic or abi not in supported_abis or
+                    size != len(data) - 16 or crc != zlib.crc32(data[16:])):
+                raise ValueError(f"invalid LCD module header or CRC: {name}")
         payloads[name] = data
     generation = hashlib.sha256(b"".join(payloads[n] for n in COMPANIONS)).hexdigest()[:24]
     if manifest["generation"] != generation:
@@ -147,18 +163,24 @@ class Camera:
             raise CameraError(f"readback mismatch: {path}")
         return data
 
-    def upload_available(self):
-        """True when the toolkit session advertises the verified fast upload."""
+    def upload_max_bytes(self):
+        """Return advertised fast-upload max_bytes, or 0 when unavailable."""
         try:
             state = json.loads(
                 (self.args.session_dir / "state.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return False
+            return 0
         upload = state.get("upload")
-        return (state.get("write_mode") is True and isinstance(upload, dict)
+        if (state.get("write_mode") is True and isinstance(upload, dict)
                 and upload.get("action") == "upload-file"
                 and isinstance(upload.get("max_bytes"), int)
-                and upload["max_bytes"] >= 65536)
+                and upload["max_bytes"] > 0):
+            return upload["max_bytes"]
+        return 0
+
+    def upload_available(self, size=1):
+        """True when the toolkit session advertises verified fast upload for size bytes."""
+        return 0 < size <= self.upload_max_bytes()
 
     def upload_file(self, data, path):
         """Store one file through the toolkit's single-transfer action."""
@@ -192,7 +214,7 @@ class Camera:
             raise UnknownResult("upload was not confirmed on the camera")
 
     def write_stage(self, data, path):
-        if path.startswith(DEVICE_DIR + "/") and self.upload_available():
+        if path.startswith(DEVICE_DIR + "/") and self.upload_available(len(data)):
             self.upload_file(data, path)
             self.verify(path, md5(data))
             return

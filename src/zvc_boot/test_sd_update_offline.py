@@ -17,7 +17,7 @@ class ReleaseTest(unittest.TestCase):
     def setUpClass(cls):
         cls.files = read_payloads(Path(os.environ.get("ZVC_TEST_INSTALL_SET", ROOT / "prebuilt")))
         fixtures = Path(os.environ.get("ZVC_ARM_BUILD", str(ROOT / "src")))
-        cfg = fixtures / "zvc_boot/build/boot_cfg.h"
+        cfg = Path(os.environ.get("ZVC_ARM_BOOT_BUILD", fixtures / "zvc_boot/build")) / "boot_cfg.h"
         cls.constants = cfg.read_text() if cfg.is_file() else None
 
     def constant(self, name):
@@ -70,9 +70,9 @@ class ReleaseTest(unittest.TestCase):
             self.assertLessEqual(entry + 4, executable[4], symbol)
         binding = self.constant("UI_SO_BINDING")
         self.assertGreaterEqual(binding, writable[2])
-        self.assertLessEqual(binding + 44, writable[2] + writable[4])
+        self.assertLessEqual(binding + 48, writable[2] + writable[4])
         offset = writable[1] + binding - writable[2]
-        self.assertEqual(data[offset:offset + 44], struct.pack("<I", 0x5a554939) + bytes(40))
+        self.assertEqual(data[offset:offset + 48], struct.pack("<I", 0x5a55493a) + bytes(44))
         state = self.constant("UI_SO_STATE")
         self.assertEqual(state % 4, 0)
         self.assertGreaterEqual(state, writable[2] + writable[4])

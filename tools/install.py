@@ -7,7 +7,7 @@ from pathlib import Path
 from secrets import token_hex
 
 from camera_install import (
-    BUNDLE, Camera, CameraError, DEVICE_DIR, DISABLED, FILES, PRELOAD, PRELOAD_LINE,
+    BUNDLE, Camera, CameraError, DEVICE_DIR, DISABLED, FILES, OPTIONAL_IMAGES, PRELOAD, PRELOAD_LINE,
     ROOT, UnknownResult, maintenance_lock, md5, parser, quote, read_payloads,
 )
 
@@ -56,7 +56,8 @@ def active_stored_pack(camera, protected):
 
 
 def install_locked(camera, payloads, replace_bundle, skip_preload):
-    paths = {name: f"{DEVICE_DIR}/{name}" for name in FILES}
+    names = (*FILES, *(name for name in OPTIONAL_IMAGES if name in payloads))
+    paths = {name: f"{DEVICE_DIR}/{name}" for name in names}
     config = f"{DEVICE_DIR}/zvc.cfg"
     protected = {config: camera.digest(config)}
     active = paths[BUNDLE]
@@ -78,7 +79,7 @@ def install_locked(camera, payloads, replace_bundle, skip_preload):
         else:
             preload = None
 
-    payloads_by_path = {paths[n]: payloads[n] for n in FILES if paths[n] in previous}
+    payloads_by_path = {paths[n]: payloads[n] for n in names if paths[n] in previous}
     if active in payloads_by_path and (stored := active_stored_pack(camera, protected)):
         path, checksum = stored
         previous[path] = checksum
@@ -162,6 +163,13 @@ def install_locked(camera, payloads, replace_bundle, skip_preload):
         print(f"Rolled back changed files. Backup: {backup}", file=sys.stderr)
         raise
     print("Installation verified. Close the service session before restarting the camera.")
+    print("Tip: Want your own film looks? Train custom .cube/.dcp/TIFF pairs with training/fit_look.py (see training/README.md).")
+    try:
+        zvm_out = camera.shell("ls /setting/zvm/libzvm_preload.so 2>/dev/null || true")
+        if "libzvm_preload.so" not in (zvm_out or ""):
+            print("Tip: Companion plugin ZV-E10-Mods (https://github.com/dino2048/ZV-E10-Mods) adds ISO AUTO Min. SS + in-memory 5 GHz Wi-Fi (both recommended, zero /usr edits, coexists with Custom LUT; legacy 5 GHz firmware-patch users can migrate via its detect + restore-legacy-5g).")
+    except Exception:
+        pass
     try:
         camera.shell(f"busybox rmdir {stage}")
     except CameraError as exc:
@@ -170,14 +178,44 @@ def install_locked(camera, payloads, replace_bundle, skip_preload):
         print("The existing disable flag is still set.")
 
 
+def seed_preset_packs(camera, bundles_dir):
+    """Install bundled brand packs into /setting/zvc/packs/ without overwriting existing packs."""
+    if not bundles_dir or not bundles_dir.is_dir():
+        return
+    packs = sorted(bundles_dir.glob("*.bin"))
+    if not packs:
+        return
+    camera.shell(f"busybox mkdir -p {DEVICE_DIR}/packs")
+    added = 0
+    for pack in packs:
+        data = pack.read_bytes()
+        if not is_24_coefficient_bundle(data):
+            continue
+        dest = f"{DEVICE_DIR}/packs/{pack.name}"
+        if camera.digest(dest) is not None:
+            continue
+        camera.write_stage(data, dest)
+        camera.shell(f"busybox chmod 600 {quote(dest)}")
+        added += 1
+    if added:
+        camera.shell("sync")
+        print(f"Seeded {added} preset look pack(s) into {DEVICE_DIR}/packs/.")
+
+
 def main():
     p = parser(__doc__)
     p.add_argument("--payload-dir", type=Path, default=ROOT / "prebuilt")
+    p.add_argument("--bundles-dir", type=Path, default=ROOT / "looks" / "bundles",
+                   help="Directory of preset .bin packs to seed into /setting/zvc/packs/")
+    p.add_argument("--no-seed-packs", action="store_true", help="Skip seeding preset packs")
     p.add_argument("--skip-preload", action="store_true")
     p.add_argument("--replace-bundle", action="store_true", help="Install the bundled looks over an existing bundle")
     args = p.parse_args()
     try:
-        install(Camera(args), read_payloads(args.payload_dir), args.replace_bundle, args.skip_preload)
+        camera = Camera(args)
+        install(camera, read_payloads(args.payload_dir), args.replace_bundle, args.skip_preload)
+        if not args.no_seed_packs:
+            seed_preset_packs(camera, args.bundles_dir)
     except UnknownResult as exc:
         p.exit(1, f"Camera state uncertain: {exc}. Inspect backups and current file hashes before retrying.\n")
     except (CameraError, OSError, ValueError, KeyError) as exc:

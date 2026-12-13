@@ -12,6 +12,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from arm_toolchain import arm_tool
+from lut_view.build_lcd_ui import LCD_UI_NAME, build_lcd_ui
+from lcd_icons.build_icons import COMPARE_NAME, ICONS_NAME, PREVIEW_NAME, build as build_icons
 BASE = HERE.parent
 OUT = HERE / "build"
 INSTALL_DIR = OUT / "manual-install"
@@ -25,6 +27,8 @@ def run(cmd):
         print("STDOUT:", r.stdout)
         print("STDERR:", r.stderr)
         raise SystemExit(f"Command failed: {cmd}")
+    if "warning:" in r.stderr.lower():
+        raise SystemExit(r.stderr)
     return r.stdout
 
 
@@ -83,24 +87,65 @@ def read_install_set():
     return files
 
 
-def write_install_set(files):
-    INSTALL_DIR.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=OUT) as temporary:
+def write_install_set(files, directory):
+    directory.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory.parent) as temporary:
         stage = Path(temporary)
-        for name in INSTALL_NAMES:
+        for name in files:
             (stage / name).write_bytes(files[name])
         (stage / "manifest.json").write_text(
             json.dumps(install_manifest(files), indent=2) + "\n", encoding="utf-8")
-        for name in (*INSTALL_NAMES, "manifest.json"):
-            (stage / name).replace(INSTALL_DIR / name)
+        for name in (*files, "manifest.json"):
+            (stage / name).replace(directory / name)
 
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True, help="24-coefficient v2 filter bundle")
+    parser.add_argument("--reuse-prebuilt-module", action="store_true",
+                        help="use the verified release kernel module for a user-space-only build")
+    lcd_modes = parser.add_mutually_exclusive_group()
+    lcd_modes.add_argument("--lcd-readonly", action="store_true",
+                           help="build a separate kit that probes LCD state without applying calibration")
+    lcd_modes.add_argument("--lcd-write-trace", action="store_true",
+                           help="build a separate kit for explicit Slot0/DIRTY tests with checkpoints")
+    lcd_modes.add_argument("--lcd-layout-trace", action="store_true",
+                           help="build a separate hot-layout and brightness diagnostics kit")
+    lcd_modes.add_argument("--lcd-ui-hot", action="store_true",
+                           help="build a separate View 32 hot-load test kit")
+    lcd_modes.add_argument("--lcd-ui-icons", action="store_true",
+                           help="build the separate View 32 left badge diagnostic kit")
+    parser.add_argument("--flight-diag", action="store_true",
+                        help="Enable crash capture and UI event logs in a separate build directory")
+    parser.add_argument("--no-write-trace", action="store_true",
+                        help="omit ZVC_LCD_WRITE_TRACE for a compact release build")
+    parser.add_argument("--menu-touch", action="store_true",
+                        help="bundle optional menu-touch module and dormant boot gates")
     args = parser.parse_args()
     OUT.mkdir(exist_ok=True)
+    out = OUT
+    diagnostic_flags = []
+    if args.lcd_readonly:
+        out = OUT / "lcd-readonly"
+        diagnostic_flags = ["-DZVC_LCD_READONLY"]
+    elif args.lcd_write_trace or args.lcd_layout_trace:
+        out = OUT / ("lcd-layout-trace" if args.lcd_layout_trace else "lcd-write-trace")
+        diagnostic_flags = ["-DZVC_LCD_WRITE_TRACE"]
+    elif args.lcd_ui_hot:
+        out = OUT / "lcd-ui-hot"
+        diagnostic_flags = ["-DZVC_LCD_WRITE_TRACE"]
+    elif args.lcd_ui_icons:
+        out = OUT / ("lcd-ui-icons-release" if args.no_write_trace else "lcd-ui-icons-boot-gated")
+        diagnostic_flags = (["-DZVC_LCD_ICONS", "-Oz"] if args.no_write_trace
+                            else ["-DZVC_LCD_WRITE_TRACE", "-DZVC_LCD_ICONS", "-Oz"])
+    if args.menu_touch:
+        diagnostic_flags = [*diagnostic_flags, "-DZVC_MENU_TOUCH"]
+    if args.flight_diag:
+        diagnostic_flags.append("-DZVC_FLIGHT_DIAG")
+        out = out / "flight-diag"
+    out.mkdir(parents=True, exist_ok=True)
+    install_dir = out / "manual-install"
     da_dir = BASE / "style_menu" / "build_DA"
     lv_dir = BASE / "lut_view" / "build"
     da_bin, lv_bin = da_dir / "style_menu.bin", lv_dir / "lut_view.bin"
@@ -114,7 +159,16 @@ def main():
 
     da_m = json.loads((da_dir / "manifest.json").read_text(encoding="utf-8"))
     module_dir = BASE / "fl4_kmod/build"
-    module = (module_dir / "zvc_fl4.ko").read_bytes()
+    if args.reuse_prebuilt_module:
+        prebuilt = BASE.parent / "prebuilt"
+        manifest = json.loads((prebuilt / "manifest.json").read_text(encoding="utf-8"))
+        module = (prebuilt / "zvc_fl4.ko").read_bytes()
+        if manifest["files"]["zvc_fl4.ko"] != {
+            "bytes": len(module), "sha256": hashlib.sha256(module).hexdigest(),
+        }:
+            parser.error("release kernel module does not match prebuilt/manifest.json")
+    else:
+        module = (module_dir / "zvc_fl4.ko").read_bytes()
     bundle = args.bundle.read_bytes()
     if len(bundle) < 24 or bundle[:8] != b"ZVLOOK01":
         parser.error("invalid filter bundle header")
@@ -126,7 +180,7 @@ def main():
     if any(struct.unpack_from("<I", bundle, 20 + slot * stride + 100)[0] not in (2, 3)
            for slot in range(count)):
         parser.error("all filters must include 24 coefficients; mixed bundles are unsupported")
-    if version == 2:
+    if version == 2 and not args.reuse_prebuilt_module:
         manifest = json.loads((module_dir / "kmod-manifest.json").read_text(encoding="utf-8"))
         if ("-DZVC_ENABLE_DYNAMIC_CHROMA=1" not in manifest["extra_cflags"] or
                 hashlib.sha256(module).hexdigest() != manifest["sha256"]):
@@ -146,13 +200,16 @@ def main():
     if hashlib.sha256(lv_data).hexdigest() != lv_m["sha256"]:
         raise SystemExit("LUT view manifest does not match the binary")
     # 2) Build freestanding ARM shared library libzvc_preload.so (DT_INIT = zvc_preload_init)
-    preload_so = OUT / "libzvc_preload.so"
+    preload_so = out / "libzvc_preload.so"
     run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-mfpu=vfpv3", "-mfloat-abi=softfp",
          "-fPIC", "-fvisibility=hidden", "-Os", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-nostdlib", "-shared", "-Wl,-z,text",
          "-Wl,-init,zvc_preload_init", "-Wl,-soname,libzvc_preload.so",
-         "-Wl,--build-id=none", HERE / "libzvc_preload.c", HERE / "sd_update.c", HERE / "pack_store.c",
-         BASE / "lut_view/lut_view.c", "-o", preload_so])
+         "-Wl,--build-id=none", *diagnostic_flags, HERE / "libzvc_preload.c", HERE / "sd_update.c", HERE / "pack_store.c",
+         HERE / "lcd_cal.c", HERE / "lcd_cal_store.c", HERE / "lcd_cal_runtime.c",
+         HERE / "menu_touch_loader.c",
+         BASE / "lut_view/lut_view.c",
+         BASE / "lut_view/lcd_ui_loader.c", "-o", preload_so])
 
     # Verify dynamic header of libzvc_preload.so has INIT and ZERO NEEDED libs!
     dyn = run([arm_tool("readelf"), "-d", preload_so])
@@ -161,10 +218,17 @@ def main():
     assert "(INIT)" in dyn, "Missing DT_INIT!"
     assert "(NEEDED)" not in dyn, "Unexpected external library dependency!"
     assert not run([arm_tool("nm"), "-u", preload_so]).strip(), "Unresolved preload symbol"
+    assert "R_ARM_" not in run([arm_tool("readelf"), "-Wr", preload_so]), "Unexpected preload relocation"
 
-
-    preload_data = preload_so.read_bytes()
+    # Boot needs internal symbol offsets. The camera only needs the dynamic
+    # symbol table, so strip the upload copy after recording those offsets.
     preload_syms = nm_syms(preload_so)
+    strip_extra = ["--remove-section=.comment", "--remove-section=.ARM.attributes"] if args.lcd_ui_icons else []
+    run([arm_tool("objcopy"), "--strip-unneeded", *strip_extra, preload_so])
+    preload_data = preload_so.read_bytes()
+    if len(preload_data) > 65536:
+        raise SystemExit(f"libzvc_preload.so exceeds the 64 KiB fast upload limit ({len(preload_data)} B)")
+    print(f"libzvc_preload.so headroom: {65536 - len(preload_data)} B below 65536 B cap")
 
     cfg = f"""#pragma once
 #include <stdint.h>
@@ -205,7 +269,7 @@ def main():
     cfg += f"#define DA_SHORTCUT_ROW {da_syms['da_shortcut_row']:#x}u\n"
     for name in ("popup_draw", "popup_renderer", "popup_confirm", "popup_confirmer"):
         cfg += f"#define DA_OFF_{name.upper()} {da_syms['da_' + name] - da_link:#x}u\n"
-    for name in ("menu_action", "menu_ok", "menu_exit", "menu_redraw"):
+    for name in ("menu_action", "menu_ok", "menu_exit", "menu_redraw", "product_entry"):
         for symbol in (name, name + "_handler", name + "_resume"):
             cfg += f"#define DA_OFF_{symbol.upper()} {da_syms['da_' + symbol] - da_link:#x}u\n"
     cfg += f"#define DA_OFF_NATIVE_MENU_REDRAW {da_syms['da_native_menu_redraw'] - da_link:#x}u\n"
@@ -216,11 +280,14 @@ def main():
     segments = [struct.unpack_from("<8I", preload_data, h[5] + i * h[9]) for i in range(h[10])]
     text = next(ph for ph in segments if ph[0] == 1 and ph[6] & 1)
     data = next(ph for ph in segments if ph[0] == 1 and ph[6] & 2)
-    if text[1] or text[2] or text[6] & 2 or data[6] & 1 or not 0 < text[4] <= 49152:
+    if (text[1] or text[2] or text[6] & 2 or data[6] & 1 or text[4] != text[5]
+            or not 0 < text[4] <= data[1] <= len(preload_data)):
         raise SystemExit("Unexpected preload executable segment layout")
     for prefix, names in (("SD", ("enter", "draw", "confirm", "lang_text", "shortcut_init",
-                                  "set_root", "menu_action", "menu_ok", "menu_exit", "menu_redraw")),
-                          ("LV", ("before_enter", "on_action", "on_exit", "on_cursor", "settings_value", "on_cs_custom_key"))):
+                                  "set_root", "menu_action", "menu_ok", "menu_exit", "menu_redraw",
+                                  "product_entry")),
+                          ("LV", ("before_enter", "on_action", "on_exit", "on_cursor", "settings_value",
+                                  "on_cs_custom_key", "open_lcd"))):
         for name in names:
             offset = preload_syms[("zvc_sd_" if prefix == "SD" else "lv_") + name]
             if offset % 4 or not 0 < offset <= text[4] - 4:
@@ -239,20 +306,66 @@ def main():
     cfg += artifact_constants("LV", lv_data)
     cfg += artifact_constants("KMOD", files["zvc_fl4.ko"])
     cfg += relocation_table("da", da_elf, da_data, da_link)
-    (OUT / "boot_cfg.h").write_text(cfg, encoding="utf-8")
+    if args.lcd_ui_icons:
+        gates_elf, gates_bin = out / "icon_gates.elf", out / "icon_gates.bin"
+        run([arm_tool("gcc"), "-march=armv7-a", "-mthumb", "-nostdlib", "-static",
+             "-Wl,-Ttext=0", "-Wl,-e,zvi_gate_resolver", "-Wl,--build-id=none",
+             BASE / "lcd_icons/lcd_icon_gates.S", "-o", gates_elf])
+        gates_syms = nm_syms(gates_elf)
+        run([arm_tool("objcopy"), "-O", "binary", "-j", ".text", gates_elf, gates_bin])
+        gates_data = gates_bin.read_bytes()
+        if not 0 < len(gates_data) <= 192:
+            raise SystemExit("Icon gates exceed the reserved cave")
+        cfg += f"#define ICON_BRIDGE_SO {preload_syms['zvc_icon_bridge']:#x}u\n"
+        for name in ("gate_resolver", "gate_normal", "gate_normal_grid", "gate_lookup", "gate_size", "orig_resolver", "orig_lookup",
+                     "bridge_ptr", "resume_resolver", "resume_lookup", "native_size"):
+            cfg += f"#define ICON_{name.upper()} {gates_syms['zvi_' + name] & ~1:#x}u\n"
+        gates = ", ".join(hex(byte) for byte in gates_data)
+        cfg += f"static const uint8_t icon_gates[] = {{ {gates} }};\n"
+    if args.menu_touch:
+        tg_elf, tg_bin = out / "touch_gates.elf", out / "touch_gates.bin"
+        run([arm_tool("gcc"), "-march=armv7-a", "-mthumb", "-nostdlib", "-static",
+             "-Wl,-Ttext=0", "-Wl,-e,zvt_gate_press", "-Wl,--build-id=none",
+             BASE / "menu_touch/menu_touch_gates.S", "-o", tg_elf])
+        tg_syms = nm_syms(tg_elf)
+        run([arm_tool("objcopy"), "-O", "binary", "-j", ".text", tg_elf, tg_bin])
+        tg_data = tg_bin.read_bytes()
+        if not 0 < len(tg_data) <= 128:
+            raise SystemExit("Touch gates exceed the reserved cave")
+        cfg += f"#define TOUCH_BRIDGE_SO {preload_syms['zvc_touch_bridge']:#x}u\n"
+        for name in ("gate_press", "gate_release", "bridge_ptr", "resume_press", "resume_release"):
+            cfg += f"#define TOUCH_{name.upper()} {tg_syms['zvt_' + name] & ~1:#x}u\n"
+        tg_bytes = ", ".join(hex(byte) for byte in tg_data)
+        cfg += f"static const uint8_t touch_gates[] = {{ {tg_bytes} }};\n"
+    (out / "boot_cfg.h").write_text(cfg, encoding="utf-8")
 
     # 1) Build freestanding static ARM zvc_boot.elf
-    boot_elf = OUT / "zvc_boot.elf"
+    boot_elf = out / "zvc_boot.elf"
     run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-Os", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-nostdlib", "-static", "-Wl,-e,_start",
-         "-Wl,--build-id=none", "-DZVC_BOOT_STORAGE", "-I", HERE, HERE / "zvc_boot.c",
+         "-Wl,--build-id=none", "-DZVC_BOOT_STORAGE", "-I", out, HERE / "zvc_boot.c",
          HERE / "pack_store.c", "-o", boot_elf])
 
     files["zvc_boot.elf"] = boot_elf.read_bytes()
     files["libzvc_preload.so"] = preload_data
-    write_install_set(files)
-    (OUT / "release.json").write_text(json.dumps({"generation": release}, indent=2) + "\n", encoding="ascii")
-    print(f"Manual install: copy the six payload files from {INSTALL_DIR} to /setting/zvc/")
+    if args.lcd_ui_hot or args.lcd_ui_icons:
+        files[LCD_UI_NAME] = build_lcd_ui(out / LCD_UI_NAME)
+    if args.lcd_ui_icons:
+        files[ICONS_NAME] = build_icons(out / "icons", runtime=True, trace=not args.no_write_trace)
+        (out / PREVIEW_NAME).write_bytes((out / "icons" / PREVIEW_NAME).read_bytes())
+        comparison = out / "icons" / COMPARE_NAME
+        if comparison.is_file():
+            (out / COMPARE_NAME).write_bytes(comparison.read_bytes())
+    if args.menu_touch:
+        touch_out = out / "zvc_menu_touch.bin"
+        touch_cmd = [sys.executable, "-B", BASE / "menu_touch/build_touch.py", "--mtf2", "--framed", "--out", touch_out]
+        if args.flight_diag:
+            touch_cmd.append("--flight-diag")
+        run(touch_cmd)
+        files["zvc_menu_touch.bin"] = touch_out.read_bytes()
+    write_install_set(files, install_dir)
+    (out / "release.json").write_text(json.dumps({"generation": release}, indent=2) + "\n", encoding="ascii")
+    print(f"Manual install: copy the {len(files)} payload files from {install_dir} to /setting/zvc/")
 
     for f in (boot_elf, preload_so):
         b = f.read_bytes()
