@@ -187,6 +187,57 @@ int zvc_resample_gamma_g0s1(uint32_t dst_y[96], const uint32_t src_y[96])
     return resample_gamma(dst_y, src_y, G0S1_SEG);
 }
 
+/* The native continuation copies the original nine exponents. Only the
+ * ordinates need replacing, after the movie wrapper's native fallback. */
+static __attribute__((noinline)) int movie_gamma_resample(uint32_t *dest,
+                                                          const uint32_t *axis)
+{
+    ZvcLiveSnapshot live;
+    zvc_read_snapshot(&live);
+    return live.sel && (live.mask & 4u) && !zvc_should_bypass() &&
+           resample_gamma(dest, live.gamma, axis);
+}
+
+__attribute__((noinline)) void movie_gamma_copy(uint32_t *dest, const uint32_t *native,
+                                                uint32_t caller)
+{
+    uint32_t generation, sel, mask;
+    if ((caller == 0x63c080e5u || caller == 0x63c07edfu) &&
+        !zvc_should_bypass() &&
+        zvc_read_gamma_gate(&generation, &sel, &mask) && sel && (mask & 4u) &&
+        movie_gamma_resample(dest, native + 96))
+        return;
+
+    ((void (*)(uint32_t *, const uint32_t *, uint32_t))0x63ae83ecu)(dest, native, 384u);
+}
+
+__attribute__((naked, noinline)) void movie_isp_gamma_entry(void)
+{
+    __asm__ volatile(
+        "str r0, [r7, #0x424]\n"
+        "ldr r2, [sp, #20]\n" /* 0x63e1a982 saved caller LR */
+        "push {r4, lr}\n"
+        "add r0, r7, #0x27c\n"
+        "mov r1, r4\n"
+        "bl movie_gamma_copy\n"
+        "pop {r4, lr}\n"
+        "ldr pc, =0x63e1a9c5\n");
+}
+
+__attribute__((naked, noinline)) void movie_buffer_gamma_entry(void)
+{
+    __asm__ volatile(
+        "ldr r2, [sp, #12]\n" /* 0x63e1aaaa saved caller LR */
+        "push {r4, lr}\n"
+        "mov r0, r6\n"
+        "mov r1, r5\n"
+        "bl movie_gamma_copy\n"
+        "pop {r4, lr}\n"
+        "add r5, r5, #0x180\n"
+        "add r6, r6, #0x180\n"
+        "ldr pc, =0x63e1aad3\n");
+}
+
 /* Single-point EC Gamma hook at 0x63BE0182 (FUN_63BE0148, LiveView + Still + Movie).
  * Zero net stack delta, no firmware calls, no .data table mutation.
  * Replays original 5 instructions last so CPSR Z-flag for beq.w at 0x63BE018E is preserved. */

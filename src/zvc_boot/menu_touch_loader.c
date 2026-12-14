@@ -195,7 +195,8 @@ int zvc_menu_touch_enabled(void)
     if (!touch_cfg_loaded) {
         uint8_t buf[16];
         int n = zvc_read_all(PACK_CALL(5, TOUCH_CFG_PATH, O_NOFOLLOW | O_NONBLOCK, 0), buf, sizeof(buf));
-        touch_cfg_on = (n == 13 && zvc_bytes_equal(buf, "menu_touch=1\n", 13));
+        /* Default to enabled when menu_touch.cfg is absent; only disable on explicit menu_touch=0. */
+        touch_cfg_on = !(n == 13 && zvc_bytes_equal(buf, "menu_touch=0\n", 13));
         touch_cfg_loaded = 1;
     }
     return touch_cfg_on;

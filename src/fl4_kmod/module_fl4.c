@@ -3,6 +3,8 @@
 
 #define COORD_VA      0x63de876eu
 #define GRID_VA       0x63dec4a8u
+#define MOVIE_ISP_GAMMA_VA 0x63e1a9b2u
+#define MOVIE_BUFFER_GAMMA_VA 0x63e1aac0u
 #define EC_GAMMA_VA   0x63be0182u
 #define EC_RETURN_VA  0x63be0598u
 #define STYLE_COPY_VA 0x635d1990u
@@ -81,6 +83,8 @@ extern void on_each_cpu(void (*func)(void *), void *info, int wait);
 
 extern void stub_entry(void);
 extern void ec_gamma_entry(void);
+extern void movie_isp_gamma_entry(void);
+extern void movie_buffer_gamma_entry(void);
 extern void ec_gamma_return(void);
 extern void style_copy_entry(void);
 extern int zvc_resample_gamma_g0s1(uint32_t dst_y[96], const uint32_t src_y[96]);
@@ -710,6 +714,14 @@ static const unsigned char coord_orig[12] = {
 static const unsigned char grid_orig[12] = {
     0x38, 0xb5, 0x0c, 0x46, 0x05, 0x46, 0x50, 0xb1, 0x01, 0xf1, 0x99, 0x01
 };
+static const unsigned char movie_isp_gamma_orig[18] = {
+    0x21, 0x46, 0x4f, 0xf4, 0xc0, 0x72, 0xc7, 0xf8, 0x24, 0x04,
+    0x07, 0xf5, 0x1f, 0x70, 0xcd, 0xf4, 0x14, 0xed
+};
+static const unsigned char movie_buffer_gamma_orig[18] = {
+    0x29, 0x46, 0x05, 0xf5, 0xc0, 0x75, 0x4f, 0xf4, 0xc0, 0x72,
+    0x06, 0xf5, 0xc0, 0x76, 0xcd, 0xf4, 0x8e, 0xec
+};
 static const unsigned char ec_gamma_orig[12] = {
     0xdf, 0xf8, 0x30, 0x34, 0xea, 0x58, 0x13, 0x78, 0x09, 0x92, 0x00, 0x2b
 };
@@ -732,6 +744,8 @@ static const unsigned char fl24_coord_orig[12] = {
 static unsigned char coord_patch[12];
 static unsigned char grid_patch[12];
 static unsigned char ec_gamma_patch[12];
+static unsigned char movie_isp_gamma_patch[18];
+static unsigned char movie_buffer_gamma_patch[18];
 static unsigned char ec_return_patch[8];
 static unsigned char style_copy_patch[12] = {[9] = 0xbf, [11] = 0xbf}; /* Thumb NOPs */
 
@@ -774,6 +788,12 @@ static void build_all_patches(void) {
 #endif
     build_movwt_jump(grid_patch,     (uint32_t)(uintptr_t)&grid_adapter_entry, 0);
     build_movwt_jump(ec_gamma_patch, (uint32_t)(uintptr_t)&ec_gamma_entry, 0);
+    build_movwt_jump(movie_isp_gamma_patch, (uint32_t)(uintptr_t)&movie_isp_gamma_entry, 0);
+    build_movwt_jump(movie_buffer_gamma_patch, (uint32_t)(uintptr_t)&movie_buffer_gamma_entry, 0);
+    for (unsigned int i = 12; i < sizeof(movie_isp_gamma_patch); i += 2) {
+        movie_isp_gamma_patch[i + 1] = 0xbf;
+        movie_buffer_gamma_patch[i + 1] = 0xbf;
+    }
     build_literal_jump(ec_return_patch, (uint32_t)(uintptr_t)&ec_gamma_return);
     build_literal_jump(style_copy_patch, (uint32_t)(uintptr_t)&style_copy_entry);
 #if ZVC_HAS_CHROMA_READER
@@ -816,6 +836,8 @@ static int do_patch_all(void *arg)
         {GRID_VA, grid_orig, grid_patch, sizeof(grid_orig), 2u},
         {EC_RETURN_VA, ec_return_orig, ec_return_patch, sizeof(ec_return_orig), 4u},
         {EC_GAMMA_VA, ec_gamma_orig, ec_gamma_patch, sizeof(ec_gamma_orig), 4u},
+        {MOVIE_ISP_GAMMA_VA, movie_isp_gamma_orig, movie_isp_gamma_patch, sizeof(movie_isp_gamma_orig), 4u},
+        {MOVIE_BUFFER_GAMMA_VA, movie_buffer_gamma_orig, movie_buffer_gamma_patch, sizeof(movie_buffer_gamma_orig), 4u},
         {STYLE_COPY_VA, style_copy_orig, style_copy_patch, sizeof(style_copy_orig), 8u},
     };
     const unsigned int count = sizeof(sites) / sizeof(sites[0]);
@@ -856,6 +878,10 @@ static void flush_patch_data(void) {
     flush_line(EC_GAMMA_VA + 11);
     flush_line(EC_RETURN_VA);
     flush_line(EC_RETURN_VA + 7);
+    flush_line(MOVIE_ISP_GAMMA_VA);
+    flush_line(MOVIE_ISP_GAMMA_VA + sizeof(movie_isp_gamma_orig) - 1);
+    flush_line(MOVIE_BUFFER_GAMMA_VA);
+    flush_line(MOVIE_BUFFER_GAMMA_VA + sizeof(movie_buffer_gamma_orig) - 1);
     flush_line(STYLE_COPY_VA);
     flush_line(STYLE_COPY_VA + sizeof(style_copy_orig) - 1);
 #if ZVC_HAS_CHROMA_READER

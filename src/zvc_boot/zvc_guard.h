@@ -73,17 +73,31 @@ _Static_assert(offsetof(ZvcConfigState, flags) == 742, "configuration flags offs
 _Static_assert(offsetof(ZvcConfigState, crc32) == 744, "configuration CRC offset");
 _Static_assert(sizeof(ZvcConfigState) == 748, "configuration ABI");
 
-static inline uint32_t zvc_crc32_extend(uint32_t crc, const void *data, uint32_t len) {
+#ifdef ZVC_SHARED_CRC
+uint32_t zvc_crc32_extend(uint32_t crc, const void *data, uint32_t len);
+#endif
+#if !defined(ZVC_SHARED_CRC) || defined(ZVC_DEFINE_CRC)
+#ifndef ZVC_SHARED_CRC
+static inline
+#endif
+uint32_t zvc_crc32_extend(uint32_t crc, const void *data, uint32_t len) {
     const uint8_t *p = (const uint8_t *)data;
     uint32_t c = ~crc;
+    /* Reflected IEEE CRC32, four polynomial steps per lookup. */
+    static const uint32_t nibble[16] = {
+        0x00000000u, 0x1db71064u, 0x3b6e20c8u, 0x26d930acu,
+        0x76dc4190u, 0x6b6b51f4u, 0x4db26158u, 0x5005713cu,
+        0xedb88320u, 0xf00f9344u, 0xd6d6a3e8u, 0xcb61b38cu,
+        0x9b64c2b0u, 0x86d3d2d4u, 0xa00ae278u, 0xbdbdf21cu
+    };
     for (uint32_t i = 0; i < len; i++) {
         c ^= p[i];
-        for (uint32_t j = 0; j < 8u; j++) {
-            c = (c >> 1) ^ ((0u - (c & 1u)) & 0xedb88320u);
-        }
+        c = (c >> 4) ^ nibble[c & 15u];
+        c = (c >> 4) ^ nibble[c & 15u];
     }
     return ~c;
 }
+#endif
 
 static inline uint32_t zvc_crc32(const void *data, uint32_t len) {
     return zvc_crc32_extend(0, data, len);

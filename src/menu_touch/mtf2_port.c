@@ -22,17 +22,17 @@
 #define MT_OFFSET_INHERITED  0x00613bd1u  /* Widget::calcFinalMode */
 #define MT_OFFSET_CREATE_EVT 0x0012c651u  /* Event factory: create_event(ulong id, u8 type) */
 #define MT_OFFSET_PUSH_EVT   0x0012c62du  /* Event dispatcher: push_event(Event* ev) */
-#define MT_OFFSET_VIEW_MGR_PTR     0x0149221cu /* pViewManager in libObj.so .bss (2.02) */
-#define MT_OFFSET_VIEW_MGR_GOT     0x013dc7b4u /* GOT entry for pViewManager (2.02) */
-#define MT_OFFSET_VIEW_MGR_PTR_ALT 0x014921d4u /* pViewManager in libObj.so .bss (alt/2.03) */
-#define MT_OFFSET_VIEW_MGR_GOT_ALT 0x013dc76cu /* GOT entry for pViewManager (alt/2.03) */
+#define MT_OFFSET_VIEW_MGR_PTR     0x0149221cu /* pViewManager in libObj.so .bss (2.03) */
+#define MT_OFFSET_VIEW_MGR_GOT     0x013dc7b4u /* GOT entry for pViewManager (2.03) */
+#define MT_OFFSET_VIEW_MGR_PTR_ALT 0x014921d4u /* pViewManager in libObj.so .bss (alt/2.02) */
+#define MT_OFFSET_VIEW_MGR_GOT_ALT 0x013dc76cu /* GOT entry for pViewManager (alt/2.02) */
 
 /* viewUnified2.so relative offsets */
 #define MT_OFFSET_VTV_PAS_TAB 0x00c09e28u /* PAS_MenuListTab vtable addr pt (verified live: 0x168d8e28 - 0x15ccf000) */
 #define MT_OFFSET_POPUP_PREV  0x00861b4fu /* PAS_MenuListTab::setPopupPrev */
 #define MT_OFFSET_POPUP_NEXT  0x00861b79u /* PAS_MenuListTab::setPopupNext */
 #define MT_OFFSET_REFRESH     0x008629f9u /* PAS_MenuListTab::refresh */
-#define MT_OFFSET_VTV_SETTING_MENU 0x00ba2c8cu /* ViewSettingMenu primary vtable addr pt (viewUnified2.so) */
+#define MT_OFFSET_VTV_SETTING_MENU 0x00baabb0u /* ViewSettingMenu primary vtable addr pt (viewUnified2.so) */
 #define MT_OFFSET_VTV_SINGLE_PB    0x00ba68a8u /* ViewSinglePb primary vtable addr pt (viewUnified2.so) */
 #define MT_OFFSET_VTV_ZOOM_PB      0x00c18cf0u /* ViewZoomPb primary vtable addr pt (viewUnified2.so) */
 #define MT_OFFSET_ACTION_DISPATCH  0x0030412bu /* ViewSettingMenu::ProductAction(this, action_id) */
@@ -118,9 +118,9 @@ struct mt_full_state {
     uint32_t lib_base;
     uint32_t view_base;
     uint32_t caution_base;
-    uint32_t reserved;
+    uint32_t press_view;
     uint32_t view4_base;
-    uint32_t live_menu;
+    uint32_t reserved_menu; /* Preserve state layout. Never retain a widget address. */
     uint32_t press_mouse, press_fn;
     struct mt_full_event events[MT_EVENT_CAP];
 };
@@ -243,76 +243,51 @@ static void push_key_click(volatile struct mt_full_state *s, uint32_t key);
 static uint32_t get_view_mgr(volatile struct mt_full_state *s) {
     static const uint32_t ptr_offs[2] = { MT_OFFSET_VIEW_MGR_PTR, MT_OFFSET_VIEW_MGR_PTR_ALT };
     static const uint32_t got_offs[2] = { MT_OFFSET_VIEW_MGR_GOT, MT_OFFSET_VIEW_MGR_GOT_ALT };
+    /* Check the relocated pViewManager slot before following a pointer.
+     * The other firmware's BSS offset can contain unrelated live data. */
     for (int i = 0; i < 2; i++) {
-        uint32_t vm = rd32(s->lib_base + ptr_offs[i], 0u);
-        if (is_valid_ptr(vm)) {
-            int cnt = (int)rd32(vm, 0u);
-            if (cnt > 0 && cnt <= 128 && is_valid_ptr(rd32(vm, 0x20u)))
-                return vm;
-        }
-    }
-    for (int i = 0; i < 2; i++) {
-        uint32_t got = rd32(s->lib_base + got_offs[i], 0u);
-        if (is_valid_ptr(got)) {
-            uint32_t vm = rd32(got, 0u);
-            if (is_valid_ptr(vm)) {
-                int cnt = (int)rd32(vm, 0u);
-                if (cnt > 0 && cnt <= 128 && is_valid_ptr(rd32(vm, 0x20u)))
-                    return vm;
-            }
-        }
+        uint32_t slot = rd32(s->lib_base + got_offs[i], 0u);
+        if (slot == s->lib_base + ptr_offs[i])
+            return rd32(slot, 0u);
     }
     return 0u;
 }
 
-static uint32_t find_setting_menu_view(volatile struct mt_full_state *s, uint32_t menu) {
-    uint32_t vid = rd32(menu, 0x14cu);
+/* Both builds: libObj+0x8a393c scans occupied slots in descending order.
+ * ViewBase::transformByTriggerTable (+0x50) and its FuncEvent counterpart
+ * (+0x5c) both return the continue sentinel without a table (View+0x20).
+ * Do not call foreign handlers to probe them, or look through overrides. */
+static int passive_view(volatile struct mt_full_state *s, uint32_t view, uint32_t vt) {
+    return !rd32(view, 0x20u) &&
+           rd32(vt, 0x50u) == s->lib_base + 0x139121u &&
+           rd32(vt, 0x5cu) == s->lib_base + 0x1390e9u;
+}
+
+static uint32_t foreground_view(volatile struct mt_full_state *s) {
     uint32_t vm = get_view_mgr(s);
-    if (!is_valid_ptr(vm)) {
-        return 0u;
-    }
-    int cnt = (int)rd32(vm, 0u);
-    if (cnt <= 0 || cnt > 128) {
-        return 0u;
-    }
-    uint32_t vtv = s->view_base + MT_OFFSET_VTV_SETTING_MENU;
-
-    /* Path 1: Check views pointer array at [vm + 4] */
-    uint32_t views_arr = rd32(vm, 4u);
-    if (is_valid_ptr(views_arr)) {
-        for (int i = 0; i < cnt; i++) {
-            uint32_t vwrap = rd32(views_arr, (uint32_t)i * 4u);
-            if (is_valid_ptr(vwrap)) {
-                if (rd32(vwrap, 0u) == vtv) {
-                    return vwrap;
-                }
-                uint32_t inner = rd32(vwrap, 0x18u);
-                if (is_valid_ptr(inner) && rd32(inner, 0u) == vtv) {
-                    return inner;
-                }
-            }
-        }
-    }
-
-    /* Path 2: Check entries table at [vm + 0x20] */
+    if (!is_valid_ptr(vm)) return 0u;
+    uint32_t count = rd32(vm, 0u);
     uint32_t entries = rd32(vm, 0x20u);
-    if (is_valid_ptr(entries)) {
-        for (int i = 0; i < cnt; i++) {
-            uint32_t ent = entries + (uint32_t)i * 16u;
-            uint32_t vwrap = rd32(ent, 4u);
-            if (!is_valid_ptr(vwrap) || (vid && rd32(ent, 8u) != vid)) {
-                continue;
-            }
-            if (rd32(vwrap, 0u) == vtv) {
-                return vwrap;
-            }
-            uint32_t inner = rd32(vwrap, 0x18u);
-            if (is_valid_ptr(inner) && rd32(inner, 0u) == vtv) {
-                return inner;
-            }
-        }
+    if (count > 128u || !is_valid_ptr(entries)) return 0u;
+    while (count) {
+        uint32_t top = rd32(entries + (--count) * 16u, 4u);
+        if (!top) continue;
+        if (!is_valid_ptr(top)) return 0u;
+        uint32_t vt = rd32(top, 0u);
+        if (!is_valid_ptr(vt)) return 0u;
+        if (vt == s->view_base + MT_OFFSET_VTV_SETTING_MENU ||
+            vt == s->view_base + MT_OFFSET_VTV_SINGLE_PB ||
+            vt == s->view_base + MT_OFFSET_VTV_ZOOM_PB)
+            return top;
+        if (!rd32(top, 4u) || passive_view(s, top, vt)) continue;
+        return 0u; /* An active child or unknown input owner blocks our gesture. */
     }
     return 0u;
+}
+
+static int is_menu_active(volatile struct mt_full_state *s, uint32_t top) {
+    return top && rd32(top, 0u) == s->view_base + MT_OFFSET_VTV_SETTING_MENU &&
+           rd32(top, 4u) != 0u;
 }
 
 static void handle_popup_touch(volatile struct mt_full_state *s, uint32_t menu,
@@ -383,8 +358,8 @@ static void handle_popup_touch(volatile struct mt_full_state *s, uint32_t menu,
         !is_hit(popup + 0x2780u, &pt)) {
         /* Action 6 is the firmware's MENU/LEFT in popup mode. Closing the
          * widget alone strands ViewSettingMenu in mode 2. */
-        uint32_t sm = find_setting_menu_view(s, menu);
-        if (!sm || rd32(sm, 0x164u) != 2u || rd32(sm, 0x1b8u) != rd32(menu, 0x186acu))
+        uint32_t sm = foreground_view(s);
+        if (!is_menu_active(s, sm) || rd32(sm, 0x164u) != 2u || rd32(sm, 0x1b8u) != rd32(menu, 0x186acu))
             return;
         void (*action)(uint32_t, int) = (void *)(view + MT_OFFSET_ACTION_DISPATCH);
         record_event(s, MT_ACT_POPUP_CANCEL, 0u, x, y, 0u, 0u, rd8(popup, 0x648du));
@@ -423,21 +398,25 @@ static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) 
     uint32_t err = ~0u;
     uint32_t (*lookup)(uint32_t, uint32_t, uint32_t, uint32_t *) = (void *)(lib + MT_OFFSET_LOOKUP);
     uint32_t menu = lookup(0xaadca2c7u, 0xdfdc8dddu, 0xa056f604u, &err);
+    /* The host's last menu may already be unmapped after physical-key
+     * navigation. A failed global lookup never authorizes list actions.
+     * Only a popup can use the current owner's typed widget lookup, as
+     * in sd_update.c:menu_widget(). Never dereference the cached address. */
+    uint32_t owner = s->press_view;
+    uint32_t mode = rd32(owner, 0x164u);
     if (err || !menu) {
-        /* If lookup failed because popup/modal dialog is active, consult the live menu owner */
-        ZvtMenu snapshot;
-        snapshot.menu = 0;
-        int (*live_menu)(void *, ZvtMenu *) = (void *)s->live_menu;
-        uint32_t cached = live_menu && live_menu(0, &snapshot) ?
-                          (uint32_t)(uintptr_t)snapshot.menu : 0;
-        if (is_valid_ptr(cached) && rd32(cached, 0u) == expected_vtv && rd32(cached, 0x1cu) == cached) {
-            menu = cached;
-            err = 0;
-        } else {
-            s->last_err = 101u; /* lookup failed */
-            s->last_target = err;
-            return;
+        menu = 0u;
+        if (mode == 2u) {
+            uint32_t (*get_widget)(uint32_t, uint32_t) = (void *)(view + 0x186db0u);
+            uint32_t (*check_tab)(uint32_t) = (void *)(view + 0x18da6cu);
+            uint32_t widget = get_widget(owner, 0xa056f604u);
+            if (is_valid_ptr(widget)) menu = check_tab(widget);
         }
+    }
+    if (!is_valid_ptr(menu)) {
+        s->last_err = 101u;
+        s->last_target = err;
+        return;
     }
     s->last_target = menu;
     uint32_t menu_vtv = rd32(menu, 0u);
@@ -452,6 +431,11 @@ static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) 
         return;
     }
 
+    uint32_t root = rd32(menu, 0x186acu);
+    if (!is_valid_ptr(root) || root != rd32(owner, 0x1b8u)) {
+        s->last_err = 108u;
+        return;
+    }
     int (*inherited_mode)(uint32_t) = (void *)(lib + MT_OFFSET_INHERITED);
     uint8_t m21 = rd8(menu, 0x21u);
     int inh = inherited_mode(menu);
@@ -468,7 +452,7 @@ static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) 
 
     uint32_t m_state = rd32(menu, 0x1e0u);
     uint8_t popup_open_byte = rd8(menu + 0xfb20u, 0x648eu);
-    if (m_state == 3u || popup_open_byte != 0u) { /* popup_open */
+    if (mode == 2u && (m_state == 3u || popup_open_byte != 0u)) {
         s->last_action = 110u; /* in popup */
         if (s->enabled >= 2u) {
             handle_popup_touch(s, menu, x, y, dx, dy, has_press);
@@ -476,7 +460,7 @@ static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) 
         return;
     }
 
-    if (m_state != 2u) {
+    if (mode != 1u || m_state != 2u || popup_open_byte) {
         s->last_err = 107u; /* main_state != 2 */
         s->last_target = m_state;
         return;
@@ -487,11 +471,6 @@ static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) 
         return;
     }
 
-    uint32_t root = rd32(menu, 0x186acu);
-    if (!root) {
-        s->last_err = 108u; /* root node null */
-        return;
-    }
     uint32_t root_vtv = rd32(root, 0u);
     uint32_t expected_node = caution + MT_OFFSET_VTV_NODE;
     if (root_vtv != expected_node) {
@@ -906,6 +885,9 @@ uint32_t mt_full_press(void *system, void *message) {
     }
     __sync_fetch_and_add(&s->inflight, 1u);
     s->press_valid = 0u;
+    uint32_t top = s->enabled && message ? foreground_view(s) : 0u;
+    int eligible = is_menu_active(s, top) ||
+        (top && rd32(top, 0u) == s->view_base + MT_OFFSET_VTV_SINGLE_PB);
     uint32_t result = mt_original_press(system, message);
     if (s->enabled && message) {
         unsigned mouse = ((const uint8_t *)message)[0x14];
@@ -918,7 +900,8 @@ uint32_t mt_full_press(void *system, void *message) {
                 s->press_y = py;
                 s->press_mouse = mouse;
                 s->press_fn = !!((int (*)(void))(s->view_base + MT_OFFSET_FN_EXISTENCE))();
-                s->press_valid = 1u;
+                s->press_view = top;
+                s->press_valid = s->press_fn || eligible;
             }
         }
     }
@@ -926,59 +909,19 @@ uint32_t mt_full_press(void *system, void *message) {
     return result;
 }
 
-static uint32_t vm_find_view(volatile struct mt_full_state *s, uint32_t target_vtv) {
-    uint32_t vm = get_view_mgr(s);
-    if (!is_valid_ptr(vm)) return 0u;
-    int cnt = (int)rd32(vm, 0u);
-    if (cnt <= 0 || cnt > 128) return 0u;
-    uint32_t views_arr = rd32(vm, 4u);
-    if (is_valid_ptr(views_arr)) {
-        for (int i = 0; i < cnt; i++) {
-            uint32_t vwrap = rd32(views_arr, (uint32_t)i * 4u);
-            if (!is_valid_ptr(vwrap)) continue;
-            if (rd32(vwrap, 0u) == target_vtv) return vwrap;
-            uint32_t inner = rd32(vwrap, 0x18u);
-            if (is_valid_ptr(inner) && rd32(inner, 0u) == target_vtv) return inner;
-        }
-    }
-    uint32_t entries = rd32(vm, 0x20u);
-    if (is_valid_ptr(entries)) {
-        for (int i = 0; i < cnt; i++) {
-            uint32_t vwrap = rd32(entries + (uint32_t)i * 16u, 4u);
-            if (!is_valid_ptr(vwrap)) continue;
-            if (rd32(vwrap, 0u) == target_vtv) return vwrap;
-            uint32_t inner = rd32(vwrap, 0x18u);
-            if (is_valid_ptr(inner) && rd32(inner, 0u) == target_vtv) return inner;
-        }
-    }
-    return 0u;
-}
-
-static int vm_has_view(volatile struct mt_full_state *s, uint32_t target_vtv) {
-    return vm_find_view(s, target_vtv) != 0u;
-}
-
 static void handle_playback_swipe(volatile struct mt_full_state *s, uint32_t mouse) {
     if (!s->press_valid) return;
-    int has_single = vm_has_view(s, s->view_base + MT_OFFSET_VTV_SINGLE_PB);
-    int has_zoom = vm_has_view(s, s->view_base + MT_OFFSET_VTV_ZOOM_PB);
     int16_t x = 0, y = 0;
     void (*get_pos)(uint32_t, unsigned, int16_t *, int16_t *) = (void *)(s->lib_base + MT_OFFSET_GET_POS);
     get_pos(s->lib_base + MT_SYSTEM_ADDR, mouse, &x, &y);
     int dx = (int)x - (int)s->press_x;
     int dy = (int)y - (int)s->press_y;
     s->press_valid = 0u;
-    if (!has_single || has_zoom) return;
     if (x == 32767 || y == 32767) return;
     if (iabs(dx) >= 48 && iabs(dx) > 2 * iabs(dy)) {
         push_key_click(s, dx < 0 ? MT_EVT_KEY_LEFT : MT_EVT_KEY_RIGHT);
         record_event(s, MT_ACT_SWIPE_PAGE, dx < 0 ? 3u : 4u, x, y, 0u, 0u, 0u);
     }
-}
-
-static int is_menu_active(volatile struct mt_full_state *s) {
-    uint32_t sm = vm_find_view(s, s->view_base + MT_OFFSET_VTV_SETTING_MENU);
-    return sm && rd32(sm, 4u) != 0u;
 }
 
 uint32_t mt_full_release(void *system, void *message) {
@@ -987,6 +930,9 @@ uint32_t mt_full_release(void *system, void *message) {
         return mt_original_release(system, message);
     }
     __sync_fetch_and_add(&s->inflight, 1u);
+    /* Native release can itself close a child and uncover the menu. */
+    if (s->press_valid && !s->press_fn && foreground_view(s) != s->press_view)
+        s->press_valid = 0u;
     uint32_t result = mt_original_release(system, message);
     if (s->enabled && message) {
         unsigned mouse = ((const uint8_t *)message)[0x14];
@@ -999,12 +945,16 @@ uint32_t mt_full_release(void *system, void *message) {
             } else if (fn) {
                 handle_fn_touch(s, mouse);
             } else {
-                uint32_t saved_pv = s->press_valid;
-                s->last_err = 0u;
-                handle_menu_touch(s, mouse);
-                if (s->last_err >= 101u && s->last_err <= 107u) {
-                    s->press_valid = saved_pv;
+                uint32_t top = foreground_view(s);
+                if (!top || top != s->press_view) {
+                    s->press_valid = 0u;
+                } else if (is_menu_active(s, top)) {
+                    s->last_err = 0u;
+                    handle_menu_touch(s, mouse);
+                } else if (rd32(top, 0u) == s->view_base + MT_OFFSET_VTV_SINGLE_PB) {
                     handle_playback_swipe(s, mouse);
+                } else {
+                    s->press_valid = 0u;
                 }
             }
         } else {
@@ -1030,7 +980,7 @@ int zvt_prepare(ZvtState *raw_state, const ZvtHost *host, const char *config, ui
     s->magic = MT_FULL_MAGIC;
     s->version = MT_FULL_VERSION;
     s->enabled = s->press_valid = 0;
-    s->live_menu = (uint32_t)(uintptr_t)host->main_menu;
+    s->reserved_menu = 0u;
     static const char opt_in[] = "menu_touch=1\n";
     if (!config || bytes != sizeof(opt_in) - 1u)
         return 0;
@@ -1042,7 +992,7 @@ int zvt_prepare(ZvtState *raw_state, const ZvtHost *host, const char *config, ui
     s->lib_base = (uint32_t)(uintptr_t)host->libobj;
     s->view_base = bases[0];
     s->caution_base = bases[1];
-    s->reserved = 0;
+    s->press_view = 0;
     s->view4_base = 0u;
     return 1;
 }

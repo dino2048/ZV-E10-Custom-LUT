@@ -302,9 +302,13 @@ class Boot:
             assert a == PID and b in (18, 19)
             self.stopped = b == 19
             return 0
-        if call == 197:
-            path = self.fds[a][0]
-            assert path in (LCD_UI_FILE, LCD_ICONS_FILE)
+        if call in (195, 197):
+            path = self.text(a) if call == 195 else self.fds[a][0]
+            if call == 197:
+                assert path in (LCD_UI_FILE, LCD_ICONS_FILE, DATA + "libzvc_preload.so",
+                                DATA + "zvc_menu_touch.bin")
+            if path not in self.files:
+                return -2
             stamp = bytearray(104)
             struct.pack_into("<I", stamp, 16, 0o100600)
             struct.pack_into("<Q", stamp, 48, len(self.files[path]))
@@ -1663,6 +1667,75 @@ def test_install_paths():
     print("PASS: full flat install, generation install, fallback, wrong same-size menu and split set")
 
 
+def test_boot_preflight():
+    files = read_install_set()
+    paths = [DATA + "libzvc_preload.so"]
+    for name in ("zvc_lcd_icons.bin", "zvc_menu_touch.bin"):
+        if name in files:
+            paths.append(DATA + name)
+    active = DATA + "zve10_looks.bin"
+    stored = PACKS + "active.bin"
+    for count in (1, 2, 18):
+        raw = pack_bundle(fixture_recipes()[:count])
+        boot = Boot(raw, storage={ACTIVE: b"active.bin", stored: raw})
+        for path in paths[1:]:
+            boot.files[path] = files[Path(path).name]
+        reads = {path: 0 for path in paths + [active, stored]}
+        dispatch = boot.dispatch
+        live_checks = []
+
+        def audit(n, a, b, c, e):
+            if n == 217:
+                assert boot.fds[a][0] != PACKS.rstrip("/")
+            if n == 3 and boot.fds[a][0] in reads:
+                path = boot.fds[a][0]
+                assert not boot.stopped, path
+                size = dispatch(n, a, b, c, e)
+                reads[path] += size
+                return size
+            if n == 180 and e == PRELOAD and c == boot.cfg["SD_TEXT_SIZE"]:
+                assert boot.stopped
+                live_checks.append(c)
+            return dispatch(n, a, b, c, e)
+
+        boot.dispatch = audit
+        assert boot.run() == 0 and not boot.stopped, boot.logs
+        assert live_checks == [boot.cfg["SD_TEXT_SIZE"]]
+        assert reads == {path: len(boot.files[path]) for path in reads}, reads
+        fp = zlib.crc32(raw[:20])
+        for start in range(20, len(raw) - 4, 2204):
+            fp = zlib.crc32(raw[start:start + 2200], fp)
+        assert struct.unpack("<I", boot.u.mem_read(boot.state + 2056, 4))[0] == fp
+
+    # Keep outer CRC valid, reject the last recipe after populating earlier
+    # slots. Recovery must not leak those slots into a smaller active pack.
+    damaged = bytearray(raw)
+    damaged[-5] ^= 1
+    struct.pack_into("<I", damaged, len(damaged) - 4, zlib.crc32(damaged[:-4]))
+    single = pack_bundle(fixture_recipes()[:1])
+    for invalid in (True, False):
+        storage = {ACTIVE: b"active.bin", PACKS + "backup.bin": single}
+        if invalid:
+            storage[stored] = bytes(damaged)
+        boot = Boot(raw, storage=storage)
+        assert boot.run() == 0 and boot.files[active] == single
+        assert boot.files[ACTIVE] == b"backup.bin"
+        assert boot.u.mem_read(boot.state + 1980 + 8, 17 * 4) == bytes(17 * 4)
+
+    boot = Boot(raw)
+    dispatch = boot.dispatch
+
+    def replace_after_check(n, a, b, c, e):
+        if n == 37 and b == 19:
+            boot.files[paths[0]] += b"x"
+        return dispatch(n, a, b, c, e)
+
+    boot.dispatch = replace_after_check
+    assert boot.run() != 0 and not boot.stopped and not boot.writes and not boot.applied
+    assert b"preload changed after preflight" in boot.logs
+    print("PASS: single-read boot, no stopped file payload reads, fingerprint and replacement gate")
+
+
 def test_preload_gate():
     bundle = pack_bundle(fixture_recipes()[:1])
     path = DATA + "libzvc_preload.so"
@@ -1711,6 +1784,7 @@ def test_preload_defers_native_lcd_monitor():
     flight = b"/setting/zvc/flight.log" in preload
     assert flight == (b"/setting/zvc/crash.log" in preload)
     activity, startup_calls = [], []
+    installed_signals = []
     in_init, display_ready = True, False
     monitor_log = bytearray()
 
@@ -1719,8 +1793,12 @@ def test_preload_defers_native_lcd_monitor():
         if in_init:
             startup_calls.append(n)
         if flight and n == 174:
-            assert in_init and a in (11, 7, 4, 6)
+            assert in_init and b and not c
+            installed_signals.append(a)
             rc = 0
+        elif flight and n == 103:
+            assert in_init and a == 3 and b and c == 4096
+            rc = -1  # Kernel log unavailable.
         elif flight and n == 263:
             assert a == 1
             uc.mem_write(b, bytes(8))
@@ -1783,10 +1861,12 @@ def test_preload_defers_native_lcd_monitor():
     u.mem_write(binding + 8, struct.pack("<I", obj))
     u.mem_write(binding + 44, struct.pack("<I", 1))
     invoke(PRELOAD + tags[12])
-    has_worker = b"native brightness monitor" in preload
+    # LTO may discard unused diagnostic strings even with the worker present.
+    has_worker = cfg["ZVC_HAS_LCD_WORKER"]
     expected = [5, 3, 6, 5, 2] + ([120] if has_worker else [])
     if flight:
-        expected[4:4] = [174] * 4 + [263, 5]
+        assert installed_signals == [11, 7, 4, 6, 15]
+        expected[4:4] = [174] * 5 + [103, 263, 5]
     assert startup_calls == expected, startup_calls
     assert not activity and not monitor_log
     in_init = False
@@ -1882,6 +1962,7 @@ def test():
 
 if __name__ == "__main__":
     test_install_paths()
+    test_boot_preflight()
     test_preload_gate()
     test_preload_defers_native_lcd_monitor()
     test_full_packets()

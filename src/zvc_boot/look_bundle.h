@@ -117,6 +117,22 @@ static inline u32 zvc_bundle_fingerprint(const uint8_t *bytes)
     return crc;
 }
 
+#ifdef ZVC_BOOT_STORAGE
+/* CRC(A || B) = shift(CRC(A), len(B)) XOR CRC(B). The reflected
+ * multiplier is 0x80000000 advanced by 2200 * 8 zero bits with the
+ * IEEE polynomial. Only V2 entries reach this point. */
+static inline u32 append_recipe_crc(u32 prefix, u32 recipe)
+{
+    _Static_assert(BUNDLE_ENTRY_V2 - 4 == 2200, "update CRC shift factor");
+    for (u32 factor = 0x44bb323cu; factor; factor <<= 1) {
+        if (factor & 0x80000000u)
+            recipe ^= prefix;
+        prefix = (prefix >> 1) ^ ((0u - (prefix & 1u)) & 0xedb88320u);
+    }
+    return recipe;
+}
+#endif
+
 static inline int zvc_parse_bundle(const uint8_t *bytes, int size, LvState *view, u32 *digest)
 {
     u32 stride = zvc_bundle_stride(bytes, (u32)size);
@@ -129,6 +145,9 @@ static inline int zvc_parse_bundle(const uint8_t *bytes, int size, LvState *view
     if (stride == BUNDLE_ENTRY)
         return ZVC_BUNDLE_NEEDS_24;
 
+#ifdef ZVC_BOOT_STORAGE
+    view->pack_fingerprint = zvc_crc32(bytes, BUNDLE_HEADER);
+#endif
     view->magic = LUT_MAGIC;
     view->num_slots = count + 1;
     view->adjust[0].strength10 = 10;
@@ -143,6 +162,9 @@ static inline int zvc_parse_bundle(const uint8_t *bytes, int size, LvState *view
         if (!(flags & 2u))
             return ZVC_BUNDLE_NEEDS_24;
         view->look_crc[i] = look_crc;
+#ifdef ZVC_BOOT_STORAGE
+        view->pack_fingerprint = append_recipe_crc(view->pack_fingerprint, look_crc);
+#endif
         zvc_copy(view->look_ids[i], e, ZVC_LOOK_ID_BYTES);
         for (u32 j = 1; j < i; j++)
             if (zvc_id_equal(view->look_ids[j], view->look_ids[i]))

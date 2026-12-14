@@ -113,9 +113,8 @@ static int str_contains(const char *hay, u32 hlen, const char *needle) {
 }
 
 
-static int read_file_all(const char *path, u8 *buf, u32 max_n)
+static int read_and_close(long fd, u8 *buf, u32 max_n)
 {
-    long fd = sc6(SYS_OPEN, (long)path, 0, 0, 0, 0, 0);
     if (fd < 0)
         return (int)fd;
     u32 total = 0;
@@ -140,6 +139,11 @@ static int read_file_all(const char *path, u8 *buf, u32 max_n)
     if (r < 0)
         return (int)r;
     return closed < 0 ? (int)closed : (int)total;
+}
+
+static int read_file_all(const char *path, u8 *buf, u32 max_n)
+{
+    return read_and_close(sc6(SYS_OPEN, (long)path, 0, 0, 0, 0, 0), buf, max_n);
 }
 
 static u32 udiv10(u32 n, u32 *rem) {
@@ -553,16 +557,98 @@ static void bind_images(u32 view, u32 libobj, u32 cave, u32 preload)
     put32(lv_img + LV_OFF_RES_OPEN_VB, libobj + 0x1394B9u);
 }
 
+/* ARM EABI stat64. Compare identity and content metadata, never atime
+ * (the preflight read itself can update it). Recheck immediately before
+ * use, keeping bulk file reads and CRC outside the UI stop interval. */
+typedef struct {
+    uint64_t dev;
+    u8 pad[40];
+    uint64_t size;
+    u8 skip[24];
+    u32 mtime, mtime_ns, ctime, ctime_ns;
+    uint64_t inode;
+} BootStat;
+_Static_assert(sizeof(BootStat) == 104 && offsetof(BootStat, mtime) == 80, "ARM stat64");
+typedef struct {
+    const char *path;
+    BootStat stamp;
+} CheckedFile;
+
+static CheckedFile preload_file;
+static u8 image[SD_SO_SIZE];
+
+static int unchanged(const CheckedFile *file)
+{
+    BootStat now;
+    const BootStat *old = &file->stamp;
+    return file->path && !sc6(195, (long)file->path, (long)&now, 0, 0, 0, 0) &&
+           old->dev == now.dev && old->inode == now.inode && old->size == now.size &&
+           old->mtime == now.mtime && old->mtime_ns == now.mtime_ns &&
+           old->ctime == now.ctime && old->ctime_ns == now.ctime_ns;
+}
+
+static int read_stable(CheckedFile *file, const char *path, u32 limit)
+{
+    long fd = sc6(SYS_OPEN, (long)path, 0, 0, 0, 0, 0);
+    if (fd < 0)
+        return -1;
+    if (sc6(197, fd, (long)&file->stamp, 0, 0, 0, 0)) {
+        sc6(SYS_CLOSE, fd, 0, 0, 0, 0, 0);
+        return -1;
+    }
+    int bytes = read_and_close(fd, image, limit);
+    file->path = path;
+    if (bytes < 0 || file->stamp.size != (u32)bytes || !unchanged(file))
+        return -1;
+    return bytes;
+}
+
+#ifdef ICON_BRIDGE_SO
+static CheckedFile icon_file;
+#endif
+#ifdef TOUCH_BRIDGE_SO
+static CheckedFile touch_file;
+#endif
+#if defined(ICON_BRIDGE_SO) || defined(TOUCH_BRIDGE_SO)
+static void check_optional(CheckedFile *file, const char *path, u32 limit,
+                           int minimum, u32 magic, u32 abi)
+{
+    int n = read_stable(file, path, limit);
+    if (n < minimum || get32(image) != magic || get32(image + 4) != abi ||
+        get32(image + 8) != (u32)n - 16 ||
+        get32(image + 12) != zvc_crc32(image + 16, (u32)n - 16))
+        file->path = 0;
+}
+#endif
+
+static int prepare_ui_files(void)
+{
+    if (read_stable(&preload_file, ZVC_SETTINGS "/libzvc_preload.so", SD_SO_SIZE) != SD_SO_SIZE ||
+        zvc_crc32(image, SD_SO_SIZE) != SD_SO_CRC) {
+        log_s("ui: preload file crc/size mismatch\n");
+        return -5;
+    }
+#ifdef ICON_BRIDGE_SO
+    _Static_assert(ZVI_RUNTIME_FILE_LIMIT <= sizeof(image), "icon scratch size");
+    check_optional(&icon_file, ZVC_SETTINGS "/zvc_lcd_icons.bin", ZVI_RUNTIME_FILE_LIMIT,
+                   20, ZVI_RUNTIME_MAGIC, ZVI_RUNTIME_ABI);
+#endif
+#ifdef TOUCH_BRIDGE_SO
+    _Static_assert(40 + ZVT_LIMIT <= sizeof(image), "touch scratch size");
+    check_optional(&touch_file, ZVC_SETTINGS "/zvc_menu_touch.bin", 40 + ZVT_LIMIT,
+                   44, ZVT_MAGIC, ZVT_ABI);
+#endif
+    return 0;
+}
+
 static int bind_preload_ui(long fd, u32 view, u32 libobj, u32 cave, u32 preload)
 {
-    static u8 image[SD_SO_SIZE];
     if (!preload) {
         log_s("ui: preload not mapped\n");
         return -5;
     }
-    int n = read_file_all("/setting/zvc/libzvc_preload.so", image, sizeof(image));
-    if (n != SD_SO_SIZE || zvc_crc32(image, SD_SO_SIZE) != SD_SO_CRC) {
-        log_s("ui: preload file crc/size mismatch\n");
+    if (!unchanged(&preload_file)) {
+        log_s("ui: preload changed after preflight\n");
         return -5;
     }
     if (mem_rd(fd, preload, image, SD_TEXT_SIZE) || zvc_crc32(image, SD_TEXT_SIZE) != SD_TEXT_CRC) {
@@ -675,11 +761,7 @@ static int install_thumb_branch(long fd, u32 site, u32 entry, int link)
 #ifdef ICON_BRIDGE_SO
 static int install_lcd_icon_gates(long fd, u32 view, u32 libobj, u32 lv_base, u32 preload)
 {
-    static u8 module[ZVI_RUNTIME_FILE_LIMIT];
-    int bytes = read_file_all("/setting/zvc/zvc_lcd_icons.bin", module, sizeof(module));
-    if (bytes < 20 || get32(module) != ZVI_RUNTIME_MAGIC || get32(module + 4) != ZVI_RUNTIME_ABI ||
-        get32(module + 8) != (u32)(bytes - 16) ||
-        get32(module + 12) != zvc_crc32(module + 16, (u32)bytes - 16))
+    if (!unchanged(&icon_file))
         return 0;
 
     _Static_assert(LV_SIZE <= ZVI_CAVE_OFFSET && ZVI_CAVE_OFFSET + sizeof(icon_gates) <= 6880,
@@ -742,12 +824,7 @@ static int install_lcd_icon_gates(long fd, u32 view, u32 libobj, u32 lv_base, u3
 #ifdef TOUCH_BRIDGE_SO
 static int install_menu_touch_gates(long fd, u32 libobj, u32 lv_base, u32 preload)
 {
-    static u8 module[16 + 24 + ZVT_LIMIT];
-    int bytes = read_file_all("/setting/zvc/zvc_menu_touch.bin", module, sizeof(module));
-    if (bytes < 44 ||
-        get32(module) != ZVT_MAGIC || get32(module + 4) != ZVT_ABI ||
-        get32(module + 8) != (u32)(bytes - 16) ||
-        get32(module + 12) != zvc_crc32(module + 16, (u32)(bytes - 16)))
+    if (!unchanged(&touch_file))
         return 0;
 
     _Static_assert(ZVT_CAVE_OFFSET + sizeof(touch_gates) <= 6880,
@@ -904,9 +981,8 @@ int main(void)
     }
     u32 digest;
     int legacy = 0, recovered = 0;
-    int size = zvc_prepare_pack(bundle, &legacy, &recovered);
-    int bundle_status = zvc_parse_bundle(bundle, size, &initial_view, &digest);
-    if (bundle_status == ZVC_BUNDLE_NEEDS_24) {
+    int size = zvc_prepare_pack(bundle, &legacy, &recovered, &initial_view, &digest);
+    if (size == ZVC_BUNDLE_NEEDS_24) {
         u8 *bytes = (u8 *)&initial_view;
         for (u32 i = 0; i < sizeof(initial_view); ++i)
             bytes[i] = 0;
@@ -914,13 +990,12 @@ int main(void)
         initial_view.num_slots = 1;
         initial_view.adjust[0].strength10 = 10;
         initial_view.sharpness[0] = ZVC_SHARPNESS_NATIVE;
-        initial_view.last_error = bundle_status;
+        initial_view.last_error = size;
         log_s("LUT catalog requires a 24-coefficient bundle; open SD Import LUT\n");
-    } else if (bundle_status) {
+    } else if (size < 0) {
         log_s("/setting/zvc/zve10_looks.bin: invalid catalog\n");
         return 1;
     } else {
-        initial_view.pack_fingerprint = zvc_bundle_fingerprint(bundle);
         int matched = load_config();
         if (recovered) {
             initial_view.saved_sel = initial_view.preview_sel = zvc_recall_pack_selection(&initial_view);
@@ -970,6 +1045,9 @@ int main(void)
         log_s("im.elf memory unavailable or original UI bytes differ\n");
         return 1;
     }
+
+    if (prepare_ui_files())
+        return 1;
 
     guard.pending_cnt++;
     guard.last_stage = 1;

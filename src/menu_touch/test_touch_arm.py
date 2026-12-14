@@ -10,7 +10,7 @@ import zlib
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "zvc_boot"))
-from test_boot_arm import BOOT_BUILD, VIEW, LIBOBJ_ORIGINAL, fixture_recipes, pack_bundle
+from test_boot_arm import BOOT_BUILD, VIEW, ORIGINAL, LIBOBJ_ORIGINAL, fixture_recipes, pack_bundle
 from test_sd_update_arm import LIBOBJ, OBJECT, SETTING_VIEW, Camera, put32
 from unicorn import UC_HOOK_CODE, UC_PROT_READ, UC_PROT_EXEC
 from unicorn.arm_const import (
@@ -24,7 +24,7 @@ IMAGE = 0x52000000
 STATE = IMAGE + 0x10000
 HOST, CONFIG, BASES = STATE + 0x400, STATE + 0x500, STATE + 0x600
 WIDGET_SYSTEM, MSG = STATE + 0x1000, STATE + 0x1a00
-UNIT, VTABLE = STATE + 0x2000, STATE + 0x2100
+UNIT, VTABLE, CACHE = STATE + 0x2000, STATE + 0x2100, STATE + 0x2200
 FN, V4 = STATE + 0x3000, 0x54000000
 PRESS, RELEASE, HIT, POSITION = 0x61810c, 0x618000, 0x613334, 0x6172cc
 SITES = {
@@ -43,6 +43,21 @@ def words(*values):
     return struct.pack("<" + "I" * len(values), *values)
 
 
+def setting_vtable():
+    # Follow the two PC-relative literals and GOT load in ViewSettingMenu's
+    # constructor. The writable PT_LOAD has a 0x8000 VA/file offset delta.
+    def word(offset):
+        return struct.unpack_from("<I", ORIGINAL, offset)[0]
+
+    slot = 0x2f2d10 + word(0x2f2d6c) + word(0x2f2d70)
+    table = word(slot - 0x8000) + 8
+    rtti = word(table - 4 - 0x8000)
+    name = word(rtti + 4 - 0x8000)
+    assert ORIGINAL.startswith(b"15ViewSettingMenu\0", name)
+    assert word(table + 0x12c - 0x8000) == 0x30412b
+    return VIEW + table
+
+
 class TouchReplay:
     def __init__(self):
         self.firmware = int(os.environ["ZVT_TEST_FIRMWARE"])
@@ -51,6 +66,8 @@ class TouchReplay:
         self.cam = Camera(pack_bundle(fixture_recipes()[:1]), None, node_setup=self.setup_selection)
         self.u = self.cam.u
         self.calls, self.stock = [], []
+        self.lookup_error = 0
+        self.cache_reads = 0
         self.fn = False
         self.keys = []
         self.caution = self.cam.word(self.cam.root) - 0xfab968
@@ -97,7 +114,7 @@ class TouchReplay:
         assert LIBOBJ + 0x1300000 <= got < LIBOBJ + 0x1500000
         put32(self.u, got, STATE + 0x800)
         put32(self.u, STATE + 0x800, WIDGET_SYSTEM)
-        for address in (UNIT, LIBOBJ + PRESS + 12, LIBOBJ + RELEASE + 12,
+        for address in (UNIT, CACHE, LIBOBJ + PRESS + 12, LIBOBJ + RELEASE + 12,
                         VIEW + 0x59140c, LIBOBJ + 0x5f05ae, LIBOBJ + 0x613bd0,
                         self.caution + 0xb8e126, self.caution + 0xb8e0ca,
                         self.caution + 0xb8e5ea, LIBOBJ + 0x12c650, V4 + 0x23249e):
@@ -121,6 +138,7 @@ class TouchReplay:
         put32(self.u, self.cam.root + 24, 1)
         self.exposure_tab = self.cam.child(self.cam.root, 0)
         self.install_exposure_pages()
+        self.attach_setting_view()
 
     def setup_selection(self, cam, vtable):
         # Bind before SetRoot: the custom tab copies slot 46 at mount time.
@@ -140,11 +158,15 @@ class TouchReplay:
 
     def attach_setting_view(self):
         manager = STATE + 0x3800
-        put32(self.u, LIBOBJ + 0x149221c, manager)
+        got, slot = {202: (0x13dc76c, 0x14921d4),
+                     203: (0x13dc7b4, 0x149221c)}[self.firmware]
+        put32(self.u, LIBOBJ + got, LIBOBJ + slot)
+        put32(self.u, LIBOBJ + slot, manager)
         self.u.mem_write(manager, words(1, manager + 0x40))
         put32(self.u, manager + 0x20, manager + 0x60)
         put32(self.u, manager + 0x40, SETTING_VIEW)
-        put32(self.u, SETTING_VIEW, VIEW + 0xba2c8c)
+        put32(self.u, manager + 0x64, SETTING_VIEW)
+        self.u.mem_write(SETTING_VIEW, words(setting_vtable(), 1))
 
     def install_exposure_pages(self):
         # The actual Custom LUT mount is already in the ARM harness. Model
@@ -191,8 +213,8 @@ class TouchReplay:
         if address == VIEW + 0x59140c:
             result = int(self.fn)
         elif address == LIBOBJ + 0x5f05ae:
-            put32(u, r3, 0)
-            result = OBJECT
+            put32(u, r3, self.lookup_error)
+            result = 0 if self.lookup_error else OBJECT
         elif address == LIBOBJ + 0x613bd0:
             result = 2
         elif address == self.caution + 0xb8e126:
@@ -215,6 +237,10 @@ class TouchReplay:
             assert r0 == FN
             if r1 in (0, 1):
                 put32(u, FN + 0x17c, (self.cam.word(FN + 0x17c) + 2*r1 - 1) % 12)
+        elif address == CACHE:
+            assert not r0 and r1
+            self.cache_reads += 1
+            put32(u, r1, 0x125c3008)  # Unmapped, aligned former PAS_MenuListTab.
         elif address == UNIT:
             result = 1
         else:
@@ -424,6 +450,8 @@ class MenuTouchArm(unittest.TestCase):
         self.assertEqual(c.map_key(6), 6)
         r.tap(180, 120)
         self.assertEqual(r.keys, [(0x15010042, 4), (0x15010042, 2)])
+        # A real modal may hide the widget from global lookup.
+        r.lookup_error = 1
         # The event queue is a spy. Leave this popup open for outside cancel.
         r.tap(700, 400)
         self.assertFalse(c.is_open)
@@ -463,6 +491,125 @@ class MenuTouchArm(unittest.TestCase):
             self.assertEqual(boot.run(), 0)
             self.assertEqual(boot.libobj_memory[RELEASE:PRESS + 12], before)
             self.assertNotIn(b"menu touch gates installed", boot.logs)
+
+    def test_menu_under_inactive_and_passive_views(self):
+        r = self.r
+        r.install()
+        vm, idle, osd, vt = (STATE + i for i in (0x3800, 0x3900, 0x3a00, 0x3b00))
+        put32(r.u, vm, 4)
+        put32(r.u, vm + 0x84, idle)
+        put32(r.u, vm + 0x94, osd)
+        r.u.mem_write(idle, words(vt, 0))
+        put32(r.u, idle + 0x20, VIEW + 0x12345)
+        r.u.mem_write(osd, words(vt, 1))
+        # Stock ViewBase transforms both return CONTINUE without a trigger table.
+        put32(r.u, vt + 0x50, LIBOBJ + 0x139121)
+        put32(r.u, vt + 0x5c, LIBOBJ + 0x1390e9)
+        # Execute both real transforms including getTriggerTable via the PLT.
+        r.u.mem_map(LIBOBJ + 0x89f000, 0x1000)
+        for start, end in ((0x109b9c, 0x109ba8), (0x1390e8, 0x13916c),
+                           (0x89ff70, 0x89ff78)):
+            r.u.mem_write(LIBOBJ + start, LIBOBJ_ORIGINAL[start:end])
+        got = {202: 0x13d84bc, 203: 0x13d8504}[r.firmware]
+        put32(r.u, LIBOBJ + got, LIBOBJ + 0x89ff71)
+        proceed = struct.unpack_from("<I", LIBOBJ_ORIGINAL, 0x8a3b2c)[0]
+        for offset in (0x50, 0x5c):
+            self.assertEqual(r.cam.call(r.cam.word(vt + offset), osd, 0x15010042),
+                             proceed)
+        r.tap(231, 28)
+        self.assertEqual(r.cam.word(r.cam.root + 24), 3)
+        r.widget(OBJECT + 0x9350, 40, 140, 540, 46)
+        r.tap(87, 161)
+        self.assertEqual(len(r.keys), 2)
+        put32(r.u, idle + 4, 1)  # Child with its own input mapping below OSD.
+        r.tap(87, 161)
+        self.assertEqual(len(r.keys), 2)
+        put32(r.u, idle + 4, 0)
+        r.tap(87, 161)
+        self.assertEqual(len(r.keys), 4)
+
+    def test_issue16_physical_entry_stale_menu_after_lookup_failure(self):
+        r = self.r
+        c = r.cam
+        put32(r.u, HOST + 28, CACHE | 1)
+        r.install()
+        # Physical keys entered the native page before the first touch.
+        put32(r.u, c.root + 24, 3)
+        c.redraw()
+        r.widget(OBJECT + 0x9350, 40, 140, 540, 46)
+        r.lookup_error = 1
+        before = bytes(r.u.mem_read(OBJECT + 0x1d8, 40))
+        r.tap(87, 161)
+        self.assertEqual(r.stock[-2:], [True, False])
+        self.assertEqual((r.cache_reads, r.keys, r.calls, c.word(STATE + 12)), (0, [], [], 0))
+        self.assertEqual(bytes(r.u.mem_read(OBJECT + 0x1d8, 40)), before)
+        self.assertEqual(c.word(c.root + 24), 3)
+        # A mode transition with no open popup must not revive list input.
+        put32(r.u, SETTING_VIEW + 0x164, 2)
+        r.tap(87, 161)
+        put32(r.u, SETTING_VIEW + 0x164, 1)
+        r.lookup_error = 0
+        put32(r.u, SETTING_VIEW + 0x1b8, c.tab)
+        r.tap(87, 161)
+        self.assertEqual((r.cache_reads, r.keys, r.calls, c.word(STATE + 12)), (0, [], [], 0))
+        put32(r.u, SETTING_VIEW + 0x1b8, c.root)
+        r.tap(87, 161)
+        self.assertEqual(r.keys, [(0x15010042, 4), (0x15010042, 2)])
+
+    def test_issue16_native_child_covers_network_menu(self):
+        r = self.r
+        r.install()
+        c = r.cam
+        vm, child = STATE + 0x3800, STATE + 0x3900
+        r.u.mem_write(child, words(VIEW + 0xb12340, 1))
+        r.tap(231, 28)
+        self.assertEqual(c.word(c.root + 24), 3)
+        r.widget(OBJECT + 0x9350, 40, 140, 540, 46)
+        r.tap(406, 163)
+        self.assertEqual(c.word(STATE + 24), 4)
+        self.assertEqual(r.keys, [(0x15010042, 4), (0x15010042, 2)])
+
+        def snapshot():
+            return (c.word(STATE + 12), list(r.keys), list(r.calls),
+                    bytes(r.u.mem_read(OBJECT + 0x1d8, 40)), c.word(c.root + 24))
+
+        before = snapshot()
+        put32(r.u, vm, 3)  # Sparse table, inactive final slot.
+        put32(r.u, vm + 0x74, child)
+        r.tap(87, 161)
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(r.stock[-2:], [True, False])
+        r.tap(570, 28)
+        r.event(True, 100, 160)
+        r.event(False, 350, 160)
+        r.event(True, 87, 161)
+        put32(r.u, vm + 0x74, 0)
+        r.event(False, 87, 161)
+        self.assertEqual(snapshot(), before)
+        r.tap(87, 161)
+        self.assertEqual(r.keys, before[1] * 2)
+        self.assertEqual(c.word(STATE + 12), before[0] + 1)
+
+    def test_foreground_playback_and_transition(self):
+        r = self.r
+        r.install()
+        vm, photo = STATE + 0x3800, STATE + 0x3900
+        put32(r.u, vm, 2)
+        r.event(True, 120, 110)
+        r.u.mem_write(photo, words(VIEW + 0xba68a8, 1))
+        put32(r.u, vm + 0x74, photo)
+        r.event(False, 320, 110)
+        self.assertEqual(r.keys, [])
+        r.event(True, 120, 110)
+        r.event(False, 320, 110)
+        self.assertEqual(r.keys, [(0x15010082, 4), (0x15010082, 2)])
+        put32(r.u, photo, VIEW + 0xc18cf0)
+        r.event(True, 120, 110)
+        r.event(False, 320, 110)
+        self.assertEqual(len(r.keys), 2)
+        put32(r.u, vm, 0)
+        r.tap(570, 28)
+        self.assertEqual(r.calls, [])
 
     def test_unpaired_invalid_and_transition_events(self):
         r = self.r
@@ -577,7 +724,6 @@ class MenuTouchArm(unittest.TestCase):
         r.fn = True
         put32(r.u, STATE + 72, V4)
         manager = STATE + 0x3800
-        put32(r.u, LIBOBJ + 0x149221c, manager)
         r.u.mem_write(manager, words(1, manager + 0x40))
         put32(r.u, manager + 0x20, manager + 0x60)
         put32(r.u, manager + 0x40, FN)

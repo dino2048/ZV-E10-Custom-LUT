@@ -1,3 +1,5 @@
+/* Own the single CRC implementation in multi-file boot/preload builds. */
+#define ZVC_DEFINE_CRC
 #include "pack_store.h"
 
 #define CALL PACK_CALL
@@ -375,42 +377,55 @@ static int first_pack(long dir, const char *name, void *arg)
     return 0;
 }
 
-int zvc_prepare_pack(uint8_t *bytes, int *legacy, int *recovered)
+int zvc_prepare_pack(uint8_t *bytes, int *legacy, int *recovered,
+                     LvState *view, u32 *digest)
 {
     int size = zvc_read_all(CALL(5, ZVC_LOOK_PATH, O_NOFOLLOW | O_NONBLOCK, 0), bytes, BUNDLE_MAX);
     int dir = zvc_open_pack_store(0);
     if (dir < 0 && dir != -2)
-        return size;
+        goto fallback;
     char name[ZVC_PACK_NAME_BYTES];
     char first[ZVC_PACK_NAME_BYTES];
     first[0] = 0;
     zvc_active_name(name);
     int named_size = dir < 0 || !name[0] ? -2 : zvc_read_pack(dir, name, probe);
-    if (!zvc_validate_pack(probe, named_size))
+    if (!zvc_parse_bundle(probe, named_size, view, digest))
         goto activate;
     if (dir >= 0 && zvc_walk_dir(dir, 1, first_pack, first))
-        goto done;
+        goto fallback;
     if (first[0]) {
         zvc_copy(name, first, zvc_name_length(first) + 1);
         named_size = zvc_read_pack(dir, name, probe);
-        if (!zvc_validate_pack(probe, named_size))
+        /* A rejected named candidate may have partially filled the view. */
+        for (u32 i = 0; i < sizeof(*view); ++i)
+            ((uint8_t *)view)[i] = 0;
+        if (!zvc_parse_bundle(probe, named_size, view, digest))
             goto activate;
-        goto done;
+        goto fallback;
     }
-    *legacy = !zvc_validate_pack(bytes, size);
-    goto done;
+    *legacy = 1;
+    goto fallback;
 
 activate:
+    /* Each independent copy is read once. The parsed named copy is valid
+     * for the active bytes only after equality or successful recovery. */
     if (size != named_size || !zvc_bytes_equal(bytes, probe, (u32)size)) {
         if (zvc_replace_file(ZVC_LOOK_PATH, ZVC_LOOK_TMP, probe, (u32)named_size))
-            goto done;
+            goto fallback;
         *recovered = 1;
         size = named_size;
         zvc_copy(bytes, probe, (u32)size);
     }
     if (first[0] && !zvc_write_active_name(name))
         zvc_sync_directory(ZVC_SETTINGS);
+    goto done;
 
+fallback:
+    for (u32 i = 0; i < sizeof(*view); ++i)
+        ((uint8_t *)view)[i] = 0;
+    int status = zvc_parse_bundle(bytes, size, view, digest);
+    if (status)
+        size = status;
 done:
     if (dir >= 0)
         CALL(6, dir, 0, 0);

@@ -130,6 +130,8 @@ def main():
         "grid_adapter": "0x63dec4a8",
         "ec_gamma": "0x63be0182",
         "ec_gamma_return": "0x63be0598",
+        "movie_isp_gamma": "0x63e1a9b2",
+        "movie_buffer_gamma": "0x63e1aac0",
         "style_copy": "0x635d1990",
     }
     info["fds"] = {"sel": "0x7e57", "mask": "0x7e58", "stat": "0x7e59",

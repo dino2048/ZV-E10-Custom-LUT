@@ -200,12 +200,30 @@ def main():
     if hashlib.sha256(lv_data).hexdigest() != lv_m["sha256"]:
         raise SystemExit("LUT view manifest does not match the binary")
     # 2) Build freestanding ARM shared library libzvc_preload.so (DT_INIT = zvc_preload_init)
+    entries = (
+        ("SD", ("enter", "draw", "confirm", "lang_text", "shortcut_init", "set_root",
+                "menu_action", "menu_ok", "menu_exit", "menu_redraw", "product_entry")),
+        ("LV", ("before_enter", "on_action", "on_exit", "on_cursor", "settings_value",
+                "on_cs_custom_key", "open_lcd")),
+    )
+    # Preserve entry points called by external ARM trampolines and raw
+    # assembly. The C call graph alone cannot describe these references.
+    link_flags = []
+    if args.lcd_ui_icons and args.no_write_trace:
+        roots = [("zvc_sd_" if prefix == "SD" else "lv_") + name
+                 for prefix, names in entries for name in names]
+        roots.extend(("zvc_ui_binding", "g_lv", "zvc_lcd_boot_restore", "zvc_icon_bridge"))
+        if args.menu_touch:
+            roots.append("zvc_touch_bridge")
+        link_flags = ["-flto=1", "-flto-partition=one", "-fno-strict-aliasing",
+                      *(f"-Wl,-u,{symbol}" for symbol in roots)]
     preload_so = out / "libzvc_preload.so"
     run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-mfpu=vfpv3", "-mfloat-abi=softfp",
          "-fPIC", "-fvisibility=hidden", "-Os", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-nostdlib", "-shared", "-Wl,-z,text",
          "-Wl,-init,zvc_preload_init", "-Wl,-soname,libzvc_preload.so",
-         "-Wl,--build-id=none", *diagnostic_flags, HERE / "libzvc_preload.c", HERE / "sd_update.c", HERE / "pack_store.c",
+         "-Wl,--build-id=none", "-DZVC_SHARED_CRC", *diagnostic_flags, *link_flags,
+         HERE / "libzvc_preload.c", HERE / "sd_update.c", HERE / "pack_store.c",
          HERE / "lcd_cal.c", HERE / "lcd_cal_store.c", HERE / "lcd_cal_runtime.c",
          HERE / "menu_touch_loader.c",
          BASE / "lut_view/lut_view.c",
@@ -232,6 +250,7 @@ def main():
 
     cfg = f"""#pragma once
 #include <stdint.h>
+#define ZVC_HAS_LCD_WORKER {int(not args.lcd_readonly)}u
 #define DA_LINK          {da_link:#x}u
 #define DA_OFF_SET_RES1  {da_syms['hook_set_root_resume1'] - da_link:#x}u
 #define DA_OFF_SET_RES2  {da_syms['hook_set_root_resume2'] - da_link:#x}u
@@ -283,11 +302,7 @@ def main():
     if (text[1] or text[2] or text[6] & 2 or data[6] & 1 or text[4] != text[5]
             or not 0 < text[4] <= data[1] <= len(preload_data)):
         raise SystemExit("Unexpected preload executable segment layout")
-    for prefix, names in (("SD", ("enter", "draw", "confirm", "lang_text", "shortcut_init",
-                                  "set_root", "menu_action", "menu_ok", "menu_exit", "menu_redraw",
-                                  "product_entry")),
-                          ("LV", ("before_enter", "on_action", "on_exit", "on_cursor", "settings_value",
-                                  "on_cs_custom_key", "open_lcd"))):
+    for prefix, names in entries:
         for name in names:
             offset = preload_syms[("zvc_sd_" if prefix == "SD" else "lv_") + name]
             if offset % 4 or not 0 < offset <= text[4] - 4:
@@ -343,7 +358,7 @@ def main():
     boot_elf = out / "zvc_boot.elf"
     run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-Os", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-nostdlib", "-static", "-Wl,-e,_start",
-         "-Wl,--build-id=none", "-DZVC_BOOT_STORAGE", "-I", out, HERE / "zvc_boot.c",
+         "-Wl,--build-id=none", "-DZVC_BOOT_STORAGE", "-DZVC_SHARED_CRC", "-I", out, HERE / "zvc_boot.c",
          HERE / "pack_store.c", "-o", boot_elf])
 
     files["zvc_boot.elf"] = boot_elf.read_bytes()

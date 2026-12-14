@@ -49,7 +49,9 @@ int zvc_read_pack(long dir, const char *name, uint8_t *bytes);
 int zvc_write_pack(const char *name, const uint8_t *bytes, u32 size);
 int zvc_delete_pack(const char *name);
 int zvc_validate_pack(const uint8_t *bytes, int size);
-int zvc_prepare_pack(uint8_t *bytes, int *legacy, int *recovered);
+/* Positive validated byte length, or a negative parser status. */
+int zvc_prepare_pack(uint8_t *bytes, int *legacy, int *recovered,
+                     LvState *view, u32 *digest);
 int zvc_migrate_pack(const uint8_t *bytes, u32 size);
 int zvc_restore_adjustments(LvState *state, u32 legacy_matches, int touch);
 int zvc_remember_adjustments(const LvState *state, u32 selected);
