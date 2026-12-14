@@ -96,7 +96,7 @@ enum {
     X(LCD_RED, "红增益", "紅增益", "Red Gain") \
     X(LCD_GREEN, "绿增益", "綠增益", "Green Gain") \
     X(LCD_BLUE, "蓝增益", "藍增益", "Blue Gain") \
-    X(LCD_PRESET_STORED, "已保存到所选亮度", "已儲存至所選亮度", "Saved for selected brightness") \
+    X(LCD_PRESET_STORED, "已应用到", "已套用至", "Applied: ") \
     X(MENU_TOUCH, "菜单触控", "選單觸控", "Menu Touch") \
     X(DISPLAY_PAGE, "屏幕校色与触控", "螢幕校色與觸控", "Display & Touch")
 

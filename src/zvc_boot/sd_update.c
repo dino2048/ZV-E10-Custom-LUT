@@ -1129,6 +1129,18 @@ static const char *row_text(PackRow row, char active[NAME_BYTES + 2])
     }
     if (row.action == IMPORT_ALL)
         return format_count(ZVC_TXT_IMPORT_ALL, pack_count);
+    if (row.text_id == ZVC_TXT_LCD_PRESET_STORED) {
+        const char *prefix = zvc_sd_lang_text(ZVC_TXT_LCD_PRESET_STORED);
+        const char *target = zvc_sd_lang_text(
+            browser.notice_count <= ZVC_LCD_ALL ? ZVC_TXT_LCD_MINUS2 + browser.notice_count : ZVC_TXT_LCD_ALL);
+        u32 n = 0;
+        while (prefix[n] && n + 1 < sizeof(count_text))
+            count_text[n] = prefix[n], ++n;
+        for (u32 i = 0; target[i] && n + 1 < sizeof(count_text); ++i)
+            count_text[n++] = target[i];
+        count_text[n] = 0;
+        return count_text;
+    }
     if (row.text_id == ZVC_TXT_IMPORTED || row.text_id == ZVC_TXT_IMPORTED_FULL ||
         row.text_id == ZVC_TXT_IMPORT_FAILED)
         return format_count(row.text_id, browser.notice_count);
@@ -1532,8 +1544,8 @@ static void choose_row(u32 index)
             notice(ZVC_TXT_LCD_FAILED, 0);
         } else {
             browser.depth = 1;
-            if (row.action == LCD_APPLY && row.index != ZVC_LCD_ALL && row.index != zvc_lcd_current_level())
-                notice(ZVC_TXT_LCD_PRESET_STORED, 0);
+            if (row.action == LCD_APPLY)
+                notice(ZVC_TXT_LCD_PRESET_STORED, row.index);
         }
         break;
     }
