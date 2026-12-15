@@ -66,6 +66,7 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 
 ## 🆕 Recent updates
 
+- **`v0.4.6`**: Fixed a touch popup confirmation index bug that could invert or mis-select toggle options when tapping the active item, and improved custom LCD calibration refresh reliability across switch toggles, editor exit/cancel recovery, and in-editor brightness level switching. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
 - **`v0.4.5`**: Fixed custom LCD calibration not automatically reapplying after automatic display sleep and shutter wake, and improved LCD calibration toggle reliability. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
 - **`v0.4.4`**: Fixed an occasional reboot during automatic display sleep after using the Custom LUT or LCD calibration menu. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
 - **`v0.4.3`**: Fixed Sunny Weather brightness detection in custom LCD calibration, and fixed Up/Down key wrap and horizontal swipe focus handling on Tab 7 Page 2. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).

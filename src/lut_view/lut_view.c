@@ -829,6 +829,7 @@ static int lcd_action(u32 view, u32 action)
         for (unsigned i = 0; i < NUM_SLOTS; ++i)
             ((void (*)(u32, u32, u32))(base + 0x8cd791u))(view, i, i < ZVC_LCD_LEVELS);
         zvc_lcd_view_stage(3);
+        lcd_ui(LCD_UI_BACKLIGHT, view, 0);
         lcd_ui(LCD_UI_LAYOUT, view, 0);
         zvc_lcd_view_stage(4);
 #ifdef ZVC_LCD_ICONS
@@ -839,8 +840,10 @@ static int lcd_action(u32 view, u32 action)
         ((void (*)(u32, u32, u32, u32))(base + 0x18dee0u))(util, belt, 1, 0);
         u32 level = ((u32 (*)(u32))(base + 0x18ded4u))(util);
         if (level < ZVC_LCD_LEVELS) {
+            zvc_lcd_stop_preview();
             lcd_editor.draft.active = level;
             lcd_editor.focus = 0;
+            lcd_ui(LCD_UI_BACKLIGHT, view, 0);
             lcd_preview_draft();
         }
         ((void (*)(u32, u32))(base + 0x8cc475u))(view, 0);
@@ -874,9 +877,13 @@ static int lcd_action(u32 view, u32 action)
             lcd_preview_draft();
         }
     } else if (action == 1 || action == 13) {
+        zvc_lcd_stop_preview();
         if (action == 1)
             lcd_editor.draft.enabled = 1;
-        int rc = action == 1 ? zvc_lcd_commit(&lcd_editor.draft) : zvc_lcd_refresh();
+        else
+            lcd_ui(LCD_UI_BACKLIGHT, view, 1);
+        int rc = action == 1 ? zvc_lcd_commit_at_level(&lcd_editor.draft, lcd_editor.draft.active)
+                             : zvc_lcd_refresh();
         if (!rc) {
             g_lv.confirmed = action == 1 ? 1 : 2;
             ((void (*)(u32, u32))(base + 0x188d48u))(view, 0x21u);
@@ -1105,8 +1112,12 @@ void lv_on_exit(u32 view_obj) {
     /* S1 can close the view without an Action. If saving fails after
      * the view is already closing, discard the session's edits. */
     if (lcd_editor.active) {
-        if (!g_lv.confirmed && zvc_lcd_commit(&lcd_editor.draft))
-            zvc_lcd_refresh();
+        if (!g_lv.confirmed) {
+            zvc_lcd_stop_preview();
+            lcd_ui(LCD_UI_BACKLIGHT, view_obj, 1);
+            if (zvc_lcd_commit(&lcd_editor.draft))
+                zvc_lcd_refresh();
+        }
         lcd_ui(LCD_UI_RESTORE, view_obj, g_lv.confirmed == 1u);
         lcd_editor.active = 0;
         lcd_editor.icons_pending = 0;

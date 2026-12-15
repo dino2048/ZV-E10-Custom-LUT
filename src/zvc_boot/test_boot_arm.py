@@ -348,6 +348,9 @@ class Boot:
                 if self.guard_syncs == self.fail_guard:
                     return -5
             return 0
+        if call == 240:
+            assert (b, c) == (129, 1)
+            return 0
         if call in (143, 162):
             return 0
         if call == 128:
@@ -448,6 +451,7 @@ def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
     preview_accepted = True
     refresh_requests = []
     refreshed = []
+    lcd_requests = []
     open_requests = []
     if kernel is not None:
         u.mem_map(0x71000000, 0x20000)
@@ -518,7 +522,11 @@ def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
             called.append((address, a, b))
         result = -1 if address == VIEW + 0x5C03F4 else 0
         if kernel is not None:
-            if address == VIEW + 0x186DB0:
+            if address == VIEW + 0x186CA8:
+                result = 0x71010000
+            elif address == VIEW + 0x18A4DC:
+                lcd_requests.append(uc.reg_read(UC_ARM_REG_R2))
+            elif address == VIEW + 0x186DB0:
                 result = widgets.get(b, 0)
             elif address == VIEW + 0x18DED4:
                 result = belt_selection
@@ -1022,7 +1030,16 @@ def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
             action(5)
             values = [value for op, _, value in called if op == 0x3011573e]
             assert all(value in values for value in ("R +00", "G +00", "B +00"))
-            leave_lcd()
+            lcd_requests.clear()
+            belt_selection = 3
+            action(16)
+            assert lcd_requests == [18, 44, 17], lcd_requests
+            action(5)
+            assert lcd_requests == [18, 44, 17]  # Pure focus/layout.
+            action(13)
+            assert lcd_requests == [18, 44, 17] * 2  # Restore before Exit.
+            manager_exit()
+            assert lcd_requests == [18, 44, 17] * 2
             assert icon_calls[-1] == button | 1
 
             # C1 immediately after leaving calibration. Reproduce the observed

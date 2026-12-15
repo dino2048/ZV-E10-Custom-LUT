@@ -114,6 +114,8 @@ class Camera(Boot):
                           (OK_GATE, 0x90),
                           (0x304114, 0x67C), (0x2FF988, 8), (0x861EE6, 0x22), (0x8629F8, 0x52)):
             self.u.mem_write(VIEW + off, bytes(self.memory[off:off + size]))
+        assert ORIGINAL[0x862124:0x862130] == bytes.fromhex("80b5013900afc0f8fc1180bd")
+        self.u.mem_write(VIEW + 0x862124, ORIGINAL[0x862124:0x862130])
         # Run the stock graph-to-cursor update and dispatch. Heavy widget drawing is stubbed.
         for start, end in ((0x861C34, 0x861D76), (0x860BE4, 0x860D10),
                            (0x86022C, 0x860242), (0x861A08, 0x861B4E), (0x861E06, 0x861EA2),

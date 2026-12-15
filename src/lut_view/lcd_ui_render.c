@@ -623,17 +623,21 @@ void zvc_lcd_ui_render(const ZvcLcdUiHost *host, void *storage, const ZvcLcdUiFr
     if (host->abi != LCD_UI_ABI || host->bytes != sizeof(*host))
         return;
     switch (operation) {
-    case LCD_UI_LAYOUT:
+    case LCD_UI_BACKLIGHT: {
         if (!state->backlight_ready) {
             unsigned cur = host->current_level();
             state->saved_level = (uint8_t)(cur < ZVC_LCD_LEVELS ? cur : frame->level);
             state->previewed_level = state->saved_level;
             state->backlight_ready = 1;
         }
-        if (frame->level < ZVC_LCD_LEVELS && frame->level != state->previewed_level) {
-            lcd_preview_backlight(host, frame->view, frame->level);
-            state->previewed_level = (uint8_t)frame->level;
+        unsigned level = argument ? state->saved_level : frame->level;
+        if (level < ZVC_LCD_LEVELS && level != state->previewed_level) {
+            lcd_preview_backlight(host, frame->view, level);
+            state->previewed_level = (uint8_t)level;
         }
+        break;
+    }
+    case LCD_UI_LAYOUT:
         lcd_layout(host, state, frame, 1);
         break;
     case LCD_UI_FOCUS: lcd_layout(host, state, frame, 0); break;
@@ -644,10 +648,6 @@ void zvc_lcd_ui_render(const ZvcLcdUiHost *host, void *storage, const ZvcLcdUiFr
         lcd_draw_pager(host, state, frame->view);
         break;
     case LCD_UI_RESTORE:
-        if (!argument && state->backlight_ready && state->previewed_level != state->saved_level) {
-            lcd_preview_backlight(host, frame->view, state->saved_level);
-            state->previewed_level = state->saved_level;
-        }
         lcd_restore_tiles(host, state);
         break;
     case LCD_UI_VALUE:

@@ -322,7 +322,9 @@ class MenuTouchArm(unittest.TestCase):
         r.tap(120, 158)
         self.assertEqual(c.word(SETTING_VIEW + 0x164), 1)
         self.assertEqual((c.map_key(3), c.map_key(4)), (4, 5))
+        put32(r.u, OBJECT + 0x1fc, 3)
         r.tap(120, 158)
+        self.assertEqual(c.word(OBJECT + 0x1fc), 3)
         self.assertEqual(r.keys, [(0x15010042, 4), (0x15010042, 2)])
         c.press(5, 1)
         self.assertEqual(c.events[-1], ("stock-ok",))
@@ -433,6 +435,114 @@ class MenuTouchArm(unittest.TestCase):
                          [(1, f"{i}/12") for i in range(1, 10)])
         r.tap(570, 28)
         self.assertEqual(c.word(c.root + 24), 7)
+
+    def test_radio_touch_native_confirmation(self):
+        r, c, u = self.r, self.r.cam, self.r.u
+        r.install()
+        r.attach_setting_view()
+        r.tap(570, 28)
+        c.right()
+        c.set_cursor(0)
+        c.native_radio = True
+        pop = OBJECT + 0xfb20
+        # Keep the actual open-position calculation, next/prev cursor stores,
+        # getHighlightItemPos, vtable[9] lookup and the patched confirm call.
+        for start, end in ((0x88d18c, 0x88d230), (0x88d276, 0x88d2a2),
+                           (0x88cfb0, 0x88cfdc), (0x88c72c, 0x88c75a),
+                           (0x88ceec, 0x88cf56), (0x860b36, 0x860b4c),
+                           (0x861b4e, 0x861bae), (0x2faf0a, 0x2faf5c),
+                           (0x303846, 0x303856), (0x3038e8, 0x3038ee)):
+            u.mem_write(VIEW + start, ORIGINAL[start:end])
+
+        def popup_plt(uc, address, size, data):
+            if address == VIEW + 0x186d6c:
+                # Stand in for widget animation, not the tab's selection.
+                self.assertEqual(uc.reg_read(UC_ARM_REG_R0), pop)
+                uc.mem_write(pop + 0x648d, bytes([uc.reg_read(UC_ARM_REG_R1)]))
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            else:
+                uc.reg_write(UC_ARM_REG_PC, VIEW + data + 1)
+
+        for offset, dest in ((0x186d6c, 0), (0x187b2c, 0x88cf08),
+                             (0x18a934, 0x88cf38), (0x187e30, 0x860b36)):
+            u.hook_add(UC_HOOK_CODE, popup_plt, dest, begin=VIEW + offset, end=VIEW + offset)
+
+        def choose(row_index, target, touch_open=True, touch_confirm=True):
+            row = c.popup_row = c.child(c.page, row_index)
+            initial = c.word(row + 0x18) - 1
+            if touch_open:
+                r.keys.clear()
+                r.tap(200, 110 + row_index * 54)
+                self.assertEqual(r.keys, [(0x15010042, 4), (0x15010042, 2)])
+                self.assertEqual(c.word(OBJECT + 0x1fc), initial)
+            # A stale index from a different entry route must be repaired too.
+            put32(u, OBJECT + 0x1fc, 1 - initial)
+            c.press(5, 1)
+            self.assertEqual(c.word(OBJECT + 0x1fc), initial)
+            put32(u, pop + 0x6490, row)
+            u.mem_write(pop + 0x6480, bytes([6]))
+            u.mem_write(pop + 0x648e, bytes([1]))
+            u.reg_write(UC_ARM_REG_R4, pop)
+            c.call(VIEW + 0x88d277, pop, stop=VIEW + 0x88d2a2)
+            self.assertEqual(u.mem_read(pop + 0x648c, 2), bytes([0, initial]))
+            for pos in (0, 1):
+                for base, stride in ((0x1070, 0x398), (0x36a8, 0x220)):
+                    r.widget(pop + base + stride * pos, 100, 110 + pos * 50, 350, 45)
+            r.keys.clear()
+            if touch_confirm:
+                r.tap(200, 128 + target * 50)
+                keys = [key for key, event in r.keys if event == 4]
+                self.assertEqual(r.keys, [(key, ev) for key in keys for ev in (4, 2)])
+                self.assertEqual(keys[-1], 0x15010042)
+                for key in keys[:-1]:
+                    c.call(VIEW + {0x15010062: 0x861b79, 0x15010052: 0x861b4f}[key], OBJECT)
+            else:
+                self.assertEqual(initial, target)
+            u.reg_write(UC_ARM_REG_R4, SETTING_VIEW)
+            c.call(VIEW + 0x303847, OBJECT, stop=VIEW + 0x303856)
+            item = u.reg_read(UC_ARM_REG_R6)
+            self.assertEqual(item, c.child(row, target))
+            u.reg_write(UC_ARM_REG_R5, row)
+            c.call(VIEW + 0x3038e9, stop=VIEW + 0x3038f2)
+            self.assertFalse(c.is_open)
+            self.assertEqual(c.word(SETTING_VIEW + 0x164), 1)
+            u.mem_write(pop + 0x648e, bytes([0]))
+
+        for target in (1, 0):
+            for _ in range(20):
+                choose(0, target)
+                self.assertEqual(c.files["/setting/zvc/lcd_cal.bin"][5], target)
+            choose(0, target, touch_open=False)
+            choose(0, target, touch_confirm=False)
+        c.set_cursor(4)
+        choose(4, c.word(c.child(c.page, 4) + 0x18) - 1)
+        if BOOT_BUILD.name == "flight-diag":
+            lines = c.files["/setting/zvc/touch_diag.log"].splitlines()
+            selects = [line.split() for line in lines if line.split()[1] == b"00000006"]
+            self.assertTrue(selects)
+            for fields in selects:
+                self.assertRegex(fields[0], rb"^[0-9a-f]{8}[.][0-9a-f]{8}$")
+                self.assertEqual(len(fields), 10)
+                cur, index, selected = (int(n, 16) for n in fields[-3:])
+                self.assertEqual((index, selected), (cur, cur + 1))
+
+    def test_scrolled_stock_popup_uses_absolute_highlight(self):
+        r, c = self.r, self.r.cam
+        r.install()
+        r.attach_setting_view()
+        pop = OBJECT + 0xfb20
+        put32(r.u, SETTING_VIEW + 0x164, 2)
+        put32(r.u, pop + 0x6490, c.stock_row)
+        put32(r.u, c.stock_row + 8, 12)
+        r.u.mem_write(pop + 0x6480, bytes([3]))
+        r.u.mem_write(pop + 0x648c, bytes([6, 1, 1]))
+        for i in range(3):
+            for base, stride in ((0x1070, 0x398), (0x36a8, 0x220)):
+                r.widget(pop + base + i * stride, 150, 110 + i * 50, 90, 40)
+        for i, directions in enumerate(([0x15010052], [], [0x15010062])):
+            r.keys.clear()
+            r.tap(180, 120 + 50 * i)
+            self.assertEqual(r.keys, [(k, e) for k in directions + [0x15010042] for e in (4, 2)])
 
     def test_popup_touch_confirm_and_native_cancel_restore_list_keys(self):
         r = self.r

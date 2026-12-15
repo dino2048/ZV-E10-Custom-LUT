@@ -1,3 +1,8 @@
+/* Internal C calls interwork with the ARM preload entry points. Keep the
+ * LCD worker in Thumb-2 to fit the 64 KiB upload budget. */
+#ifdef ZVC_SHARED_CRC
+#pragma GCC target("thumb")
+#endif
 #include "lcd_cal.h"
 #include "pack_store.h"
 #include "flight_diag.h"
@@ -38,11 +43,52 @@ static int patched;
 static int brightness_pending, preview_pending;
 static unsigned editing, watch_enabled;
 static unsigned managed_monitor;
+
+/* Single UI producer. Zero invalidates an in-flight snapshot before changing
+ * the atomic bytes. Only the monitor waits, never the UI thread. */
+static unsigned preview_seq, serial, preview_start;
+static ZvcLcdSettings mailbox;
+static unsigned preview_ticket, pulsed, pulse_due; /* apply_lock */
+static uint32_t last_preview_ms;
+static unsigned ticket(void)
+{
+    return __atomic_load_n(&preview_seq, __ATOMIC_ACQUIRE);
+}
+
+static void notify_preview(unsigned value)
+{
+    __atomic_store_n(&preview_seq, value, __ATOMIC_RELEASE);
+    PACK_CALL(240, &preview_seq, 129, 1); /* FUTEX_WAKE_PRIVATE */
+}
+
 static unsigned apply_lock, boot_superseded;
 static uint32_t previous_index;
 static ZvcLcdTables original_work, previous_output;
 static ZvcLcdTables original_source, applied_source;
 static int source_owned;
+/* LCD_AP: source, rc, generation, active level. Sources are stable log IDs. */
+enum ApplySource { COMMIT = 1, LEVEL, PAGE, PREVIEW, CANCEL, BOOT_RESTORE,
+                   WATCHDOG, WAKE, ROLLBACK, PREVIEW_REPAIR };
+enum { REPEAT_DELAY_MS = 200, REPEAT_POLLS = 4 };
+enum RepeatResult { SENT, EARLY, SUPERSEDED, BUSY, FOREIGN_TABLE, BAD_CLOCK,
+                    UNCHANGED, WRONG_LEVEL, UNMAPPED };
+/* All fields except pending are protected by apply_lock. A publication
+ * invalidates any older request, including a worker mapping outside the lock. */
+static struct {
+    uint32_t generation, pending, deadline, retries;
+    unsigned index, selectors, level, enabled, custom, preview_stock, restoring;
+    ZvcLcdTables target;
+} repeat;
+
+static int monotonic_ms(uint32_t *ms, int round_up)
+{
+    uint32_t ts[2];
+    if (PACK_CALL(263, 1, ts, 0)) /* ARM clock_gettime(CLOCK_MONOTONIC) */
+        return 0;
+    *ms = ts[0] * 1000u + (ts[1] + (round_up ? 999999u : 0u)) / 1000000u;
+    return 1;
+}
+
 #ifndef ZVC_LCD_WRITE_TRACE
 static uint32_t original_selectors;
 #endif
@@ -294,13 +340,39 @@ static void add_factory_baseline(ZvcLcdTables *output, const ZvcLcdTables *facto
     }
 }
 
-static int apply(const ZvcLcdSettings *config, long trace, int boot)
+/* Called under apply_lock. The monitor cannot consume this ticket until
+ * the caller has finished updating settings and leaving preview. */
+static void arm_repeat(void)
 {
+    uint32_t now;
+    if (!monotonic_ms(&now, 1)) {
+        ZVC_FLIGHT("LCD_SKIP", BAD_CLOCK, repeat.generation, 0, repeat.level);
+        return;
+    }
+    repeat.deadline = now + REPEAT_DELAY_MS;
+    repeat.retries = REPEAT_POLLS;
+    __atomic_store_n(&repeat.pending, repeat.generation, __ATOMIC_RELEASE);
+}
+
+static int apply(const ZvcLcdSettings *config, long trace, enum ApplySource reason)
+{
+    int boot = reason == BOOT_RESTORE || reason == WATCHDOG;
+    int preview = reason == PREVIEW || reason == PREVIEW_REPAIR;
     if (config->active >= ZVC_LCD_LEVELS || config->enabled > 1)
         return -22;
     int custom = has_active_profile(config);
-    if (!custom && !patched)
+    if (!custom && !patched && !(reason == PREVIEW_REPAIR && repeat.preview_stock)) {
+        /* A slider may already have restored stock by reaching zero. Keep
+         * that verified snapshot dormant until the editor actually exits. */
+        if (!preview && repeat.preview_stock && repeat.level == config->active) {
+            repeat.enabled = config->enabled;
+            if (reason != COMMIT) {
+                repeat.preview_stock = 0;
+                arm_repeat();
+            }
+        }
         return NOTE(trace, "no hardware change requested") ? 0 : -5;
+    }
 
     ZvcLcdTables output;
     if (custom) {
@@ -329,6 +401,10 @@ static int apply(const ZvcLcdSettings *config, long trace, int boot)
     volatile uint32_t *index = (volatile uint32_t *)(m.control + (INDEX - CONTROL));
     volatile uint32_t *request = (volatile uint32_t *)(m.control + (REQUEST - CONTROL));
     volatile uint8_t *dirty = m.control + (DIRTY - CONTROL);
+    if ((preview || reason == WAKE) && *dirty) {
+        rc = -16; /* Retry on a later tick without sleeping under apply_lock. */
+        goto done;
+    }
     if (custom && trace < 0 && *dirty)
         boot_delay(0, 16000000); /* Let the preceding dial step drain. */
     if ((!custom || trace >= 0) && *dirty) {
@@ -349,7 +425,9 @@ static int apply(const ZvcLcdSettings *config, long trace, int boot)
 #ifdef ZVC_LCD_WRITE_TRACE
     boot = 1;
 #endif
-    if (boot && (selectors != 0x010100u || *request)) {
+    if ((boot && (selectors != 0x010100u || *request)) ||
+        (preview && (*request || active_slot || ticket() != preview_ticket ||
+                     (patched && selectors != 0x010100u)))) {
         NOTE(trace, "skip: expected stock selectors 01/01/00 and request slot 0");
         rc = -16;
         goto done;
@@ -380,9 +458,55 @@ static int apply(const ZvcLcdSettings *config, long trace, int boot)
                 zvc_bytes_equal(&template, &applied_source, sizeof(template));
     const ZvcLcdTables *source_factory = owned ? &original_source : &template;
     const int same_work = patched && zvc_bytes_equal(&work, &previous_output, sizeof(work));
-    const int reloaded = owned && zvc_bytes_equal(&work, &applied_source, sizeof(work));
+    /* The driver may copy our template to Slot 0 and then replace the
+     * template alone. Losing template ownership does not make that copy stock. */
+    const int reloaded = source_owned && previous_index == idx &&
+                         zvc_bytes_equal(&work, &applied_source, sizeof(work));
     const ZvcLcdTables *factory = same_work ? (previous_index == idx ? &original_work : source_factory) :
-                                  reloaded ? source_factory : &work;
+                                  reloaded ? &original_source : &work;
+    /* Never adopt a partially reloaded work buffer. A known combination
+     * of factory and patched words can be repaired from our saved original.
+     * An unfamiliar source/index must survive two separate monitor samples. */
+    if ((preview || reason == CANCEL || preview_pending) && (patched || repeat.preview_stock)) {
+        int same_index = idx == previous_index;
+        if (same_index && !owned && !zvc_bytes_equal(&template, &original_source, sizeof(template))) {
+            int mixed = 0, unknown = 0;
+            const uint8_t *v = (const uint8_t *)&template;
+            const uint8_t *old = (const uint8_t *)&applied_source;
+            const uint8_t *stock = (const uint8_t *)&original_source;
+            for (unsigned i = 0; i < sizeof(template); i += 2) {
+                if (v[i] == stock[i] && v[i + 1] == stock[i + 1])
+                    continue;
+                if (v[i] == old[i] && v[i + 1] == old[i + 1])
+                    mixed = 1;
+                else
+                    unknown = 1;
+            }
+            if (mixed && unknown) {
+                rc = -16;
+                goto cleanup;
+            }
+            if (mixed) {
+                source_factory = &original_source;
+                owned = 1;
+            }
+        }
+        if (preview && (!same_index || (!owned &&
+            !zvc_bytes_equal(&template, &original_source, sizeof(template))))) {
+            static ZvcLcdTables candidate;
+            static unsigned candidate_seq, candidate_index;
+            if (reason == PREVIEW || candidate_seq != preview_ticket || candidate_index != idx ||
+                !zvc_bytes_equal(&candidate, &template, sizeof(template))) {
+                candidate_seq = preview_ticket;
+                candidate_index = idx;
+                zvc_copy(&candidate, &template, sizeof(template));
+                rc = -16;
+                goto cleanup;
+            }
+            candidate_seq = 0;
+        }
+        factory = same_index ? &original_work : source_factory;
+    }
     ZvcLcdTables source_output;
     if (custom) {
         zvc_copy(&source_output, &output, sizeof(output));
@@ -399,8 +523,35 @@ static int apply(const ZvcLcdSettings *config, long trace, int boot)
 #else
     const uint32_t target_selectors = selectors;
 #endif
+    if (reason == PREVIEW_REPAIR) {
+        unsigned diff = (idx != previous_index) |
+            (!zvc_bytes_equal(&work, target, sizeof(work)) << 1) |
+            (!zvc_bytes_equal(&template, source_target, sizeof(template)) << 2);
+        if (!diff && selectors == target_selectors && patched == custom) {
+            if (pulse_due && pulsed != preview_ticket && !*dirty && !*group &&
+                !*request && !*mode && *index == idx && read_selectors(&m) == selectors &&
+                ticket() == preview_ticket) {
+                *dirty = 1;
+                __asm__ volatile("dsb sy" ::: "memory");
+                pulsed = preview_ticket;
+                ZVC_FLIGHT("LCD_FIX", preview_ticket, 1, idx, config->active);
+            }
+            goto cleanup;
+        }
+        ZVC_FLIGHT("LCD_DIFF", preview_ticket, diff, idx, config->active);
+    }
+    /* A page redraw is not a wake or a preview cancellation. Only elide
+     * the transaction if both complete banks still match the live profile. */
+    if (reason == PAGE && custom && owned && same_work && repeat.level == config->active &&
+        selectors == target_selectors && !*request &&
+        zvc_bytes_equal(&work, target, sizeof(work)) &&
+        zvc_bytes_equal(&template, source_target, sizeof(template))) {
+        ZVC_FLIGHT("LCD_SKIP", UNCHANGED, repeat.generation, 0, config->active);
+        goto cleanup;
+    }
     ZvcLcdTables observed;
-    if (!VALUES(trace, "write Slot0 MatrixA/LUT", MATRIX, CURVE) ||
+    if ((preview && (ticket() != preview_ticket || *request || read_selectors(&m) != selectors)) ||
+        !VALUES(trace, "write Slot0 MatrixA/LUT", MATRIX, CURVE) ||
         *group || *mode != active_slot || *index != idx || *dirty) {
         rc = -16;
         goto done;
@@ -440,6 +591,9 @@ static int apply(const ZvcLcdSettings *config, long trace, int boot)
             if (!zvc_bytes_equal(&observed, target, sizeof(observed)))
                 goto rollback;
 #endif
+            if (preview && (ticket() != preview_ticket || *request || *dirty ||
+                            *group || *mode || *index != idx || read_selectors(&m) != target_selectors))
+                goto rollback;
             *dirty = 1;
             __asm__ volatile("dsb sy" ::: "memory");
             goto published;
@@ -465,11 +619,19 @@ rollback:
     goto done;
 
 published:
+    if (preview)
+        monotonic_ms(&last_preview_ms, 0);
 #ifdef ZVC_LCD_WRITE_TRACE
     VALUES(trace, "DIRTY stored; observed flag/slot/mode", *dirty, *request, *mode);
 #endif
     if (source_owned && previous_index != idx)
         restore_source(&m, previous_index, &applied_source, &original_source);
+    __atomic_store_n(&repeat.pending, 0, __ATOMIC_RELEASE);
+    if (++repeat.generation == 0)
+        ++repeat.generation;
+    repeat.preview_stock = 0;
+    repeat.restoring = reason == CANCEL || (reason == COMMIT && preview_pending);
+    repeat.level = config->active;
     source_owned = custom;
     if (custom) {
         if (factory != &original_work)
@@ -504,10 +666,10 @@ published:
         }
     }
 #else
-    if (!custom)
+    if (!custom && !preview)
         wait_dirty_clear(dirty);
 #endif
-    if (!custom) {
+    if (!custom && !preview) {
 #ifdef ZVC_LCD_WRITE_TRACE
         if (trace < 0)
             wait_dirty_clear(dirty);
@@ -520,9 +682,29 @@ published:
         }
     }
     patched = custom;
+    if (reason == PREVIEW_REPAIR)
+        ZVC_FLIGHT("LCD_FIX", preview_ticket, 2, idx, config->active);
+    if (preview && !custom && previous_index != idx) {
+        previous_index = idx;
+        zvc_copy(&original_work, target, sizeof(original_work));
+        zvc_copy(&original_source, source_target, sizeof(original_source));
+    }
+    /* An enabled switch can still select the factory table at a neutral
+     * brightness profile. Keep switch state separate from table ownership. */
+    if (!preview || !custom) {
+        repeat.custom = custom;
+        repeat.preview_stock = preview;
+        repeat.index = idx;
+        repeat.selectors = target_selectors;
+        repeat.enabled = config->enabled;
+        zvc_copy(&repeat.target, target, sizeof(repeat.target));
+        if (!preview && reason != COMMIT)
+            arm_repeat();
+    }
 
 done:
-    ZVC_FLIGHT("LCD_AP", custom, rc, idx, selectors);
+    ZVC_FLIGHT("LCD_AP", reason, rc, repeat.generation, config->active);
+cleanup:
     unmap(m.gates, 0x1000);
     unmap(m.tables, 0x9000);
     unmap(m.control, 0x5000);
@@ -626,9 +808,18 @@ unsigned zvc_lcd_current_level(void)
     return level < 0 ? zvc_lcd_settings()->active : (unsigned)level;
 }
 
+void zvc_lcd_stop_preview(void)
+{
+#ifndef ZVC_LCD_READONLY
+    if (ticket())
+        notify_preview(0);
+#endif
+}
+
 void zvc_lcd_set_editing(int active)
 {
 #ifndef ZVC_LCD_READONLY
+    zvc_lcd_stop_preview();
     __atomic_store_n(&editing, active, __ATOMIC_RELEASE);
 #endif
 }
@@ -644,12 +835,12 @@ static void release_apply_lock(void)
     __atomic_store_n(&apply_lock, 0, __ATOMIC_RELEASE);
 }
 
-static int apply_current(const ZvcLcdSettings *saved, long trace, int boot)
+static int apply_current(const ZvcLcdSettings *saved, long trace, enum ApplySource reason)
 {
     ZvcLcdSettings next;
     zvc_copy(&next, saved, sizeof(next));
     next.active = zvc_lcd_current_level();
-    return apply(&next, trace, boot);
+    return apply(&next, trace, reason);
 }
 
 static void boot_delay(long seconds, long nanoseconds)
@@ -737,7 +928,7 @@ static void restore_lcd_at_boot(void)
                 release_apply_lock();
                 break;
             }
-            rc = apply_current(&settings, trace, 1);
+            rc = apply_current(&settings, trace, BOOT_RESTORE);
             release_apply_lock();
             if (!VALUES(trace, "boot restore result", rc))
                 break;
@@ -798,7 +989,6 @@ static int panel_overwritten(void)
     return changed;
 }
 
-static ZvcLcdSettings preview_draft;
 static unsigned sleep_seen;
 static unsigned wake_refresh;
 
@@ -809,7 +999,189 @@ void zvc_lcd_note_view_open(uint32_t view_id)
     } else if (__atomic_exchange_n(&sleep_seen, 0, __ATOMIC_ACQ_REL)) {
         /* Auto display sleep (0xA0) resets panel registers while DDR tables
          * stay intact; schedule an immediate refresh plus one 0.5s follow-up. */
-        __atomic_store_n(&wake_refresh, 2, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&watch_enabled, __ATOMIC_ACQUIRE))
+            __atomic_store_n(&wake_refresh, 2, __ATOMIC_RELEASE);
+    }
+}
+
+static int repeat_idle(const LcdMapping *m)
+{
+    return !*(volatile uint32_t *)(m->control + (GROUP - CONTROL)) &&
+           !*(volatile uint32_t *)(m->control + (MODE - CONTROL)) &&
+           !*(volatile uint32_t *)(m->control + (REQUEST - CONTROL)) &&
+           !m->control[DIRTY - CONTROL] &&
+           *(volatile uint32_t *)(m->control + (INDEX - CONTROL)) == repeat.index &&
+           read_selectors(m) == repeat.selectors;
+}
+
+/* Recheck the ticket after mapping. Never consume a newer request. */
+static unsigned pulse_if_current(const LcdMapping *m, unsigned ticket, int mapped, int level)
+{
+    if (ticket != __atomic_load_n(&repeat.pending, __ATOMIC_RELAXED))
+        return SUPERSEDED;
+    /* Editing may start while the monitor maps the controller. Defer,
+     * don't discard; publishing a preview invalidates the ticket itself. */
+    if (__atomic_load_n(&editing, __ATOMIC_ACQUIRE) || preview_pending ||
+        (repeat.custom && __atomic_load_n(&wake_refresh, __ATOMIC_ACQUIRE)))
+        return BUSY;
+    unsigned result = SUPERSEDED;
+    if (settings.enabled == repeat.enabled && patched == repeat.custom &&
+        source_owned == patched) {
+        if ((unsigned)level >= ZVC_LCD_LEVELS ||
+            (repeat.restoring && (unsigned)level != repeat.level))
+            result = BUSY; /* A transient model query failure is retryable. */
+        else if ((unsigned)level != repeat.level || zvc_lcd_current_level() != repeat.level)
+            result = WRONG_LEVEL;
+        else if (!mapped)
+            result = UNMAPPED;
+        else if (!repeat_idle(m))
+            result = BUSY;
+        else {
+            ZvcLcdTables work;
+            read_tables(m, MATRIX, CURVE, &work);
+            if (!zvc_bytes_equal(&work, &repeat.target, sizeof(work)))
+                result = FOREIGN_TABLE;
+            else if (!repeat_idle(m))
+                result = BUSY;
+            else {
+                m->control[DIRTY - CONTROL] = 1;
+                __asm__ volatile("dsb sy" ::: "memory");
+                result = SENT;
+            }
+        }
+    }
+    if ((result != BUSY && result != UNMAPPED) || !--repeat.retries)
+        __atomic_store_n(&repeat.pending, 0, __ATOMIC_RELEASE);
+    return result;
+}
+
+static void repeat_steady(int (*read_level)(void))
+{
+    unsigned ticket = __atomic_load_n(&repeat.pending, __ATOMIC_ACQUIRE);
+    if (!ticket || __atomic_load_n(&editing, __ATOMIC_ACQUIRE))
+        return;
+    uint32_t now;
+    if (!monotonic_ms(&now, 0) || !try_apply_lock())
+        return;
+    uint32_t deadline = repeat.deadline;
+    int current = ticket == __atomic_load_n(&repeat.pending, __ATOMIC_RELAXED);
+    release_apply_lock();
+    if (!current)
+        return;
+    uint32_t elapsed = now - deadline + REPEAT_DELAY_MS;
+    if (elapsed == 0xffffffffu) /* Same fractional millisecond as the commit. */
+        elapsed = 0;
+    if ((int32_t)(now - deadline) < 0) {
+        ZVC_FLIGHT("LCD_SKIP", EARLY, ticket, elapsed, 0);
+        return;
+    }
+    int level = read_level();
+    /* A native backlight restore can finish after CANCEL. Reconcile an
+     * overwritten custom bank before the normal guarded repeat. */
+    if (!try_apply_lock())
+        return;
+    if (repeat.restoring && repeat.custom && (unsigned)level == repeat.level &&
+        ticket == __atomic_load_n(&repeat.pending, __ATOMIC_RELAXED) &&
+        !__atomic_load_n(&editing, __ATOMIC_ACQUIRE) && !preview_pending &&
+        settings.enabled == repeat.enabled && zvc_lcd_current_level() == repeat.level &&
+        panel_overwritten()) {
+        if (!apply_current(&settings, -1, CANCEL))
+            repeat.restoring = 0;
+        else if (!--repeat.retries)
+            __atomic_store_n(&repeat.pending, 0, __ATOMIC_RELEASE);
+        release_apply_lock();
+        return;
+    }
+    release_apply_lock();
+    LcdMapping m = {0};
+    int mapped = !map_controller(&m, -1);
+    if (try_apply_lock()) {
+        unsigned result = pulse_if_current(&m, ticket, mapped, level);
+        release_apply_lock();
+        if (result == SENT)
+            ZVC_FLIGHT("LCD_RPT", ticket, elapsed, level, 0);
+        else
+            ZVC_FLIGHT("LCD_SKIP", result, ticket, elapsed, level);
+    }
+    unmap(m.gates, 0x1000);
+    unmap(m.tables, 0x9000);
+    unmap(m.control, 0x5000);
+}
+
+/* Called under apply_lock. The producer never waits for this lock. */
+static int read_preview(ZvcLcdSettings *draft, unsigned seq)
+{
+    for (unsigned i = 0; i < sizeof(*draft); ++i)
+        ((uint8_t *)draft)[i] = __atomic_load_n((uint8_t *)&mailbox + i, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return seq && ticket() == seq;
+}
+
+static void check_preview(unsigned seq, unsigned elapsed, int level)
+{
+    if (!try_apply_lock())
+        return;
+    ZvcLcdSettings draft;
+    if (__atomic_load_n(&editing, __ATOMIC_ACQUIRE) && read_preview(&draft, seq)) {
+        if (level != draft.active) {
+            ZVC_FLIGHT("LCD_BUSY", seq, level, elapsed, draft.active);
+            release_apply_lock();
+            return;
+        }
+        preview_ticket = seq;
+        uint32_t now;
+        pulse_due = elapsed >= 200 && monotonic_ms(&now, 0) && now - last_preview_ms >= 200;
+        int rc = apply(&draft, -1, PREVIEW_REPAIR);
+        if (!rc)
+            preview_pending = boot_superseded = 1;
+        else
+            ZVC_FLIGHT("LCD_BUSY", seq, rc, elapsed, level);
+    }
+    release_apply_lock();
+}
+
+/* One fixed maintenance deadline per tick. Recompute on every wake so an
+ * input storm neither accelerates nor starves the 2 s watchdog. */
+static void monitor_wait(int (*read_level)(void))
+{
+    static unsigned seen, due;
+    uint32_t start, now;
+    if (!monotonic_ms(&start, 0)) {
+        boot_delay(0, 500000000);
+        return;
+    }
+    for (;;) {
+        unsigned seq = ticket();
+        if (!monotonic_ms(&now, 0) || now - start >= 500)
+            return;
+        unsigned wait = 500 - (now - start);
+        if (seq) {
+            if (seen != seq) {
+                seen = seq;
+                due = 100;
+            }
+            unsigned elapsed = now - __atomic_load_n(&preview_start, __ATOMIC_RELAXED);
+            if (elapsed <= 560) {
+                if (elapsed >= due) {
+                    due = elapsed + 80;
+                    check_preview(seq, elapsed, read_level());
+                    continue;
+                }
+                if (due - elapsed < wait)
+                    wait = due - elapsed;
+            }
+        }
+        /* FUTEX_WAIT_PRIVATE compares seq in the kernel, closing the
+         * publish-before-sleep race. Timeout is relative and monotonic. */
+        const long delay[2] = {0, wait * 1000000u};
+        long rc = pack_call(240, (long)&preview_seq, 128, seq, (long)delay, 0);
+        if (rc == -110 && wait == 500 - (now - start))
+            return;
+        if (rc && rc != -110 && rc != -11 && rc != -4) {
+            boot_delay(0, delay[1]);
+            if (wait == 500 - (now - start))
+                return;
+        }
     }
 }
 
@@ -818,19 +1190,14 @@ static int repair_panel(int confirmed)
     if (!try_apply_lock())
         return 0;
     int changed = 0;
-    if (__atomic_load_n(&editing, __ATOMIC_ACQUIRE)) {
-        if (preview_pending && panel_overwritten())
-            apply(&preview_draft, -1, 1);
-        release_apply_lock();
-        return 0;
-    }
+    /* Only the native monitor can validate a live preview level. */
     if (!__atomic_load_n(&editing, __ATOMIC_ACQUIRE)) {
         ZvcLcdSettings current;
         zvc_copy(&current, zvc_lcd_settings(), sizeof(current));
         current.active = zvc_lcd_current_level();
         changed = preview_pending || (has_active_profile(&current) && panel_overwritten());
         if (changed && confirmed) {
-            int rc = apply(&current, -1, 1);
+            int rc = apply(&current, -1, WATCHDOG);
             if (!rc) {
                 zvc_lcd_monitor_note(preview_pending ? "abandoned preview restored at brightness" :
                                      "panel overwrite repaired at brightness", current.active);
@@ -904,35 +1271,47 @@ void zvc_lcd_monitor(const volatile uint32_t *ready, int (*read_level)(void))
                 last_error = level;
             }
         }
+        /* A wake batch still owns its two full restores. Only its final
+         * generation needs the guarded pulse; never pulse between them. */
+        if (!__atomic_load_n(&wake_refresh, __ATOMIC_ACQUIRE) ||
+            !__atomic_load_n(&watch_enabled, __ATOMIC_ACQUIRE))
+            repeat_steady(read_level);
         if (__atomic_load_n(&wake_refresh, __ATOMIC_ACQUIRE) &&
             __atomic_load_n(&watch_enabled, __ATOMIC_ACQUIRE) &&
-            !__atomic_load_n(&editing, __ATOMIC_ACQUIRE)) {
-            if (try_apply_lock()) {
+            !__atomic_load_n(&editing, __ATOMIC_ACQUIRE) && try_apply_lock()) {
+            if (!__atomic_load_n(&editing, __ATOMIC_ACQUIRE)) {
                 ZvcLcdSettings current;
                 zvc_copy(&current, zvc_lcd_settings(), sizeof(current));
                 current.active = zvc_lcd_current_level();
-                if (!has_active_profile(&current)) {
-                    __atomic_store_n(&wake_refresh, 0, __ATOMIC_RELEASE);
-                } else {
-                    int rc = apply(&current, -1, 0);
-                    unsigned rem = __atomic_load_n(&wake_refresh, __ATOMIC_ACQUIRE);
+                /* Claim this batch before applying. A new wake during apply
+                 * must retain both of its pulses, even if the count was 2. */
+                unsigned rem = __atomic_exchange_n(&wake_refresh, 0, __ATOMIC_ACQ_REL);
+                if (rem && has_active_profile(&current)) {
+                    int rc = apply(&current, -1, WAKE);
                     ZVC_FLIGHT("LCD_WK", rem, rc, current.active, 0);
                     if (!rc) {
                         zvc_lcd_monitor_note("wake display refresh applied at brightness", current.active);
-                        if (rem)
-                            __atomic_compare_exchange_n(&wake_refresh, &rem, rem - 1, 0,
-                                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+                        --rem;
                     }
+                    unsigned idle = 0;
+                    if (rem)
+                        __atomic_compare_exchange_n(&wake_refresh, &idle, rem, 0,
+                                                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
                 }
-                release_apply_lock();
             }
+            release_apply_lock();
         }
         if (++poll == 4) {
             poll = 0;
-            if (__atomic_load_n(&managed_monitor, __ATOMIC_ACQUIRE))
+            unsigned seq = ticket();
+            uint32_t now;
+            if (seq && monotonic_ms(&now, 0) &&
+                now - __atomic_load_n(&preview_start, __ATOMIC_RELAXED) > 560)
+                check_preview(seq, 0, read_level());
+            else if (__atomic_load_n(&managed_monitor, __ATOMIC_ACQUIRE))
                 changed = repair_panel(changed);
         }
-        boot_delay(0, 500000000);
+        monitor_wait(read_level);
     }
 }
 #else
@@ -944,12 +1323,14 @@ void zvc_lcd_note_view_open(uint32_t view_id)
 
 int zvc_lcd_refresh(void)
 {
+    zvc_lcd_stop_preview();
 #ifdef ZVC_LCD_READONLY
     return 0;
 #else
     if (!try_apply_lock())
         return -16;
-    int rc = apply_current(zvc_lcd_settings(), -1, 0);
+    int rc = apply_current(zvc_lcd_settings(), -1, preview_pending ||
+                           __atomic_load_n(&editing, __ATOMIC_ACQUIRE) ? CANCEL : PAGE);
     if (!rc) {
         boot_superseded = 1;
         preview_pending = 0;
@@ -967,12 +1348,16 @@ void zvc_lcd_observe_level(unsigned level)
 #ifndef ZVC_LCD_READONLY
     if (!try_apply_lock())
         return;
-    if (__atomic_load_n(&editing, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&editing, __ATOMIC_ACQUIRE) ||
+        (repeat.restoring && __atomic_load_n(&repeat.pending, __ATOMIC_RELAXED) &&
+         level != repeat.level)) {
+        /* A restore request is asynchronous. Don't persist the old editor
+         * brightness as a native LEVEL change while it is still in flight. */
         release_apply_lock();
         return;
     }
     unsigned previous = zvc_lcd_current_level();
-    if (__atomic_load_n(&observed_level, __ATOMIC_RELAXED) != (int)level)
+    if (previous != level || (!patched && __atomic_load_n(&observed_level, __ATOMIC_RELAXED) < 0))
         brightness_pending = 1;
     if (previous != level) {
         const uint32_t transition[] = {previous, level};
@@ -985,7 +1370,7 @@ void zvc_lcd_observe_level(unsigned level)
         ZvcLcdSettings next;
         zvc_copy(&next, &settings, sizeof(next));
         next.active = level;
-        int rc = apply(&next, -1, 0);
+        int rc = apply(&next, -1, LEVEL);
         if (previous != level || !rc)
             zvc_lcd_monitor_note("brightness apply result", rc);
         if (!rc) {
@@ -1000,6 +1385,7 @@ void zvc_lcd_observe_level(unsigned level)
 
 int zvc_lcd_commit_at_level(const ZvcLcdSettings *next, int live_level)
 {
+    zvc_lcd_stop_preview();
 #ifdef ZVC_LCD_READONLY
     ZvcLcdSettings probe;
     zvc_copy(&probe, next, sizeof(probe));
@@ -1034,11 +1420,12 @@ int zvc_lcd_commit_at_level(const ZvcLcdSettings *next, int live_level)
     if (trace < 0 || !VALUES(trace, "write test LCD start enabled/level", next->enabled, next->active))
         goto done;
 #endif
-    rc = apply(next, trace, 0);
+    unsigned before = repeat.generation;
+    rc = apply(next, trace, COMMIT);
     if (!rc) {
         rc = zvc_lcd_save_file(next);
         if (rc) {
-            if (!apply_current(previous, trace, 0))
+            if (!apply_current(previous, trace, ROLLBACK))
                 preview_pending = 0;
         } else {
             zvc_copy(&settings, next, sizeof(settings));
@@ -1046,7 +1433,15 @@ int zvc_lcd_commit_at_level(const ZvcLcdSettings *next, int live_level)
             boot_superseded = 1;
             brightness_pending = 0;
             preview_pending = 0;
-            __atomic_store_n(&wake_refresh, has_active_profile(&settings) ? 1 : 0, __ATOMIC_RELEASE);
+            if (!settings.enabled)
+                __atomic_store_n(&wake_refresh, 0, __ATOMIC_RELEASE);
+            /* COMMIT alone waits for persistence. A failed save leaves
+             * the successful ROLLBACK ticket intact. */
+            if (before != repeat.generation ||
+                (repeat.preview_stock && repeat.level == next->active)) {
+                repeat.preview_stock = 0;
+                arm_repeat();
+            }
         }
     }
 #ifdef ZVC_LCD_WRITE_TRACE
@@ -1094,10 +1489,27 @@ int zvc_lcd_preview(const ZvcLcdSettings *draft)
 #ifdef ZVC_LCD_READONLY
     return 0;
 #else
-    if (!try_apply_lock())
+    unsigned seq = 0;
+    if (__atomic_load_n(&editing, __ATOMIC_ACQUIRE)) {
+        uint32_t now = 0;
+        monotonic_ms(&now, 0);
+        __atomic_store_n(&preview_seq, 0, __ATOMIC_SEQ_CST);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        for (unsigned i = 0; i < sizeof(*draft); ++i)
+            __atomic_store_n((uint8_t *)&mailbox + i, ((const uint8_t *)draft)[i], __ATOMIC_RELAXED);
+        __atomic_store_n(&preview_start, now, __ATOMIC_RELAXED);
+        if (!++serial)
+            ++serial;
+        seq = serial;
+        notify_preview(seq);
+        ZVC_FLIGHT("LCD_SEL", seq, draft->active, now, 0);
+    }
+    if (!try_apply_lock()) {
+        ZVC_FLIGHT("LCD_BUSY", seq, -16, 0, draft->active);
         return -16;
-    zvc_copy(&preview_draft, draft, sizeof(preview_draft));
-    int rc = apply(draft, -1, 0);
+    }
+    preview_ticket = seq;
+    int rc = apply(draft, -1, PREVIEW);
     if (!rc) {
         boot_superseded = 1;
         preview_pending = 1;

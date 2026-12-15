@@ -2,6 +2,7 @@
 #include "sd_update.h"
 #include "pack_store.h"
 #include "lcd_cal.h"
+#include "flight_diag.h"
 #include "menu_touch_loader.h"
 #include "../lut_view/zvc_lang.h"
 
@@ -714,6 +715,14 @@ int zvc_sd_enter(u32 menu, u32 leaf, u32 ctx)
             u32 state = radio == &lcd_switch ? zvc_lcd_settings()->enabled :
                         radio == &touch_switch ? (u32)zvc_menu_touch_enabled() : 0;
             sync_switch_popup(&radio->row, state);
+            /* Both firmware versions take a one-based option here. ENTER
+             * reads the tab's confirmation index, not the popup highlight. */
+            static const unsigned char update_index[] = {
+                0x80, 0xb5, 0x01, 0x39, 0x00, 0xaf, 0xc0, 0xf8, 0xfc, 0x11, 0x80, 0xbd
+            };
+            uintptr_t fn = b->view_base + 0x862124u;
+            if (menu && zvc_bytes_equal((const void *)fn, update_index, sizeof(update_index)))
+                ((void (*)(u32, int))(fn | 1u))(menu, radio->row.selected);
             return -1;
         }
         if (leaf == b->shortcut_row) {
@@ -1379,6 +1388,8 @@ static void lcd_radio_confirmed(u32 view, LcdRadio *radio, const MenuNode *item)
         ZvcLcdSettings next;
         zvc_copy(&next, zvc_lcd_settings(), sizeof(next));
         u32 second = item == &radio->items[1];
+        ZVC_FLIGHT("RADIO", radio->row.index, item->index, radio->row.selected,
+                   *(const u32 *)(menu + 0x1fcu));
         if (radio == &touch_switch) {
             if ((u32)zvc_menu_touch_enabled() != second)
                 rc = zvc_menu_touch_set((int)second);

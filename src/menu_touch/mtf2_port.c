@@ -184,8 +184,9 @@ static void mt_hex8(char *out, uint32_t v) {
 }
 #endif
 
-static void record_event(volatile struct mt_full_state *s, uint32_t action, uint32_t target,
-                         int32_t x, int32_t y, uint32_t tab, uint32_t page, uint32_t row) {
+static void record_event_detail(volatile struct mt_full_state *s, uint32_t action, uint32_t target,
+                         int32_t x, int32_t y, uint32_t tab, uint32_t page, uint32_t row,
+                         const uint32_t *detail) {
     uint32_t idx = __sync_fetch_and_add(&s->count, 1u);
     s->last_action = action;
     s->last_target = target;
@@ -205,19 +206,32 @@ static void record_event(volatile struct mt_full_state *s, uint32_t action, uint
         e->seq = idx + 1u;
     }
 #ifdef ZVC_FLIGHT_DIAG
+    uint32_t ts[2] = {0};
+    mt_sc3(263, 1, (long)ts, 0); /* Same monotonic timestamp as flight.log. */
     long fd = mt_sc3(5, (long)"/setting/zvc/touch_diag.log", 1 | 0x40 | 0x400, 0600);
     if (fd >= 0) {
-        char line[60];
-        mt_hex8(line + 0, action); line[8] = ' ';
-        mt_hex8(line + 9, target); line[17] = ' ';
-        mt_hex8(line + 18, (uint32_t)x); line[26] = ' ';
-        mt_hex8(line + 27, (uint32_t)y); line[35] = ' ';
-        mt_hex8(line + 36, (tab << 16) | (page & 0xffffu)); line[44] = ' ';
-        mt_hex8(line + 45, row); line[53] = '\n';
-        mt_sc3(4, fd, (long)line, 54);
+        char line[18 + 9 * 9];
+        mt_hex8(line, ts[0]);
+        line[8] = '.';
+        mt_hex8(line + 9, ts[1] >> 12);
+        unsigned n = 17;
+        const uint32_t fields[] = {action, target, (uint32_t)x, (uint32_t)y,
+                                   (tab << 16) | (page & 0xffffu), row};
+        for (unsigned i = 0; i < (detail ? 9u : 6u); ++i) {
+            line[n++] = ' ';
+            mt_hex8(line + n, i < 6 ? fields[i] : detail[i - 6]);
+            n += 8;
+        }
+        line[n++] = '\n';
+        mt_sc3(4, fd, (long)line, n);
         mt_sc3(6, fd, 0, 0);
     }
 #endif
+}
+
+static void record_event(volatile struct mt_full_state *s, uint32_t action, uint32_t target,
+                         int32_t x, int32_t y, uint32_t tab, uint32_t page, uint32_t row) {
+    record_event_detail(s, action, target, x, y, tab, page, row, 0);
 }
 
 static void sync_refresh(volatile struct mt_full_state *s, uint32_t menu) {
@@ -343,12 +357,20 @@ static void handle_popup_touch(volatile struct mt_full_state *s, uint32_t menu,
         if (is_hit(popup + 0x1070u + r * 0x398u, &pt) ||
             is_hit(popup + 0x36a8u + r * 0x220u, &pt)) {
             /* Confirm through the view, which owns both the popup and key mode. */
-            unsigned cur = rd8(popup, 0x648du);
-            if (cur >= total) return;
-            while (cur < opt - 1) { push_key_click(s, MT_EVT_KEY_DOWN); cur++; }
-            while (cur > opt - 1) { push_key_click(s, MT_EVT_KEY_UP); cur--; }
+            unsigned cur = top + rd8(popup, 0x648du);
+            unsigned target = top + r;
+            if (cur >= total || cur - top >= vis_cnt) return;
+#ifdef ZVC_FLIGHT_DIAG
+            /* Snapshot before queuing keys. Columns after opt,x,y,top,row:
+             * absolute highlight, native confirmation index, node selection. */
+            const uint32_t detail[] = {cur, rd32(menu, 0x1fcu), rd32(pnode, 0x18u)};
+#else
+            const uint32_t *detail = 0;
+#endif
+            while (cur < target) { push_key_click(s, MT_EVT_KEY_DOWN); cur++; }
+            while (cur > target) { push_key_click(s, MT_EVT_KEY_UP); cur--; }
             push_key_click(s, MT_EVT_KEY_ENTER);
-            record_event(s, MT_ACT_POPUP_SELECT, opt, x, y, 0u, top, r + 1u);
+            record_event_detail(s, MT_ACT_POPUP_SELECT, opt, x, y, 0u, top, r + 1u, detail);
             return;
         }
     }
@@ -610,7 +632,6 @@ static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) 
                 }
                 if (sel_ok) {
                     *(volatile uint32_t *)(menu + 0x1f8u) = r;
-                    *(volatile uint32_t *)(menu + 0x1fcu) = r;
                     *(volatile uint8_t *)(menu + 0x1d8u) = 0;
                     sync_refresh(s, menu);
                 } else {
@@ -618,9 +639,8 @@ static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) 
                 }
                 record_event(s, MT_ACT_ROW_SELECT, r + 1u, x, y, tab_sel, page_sel, row_sel);
             } else {
-                /* Selection alone never changes the view's input mode.
+                /* Leave +0x1fc (the option index) to the native menu.
                  * Let the same OK gate as the physical key open the row. */
-                *(volatile uint32_t *)(menu + 0x1fcu) = r;
                 wr8(menu, 0x1d8u, 0);
                 push_key_click(s, MT_EVT_KEY_ENTER);
                 record_event(s, MT_ACT_ROW_ENTER, r + 1u, x, y, tab_sel, page_sel, row_sel);

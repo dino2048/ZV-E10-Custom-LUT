@@ -45,7 +45,8 @@ int zvc_lcd_encode(const ZvcLcdSettings *settings, uint8_t bytes[ZVC_LCD_FILE_BY
 int zvc_lcd_load_file(ZvcLcdSettings *settings);
 int zvc_lcd_save_file(const ZvcLcdSettings *settings);
 
-/* UI/thread entry points. All requests are synchronous and event-driven. */
+/* Preview is best effort on the UI thread; the monitor owns deferred work. */
+void zvc_lcd_stop_preview(void);
 const ZvcLcdSettings *zvc_lcd_settings(void);
 int zvc_lcd_refresh(void);
 __attribute__((visibility("hidden"))) int zvc_lcd_commit(const ZvcLcdSettings *next);
