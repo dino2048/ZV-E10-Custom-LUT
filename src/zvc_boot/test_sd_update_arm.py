@@ -314,10 +314,10 @@ class Camera(Boot):
         elif addr in (LCD_MODEL_INIT, LCD_MODEL_FREE):
             pass
         elif addr == LCD_MODEL_QUERY:
-            assert a == 6 and b in (10, 11)
+            assert a == 6 and b in (10, 31)
             result = not self.reject_global_brightness
         elif addr == LCD_MODEL_VIEW_QUERY:
-            assert (a, b) == (SETTING_VIEW, 6) and u.reg_read(UC_ARM_REG_R2) in (10, 11)
+            assert (a, b) == (SETTING_VIEW, 6) and u.reg_read(UC_ARM_REG_R2) in (10, 31)
             result = 1
         elif addr == LCD_MODEL_GET:
             assert b in (0x12006010, 0x12006011)
@@ -1511,13 +1511,15 @@ class SdUpdateTest(unittest.TestCase):
         raw = cam.files[config]
         self.assertNotEqual(raw[8:16], bytes(8))
         self.assertEqual(raw[16:56], bytes(40))
-        self.assertEqual(cam.labels(), ["\u5df2\u4fdd\u5b58\u5230\u6240\u9009\u4eae\u5ea6"])
+        self.assertEqual(cam.labels(), ["\u5df2\u5e94\u7528\u5230\u4eae\u5ea6 -2"])
         cam.select(0)
         cam.select(2)
         cam.select(2)
         cam.right()
         self.assertEqual(cam.page_indicator(), "2/2")
         self.assertEqual(cam.labels(), ["全部亮度"])
+        cam.select(0)
+        self.assertEqual(cam.labels(), ["\u5df2\u5e94\u7528\u5230\u5168\u90e8\u4eae\u5ea6"])
         cam.select(0)
         all_warm = cam.files[config]
         self.assertEqual(all_warm[5], 1)
@@ -1528,6 +1530,8 @@ class SdUpdateTest(unittest.TestCase):
         cam.select(2)
         cam.select(3)
         cam.select(2)
+        self.assertEqual(cam.labels(), ["\u5df2\u5e94\u7528\u5230\u4eae\u5ea6 0"])
+        cam.select(0)
         selected = cam.files[config][24:32]
         self.assertNotEqual(selected, all_warm[8:16])
         self.assertEqual(cam.files[config][8:24], all_warm[8:24])

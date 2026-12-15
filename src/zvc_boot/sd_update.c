@@ -1033,7 +1033,7 @@ static int lcd_read_level(u32 view)
     if (!base || (!view && (*(const uint16_t *)(base + 0x6C90F2u) != 0xE92Du ||
                             *(const uint16_t *)(base + 0x6C90F4u) != 0x41F0u)))
         return ZVC_LCD_NO_MODEL;
-    if (lcd_model_value(view, 11, 0x12006010u) > 0)
+    if (lcd_model_value(view, 31, 0x12006010u) > 0)
         return ZVC_LCD_LEVELS - 1;
     int manual = lcd_model_value(view, 10, 0x12006011u);
     return manual >= (int)ZVC_LCD_LEVELS - 1 ? ZVC_LCD_BAD_VALUE : manual;
@@ -1681,6 +1681,13 @@ int zvc_sd_menu_action(u32 view, u32 action)
         return 0;
     zvc_lcd_start_after_ui();
     int flip = action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT;
+    if ((action == 2u || action == 3u) && browser.depth && frame()->page == LCD) {
+        MenuNode *p = pack_page();
+        u32 m = active_menu(view, p);
+        if (m && *(u32 *)(m + 0x1F4u) == 2u)
+            *(u32 *)(m + 0x1F4u) = 1u;
+        return 0;
+    }
     if (action != MENU_ACTION_OK && !flip && (action != MENU_ACTION_BACK || !browser.depth))
         return 0;
     MenuNode *page = pack_page();

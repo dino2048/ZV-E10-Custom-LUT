@@ -502,6 +502,7 @@ static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) 
     int is_swipe = has_press && iabs(dx) >= 48 && iabs(dx) > 2 * iabs(dy);
 
     if (is_swipe) {
+        wr8(menu, 0x1d8u, 0);
         push_key_click(s, dx < 0 ? MT_EVT_KEY_LEFT : MT_EVT_KEY_RIGHT);
         record_event(s, MT_ACT_SWIPE_PAGE, dx < 0 ? 1u : 2u, x, y, tab_sel, 0u, 0u);
         return;
