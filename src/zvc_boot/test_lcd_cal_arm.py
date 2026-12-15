@@ -564,6 +564,46 @@ class LcdCalibrationTest(unittest.TestCase):
         self.assertIn(b"level changed old -> new 00000002 00000001", log)
         self.assertIn(b"level changed old -> new 00000001 00000002", log)
 
+    def test_wake_from_sleep_reapplies_calibration(self):
+        self.load_runtime(self.write_trace_runtime)
+        _, _, gates, _ = self.prepare_lcd_memory()
+        gates[0xf80], gates[0x87c], gates[0xbc2] = 1, 1, 0
+        self.phys[0x04522000] = bytes(gates)
+        self.assertEqual(self.call("zvc_lcd_commit", SETTINGS), 0)
+        # Clear DIRTY while leaving DDR tables intact (simulates panel reset across 0xA0 sleep).
+        ctrl = bytearray(self.phys[0x0441B000])
+        ctrl[0xb68] = 0
+        self.phys[0x0441B000] = bytes(ctrl)
+        self.call("zvc_lcd_note_view_open", 0xA0)
+        self.call("zvc_lcd_note_view_open", 0xC3)
+
+        self.u.mem_write(READY, struct.pack("<I", 1))
+        reader = READY + 4
+        self.u.mem_write(reader, bytes.fromhex("1eff2fe1"))  # bx lr
+        ticks = 0
+
+        def native_level(u, address, size, data):
+            u.reg_write(UC_ARM_REG_R0, 2)
+
+        def display_cycle(delay):
+            nonlocal ticks
+            if self.maps:
+                mm = next(address for address, (base, _, _) in self.maps.items() if base == 0x0441b000)
+                self.u.mem_write(mm + 0xb68, b"\x00")
+            if delay == (0, 500000000) and not self.maps:
+                ticks += 1
+                if ticks == 3:
+                    self.u.emu_stop()
+
+        self.u.hook_add(UC_HOOK_CODE, native_level, begin=reader, end=reader)
+        self.on_delay = display_cycle
+        self.u.reg_write(UC_ARM_REG_SP, 0x700FFFF0)
+        self.u.reg_write(UC_ARM_REG_R0, READY)
+        self.u.reg_write(UC_ARM_REG_R1, reader)
+        self.u.emu_start(self.symbols["zvc_lcd_monitor"], RETURN, count=1000000)
+        log = self.files["/setting/zvc/lcd_monitor.log"]
+        self.assertEqual(log.count(b"wake display refresh applied at brightness 00000002"), 2)
+
     def test_stock_lut_writer_reads_packed_channels(self):
         fixture = Path(os.environ["ZVC_ARM_FIXTURES"]) / "av-cam.bin"
         writer = 0x63DCE062

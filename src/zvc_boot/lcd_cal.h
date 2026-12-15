@@ -60,6 +60,7 @@ void zvc_lcd_monitor(const volatile uint32_t *ready, int (*read_level)(void));
 __attribute__((visibility("hidden"))) unsigned zvc_lcd_current_level(void);
 void zvc_lcd_set_editing(int active);
 void zvc_lcd_observe_level(unsigned level);
+__attribute__((visibility("hidden"))) void zvc_lcd_note_view_open(uint32_t view_id);
 void zvc_lcd_view_stage(unsigned stage);
 __attribute__((visibility("hidden"))) void zvc_lcd_view_values(const char *label, const uint32_t *values, unsigned count);
 enum {

@@ -1,5 +1,6 @@
 #include "lcd_cal.h"
 #include "pack_store.h"
+#include "flight_diag.h"
 
 #define CONTROL 0x0441b000u
 #define TABLES  0x044b9000u
@@ -317,6 +318,8 @@ static int apply(const ZvcLcdSettings *config, long trace, int boot)
             return -5;
     }
     LcdMapping m = {0};
+    unsigned idx = 0xFFFFFFFFu;
+    uint32_t selectors = 0xFFFFFFFFu;
     int rc = map_controller(&m, trace);
     if (rc)
         goto done;
@@ -335,9 +338,9 @@ static int apply(const ZvcLcdSettings *config, long trace, int boot)
         }
         wait_dirty_clear(dirty);
     }
-    unsigned idx = *index;
+    idx = *index;
     unsigned active_slot = *mode;
-    uint32_t selectors = read_selectors(&m);
+    selectors = read_selectors(&m);
     if (!VALUES(trace, "control group/mode/index/dirty/slot/selectors/C5", *group,
                 active_slot, idx, *dirty, *request, selectors, m.gates[0x1c5])) {
         rc = -5;
@@ -519,6 +522,7 @@ published:
     patched = custom;
 
 done:
+    ZVC_FLIGHT("LCD_AP", custom, rc, idx, selectors);
     unmap(m.gates, 0x1000);
     unmap(m.tables, 0x9000);
     unmap(m.control, 0x5000);
@@ -795,6 +799,19 @@ static int panel_overwritten(void)
 }
 
 static ZvcLcdSettings preview_draft;
+static unsigned sleep_seen;
+static unsigned wake_refresh;
+
+void zvc_lcd_note_view_open(uint32_t view_id)
+{
+    if (view_id == 0xA0u) {
+        __atomic_store_n(&sleep_seen, 1, __ATOMIC_RELEASE);
+    } else if (__atomic_exchange_n(&sleep_seen, 0, __ATOMIC_ACQ_REL)) {
+        /* Auto display sleep (0xA0) resets panel registers while DDR tables
+         * stay intact; schedule an immediate refresh plus one 0.5s follow-up. */
+        __atomic_store_n(&wake_refresh, 2, __ATOMIC_RELEASE);
+    }
+}
 
 static int repair_panel(int confirmed)
 {
@@ -887,6 +904,29 @@ void zvc_lcd_monitor(const volatile uint32_t *ready, int (*read_level)(void))
                 last_error = level;
             }
         }
+        if (__atomic_load_n(&wake_refresh, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&watch_enabled, __ATOMIC_ACQUIRE) &&
+            !__atomic_load_n(&editing, __ATOMIC_ACQUIRE)) {
+            if (try_apply_lock()) {
+                ZvcLcdSettings current;
+                zvc_copy(&current, zvc_lcd_settings(), sizeof(current));
+                current.active = zvc_lcd_current_level();
+                if (!has_active_profile(&current)) {
+                    __atomic_store_n(&wake_refresh, 0, __ATOMIC_RELEASE);
+                } else {
+                    int rc = apply(&current, -1, 0);
+                    unsigned rem = __atomic_load_n(&wake_refresh, __ATOMIC_ACQUIRE);
+                    ZVC_FLIGHT("LCD_WK", rem, rc, current.active, 0);
+                    if (!rc) {
+                        zvc_lcd_monitor_note("wake display refresh applied at brightness", current.active);
+                        if (rem)
+                            __atomic_compare_exchange_n(&wake_refresh, &rem, rem - 1, 0,
+                                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+                    }
+                }
+                release_apply_lock();
+            }
+        }
         if (++poll == 4) {
             poll = 0;
             if (__atomic_load_n(&managed_monitor, __ATOMIC_ACQUIRE))
@@ -894,6 +934,11 @@ void zvc_lcd_monitor(const volatile uint32_t *ready, int (*read_level)(void))
         }
         boot_delay(0, 500000000);
     }
+}
+#else
+void zvc_lcd_note_view_open(uint32_t view_id)
+{
+    (void)view_id;
 }
 #endif
 
@@ -1001,6 +1046,7 @@ int zvc_lcd_commit_at_level(const ZvcLcdSettings *next, int live_level)
             boot_superseded = 1;
             brightness_pending = 0;
             preview_pending = 0;
+            __atomic_store_n(&wake_refresh, has_active_profile(&settings) ? 1 : 0, __ATOMIC_RELEASE);
         }
     }
 #ifdef ZVC_LCD_WRITE_TRACE
@@ -1009,6 +1055,7 @@ done:
     if (trace >= 0)
         PACK_CALL(6, trace, 0, 0);
 #endif
+    ZVC_FLIGHT("LCD_SW", next->enabled, rc, next->active, live_level);
     release_apply_lock();
     return rc;
 #endif

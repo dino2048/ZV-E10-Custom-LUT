@@ -893,6 +893,7 @@ void lv_on_cs_custom_key(u32 view, u32 id)
     ZVC_FLIGHT("C1", view, id, g_lv.active, g_lv.shortcut_enabled);
     (void)view;
     zvc_lcd_start_after_ui();
+    zvc_lcd_note_view_open(id);
     /* Custom keys (C1/Delete/etc. bound to Creative Style) enter ViewBase::openView(0x21).
      * PP/PE and a failed status query leave the native view in charge. */
     if (view && lv_view_base && lv_da_ctx_addr && id == 0x21 && g_lv.shortcut_enabled && g_lv.active == LV_IDLE &&

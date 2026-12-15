@@ -66,6 +66,7 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 
 ## 🆕 Recent updates
 
+- **`v0.4.5`**: Fixed custom LCD calibration not automatically reapplying after automatic display sleep and shutter wake, and improved LCD calibration toggle reliability. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
 - **`v0.4.4`**: Fixed an occasional reboot during automatic display sleep after using the Custom LUT or LCD calibration menu. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
 - **`v0.4.3`**: Fixed Sunny Weather brightness detection in custom LCD calibration, and fixed Up/Down key wrap and horizontal swipe focus handling on Tab 7 Page 2. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
 - **`v0.4.2`**: Fixed Contrast/Highlights/Shadows/Fade adjustments in Movie mode and optimized cold-boot startup speed ([#15](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/15)); fixed camera reboot when tapping native subpages such as Smartphone Connection ([#16](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/16)) and enabled menu touch by default. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
