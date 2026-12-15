@@ -243,6 +243,53 @@ class IconsRuntime(unittest.TestCase):
         self.u.mem_write(IDS, b"".join(i.ljust(32, b"\0") for i in (b"", *ids)))
         self.u.mem_write(PACK, words(fingerprint, len(ids) + 1, IDS))
 
+    def assert_badge(self, resid):
+        before = len(self.stock_lookups)
+        self.u.mem_write(OUT, words(0, 0xffffffff))
+        self.assertEqual(self.invoke(RECORD, OUT, 7, resid, 0), OUT)
+        record, aux = struct.unpack("<II", self.u.mem_read(OUT, 8))
+        self.assertEqual(len(self.stock_lookups), before)
+        self.assertNotEqual(record, 0)
+        self.assertEqual(aux, 0)
+        self.assertEqual(self.u.mem_read(record, 16),
+                         words(0x10000000 | resid, 0x80000000, 0x280040, 5120))
+        return record
+
+    def assert_stock_size(self, resid, stock):
+        self.sized.clear()
+        self.invoke(SIZE, resid, OUT, OUT + 2, 0, ICON, resid)
+        self.assertEqual(self.u.reg_read(R[5]), stock)
+        self.assertEqual(self.sized, [stock])
+
+    def test_lut_cached_ids_after_exit_and_switch(self):
+        self.lut_pack(1, b"fuji-provia")
+        rt = self.invoke(MODULE, HOST, 0, UI_VIEW, self.bridge, fifth=PACK)
+        badges = (self.normal_grid(BASE, 0), self.invoke(RESOLVE, BASE, 0),
+                  self.normal_grid(BASE, 1), self.invoke(RESOLVE, BASE, 1))
+        self.assertEqual(badges, (FIRST - 2, FIRST - 1, LUT_FIRST, LUT_FIRST + LUT_SLOTS))
+        records = {rid: self.assert_badge(rid) for rid in badges}
+        for fp in (1, 2):
+            if fp == 2:
+                self.lut_pack(fp, b"leica-m9-standard")
+                self.invoke(MODULE, HOST, rt, UI_VIEW, self.bridge, fifth=PACK)
+                self.assertEqual(self.normal_grid(BASE, 1), LUT_FIRST + 2 * LUT_SLOTS)
+                # The second pack has not issued its focused slot yet.
+                unissued = LUT_FIRST + 3 * LUT_SLOTS
+                self.assertEqual(self.invoke(RECORD, OUT, 7, unissued, 0), OUT)
+                self.assertEqual(self.stock_lookups, [unissued])
+                self.sized.clear()
+                self.invoke(SIZE, LUT_FIRST, OUT, OUT + 2, 0, ICON, LUT_FIRST)
+                self.assertEqual(self.sized, [])
+                self.assertEqual(self.u.mem_read(OUT, 4), words(0x280040))
+                self.assertEqual(self.assert_badge(LUT_FIRST), records[LUT_FIRST])
+            self.invoke(MODULE, HOST, rt, UI_VIEW | 1, self.bridge)
+            self.assertEqual(self.normal_grid(BASE, 0), STOCK)
+            self.assertEqual(self.invoke(RESOLVE, BASE, 1), STOCK + 1)
+            for rid, ptr in records.items():
+                with self.subTest(pack=fp, resid=rid):
+                    self.assertEqual(self.assert_badge(rid), ptr)
+                    self.assert_stock_size(rid, STOCK + int(rid >= LUT_FIRST))
+
     def test_lut_pack_switch_keeps_borrowed_record_valid(self):
         rt = self.enter()
         self.assertEqual(self.normal(BASE, 1), FIRST + 1)
@@ -307,7 +354,7 @@ class IconsRuntime(unittest.TestCase):
         self.assertEqual(self.enter(rt), rt)
         self.assertEqual(self.normal_grid(BASE, 1), FIRST + 1)
         self.assertEqual(self.invoke(RECORD, OUT, 7, LUT_FIRST, 0), OUT)
-        self.assertEqual(self.u.mem_read(OUT, 8), bytes(8))
+        self.assertEqual(self.u.mem_read(OUT, 8), words(old_record, 0))
 
     def test_generation_limit_keeps_published_packs(self):
         rt = 0
@@ -317,6 +364,7 @@ class IconsRuntime(unittest.TestCase):
             expected = LUT_FIRST + (fp - 1) * 36 if fp <= 18 else STOCK + 1
             self.assertEqual(self.normal_grid(BASE, 1), expected)
             self.invoke(MODULE, HOST, rt, UI_VIEW | 1, self.bridge)
+        self.assert_badge(LUT_FIRST)  # Oldest bank at the traversal limit.
         self.lut_pack(1, b"fuji-provia")
         self.invoke(MODULE, HOST, rt, UI_VIEW, self.bridge, fifth=PACK)
         self.assertEqual(self.normal_grid(BASE, 1), LUT_FIRST)
@@ -359,8 +407,11 @@ class IconsRuntime(unittest.TestCase):
         self.assertEqual(self.u.mem_read(UI_VIEW + 0x19C, 1), b"\1")
         self.assertEqual(self.invoke(RESOLVE, BASE, 2), STOCK + 2)
         self.assertEqual(self.normal(BASE, 2), STOCK + 2)
-        self.assertEqual(self.invoke(RECORD, OUT, 7, FIRST + 2, 0), OUT)
-        self.assertEqual(self.u.mem_read(OUT, 8), bytes(8))
+        self.assert_badge(FIRST + 2)
+        self.assert_stock_size(FIRST + 2, STOCK + 2)
+        self.stock_lookups.clear()
+        self.assertEqual(self.invoke(RECORD, OUT, 7, STOCK + 2, 0), OUT)
+        self.assertEqual(self.stock_lookups, [STOCK + 2])
         self.assertTrue(any(label.startswith(b"lcd icon RecordPtr") for label, _ in self.logs))
         self.assertTrue(any(label.startswith(b"lcd PAS_Icon") for label, _ in self.logs))
         self.assertEqual(self.enter(rt), rt)

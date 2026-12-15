@@ -24,6 +24,8 @@ _Static_assert(sizeof(ZviBank) == 61636, "full twelve-record bank");
 typedef ZviRecordPtr *(*Lookup)(ZviRecordPtr *, uint32_t, uint32_t, uint32_t);
 typedef int (*ImageSize)(uint32_t, uint16_t *, uint16_t *);
 
+enum { MAX_GENERATIONS = 18 };
+
 typedef struct LutGeneration {
     const struct LutGeneration *previous;
     uintptr_t renderer;
@@ -33,6 +35,14 @@ typedef struct LutGeneration {
     ZviImage off_image[2];
 } LutGeneration;
 
+/* ABI 4 hot reload retains Runtime and the old generation prefix. Legacy
+ * renderer keys are Thumb function pointers (odd). New keys are code
+ * addresses (even), marking the appended per-generation stock table. */
+typedef struct {
+    LutGeneration base;
+    uint32_t stock[ZVI_LUT_RECORDS];
+} LutGenerationWithStock;
+
 typedef struct {
     uint32_t view_base, obj_base;
     ZviLog log;
@@ -41,7 +51,7 @@ typedef struct {
     Lookup lookup;
     Resolver focused_resolver;
     uint32_t stock[ZVI_RECORDS];
-    uint32_t lut_stock[ZVI_LUT_RECORDS];
+    uint32_t lut_stock[ZVI_LUT_RECORDS]; /* ABI 4 legacy generations */
     uint32_t measured, bound;
     const LutGeneration *lut;
     const LutGeneration *generations; /* written by the view thread */
@@ -56,6 +66,13 @@ static void *map_rw(unsigned bytes)
 {
     long address = zvi_syscall6(192, 0, bytes, 3, 0x22, -1, 0);
     return (uint32_t)address >= (uint32_t)-4095 ? 0 : (void *)address;
+}
+
+static uint32_t *lut_stock(Runtime *rt, const LutGeneration *gen)
+{
+    if (gen->renderer & 1u)
+        return rt->lut_stock;
+    return ((LutGenerationWithStock *)gen)->stock;
 }
 
 static uint32_t resolve(void *belt, uint32_t index, Runtime *rt, Resolver native)
@@ -93,10 +110,46 @@ static uint32_t resolve(void *belt, uint32_t index, Runtime *rt, Resolver native
         unsigned slot = index - 1u;
         if (focused)
             slot += ZVI_LUT_MAX_SLOTS;
-        __atomic_store_n(&rt->lut_stock[slot], stock, __ATOMIC_RELEASE);
+        __atomic_store_n(&lut_stock(rt, generation)[slot], stock, __ATOMIC_RELEASE);
         return generation->bank.first + slot;
     }
     return stock;
+}
+
+/* Scope controls issuance only. Native caches can retain IDs across exits
+ * and pack changes. Keep the stock fallback paired with its own image. */
+static uint32_t generation_badge(Runtime *rt, const LutGeneration *gen, uint32_t resid, ZviRecordPtr *out)
+{
+    unsigned oi = resid - OFF_BADGE;
+    if (oi < 2u) {
+        uint32_t stock = __atomic_load_n(&gen->off_stock[oi], __ATOMIC_ACQUIRE);
+        if (stock) {
+            out->record = &gen->off_image[oi];
+            out->aux = 0;
+        }
+        return stock;
+    }
+    unsigned slot = resid - gen->bank.first;
+    if (slot >= ZVI_LUT_RECORDS)
+        return 0;
+    uint32_t stock = __atomic_load_n(&lut_stock(rt, gen)[slot], __ATOMIC_ACQUIRE);
+    return stock && zvi_lut_lookup(&gen->bank, resid, out) ? stock : 0;
+}
+
+static uint32_t lut_badge(Runtime *rt, uint32_t resid, ZviRecordPtr *out)
+{
+    if (resid - OFF_BADGE >= LUT_FIRST_BADGE - OFF_BADGE + MAX_GENERATIONS * ZVI_LUT_RECORDS)
+        return 0;
+    const LutGeneration *current = __atomic_load_n(&rt->lut, __ATOMIC_ACQUIRE);
+    uint32_t stock = current ? generation_badge(rt, current, resid, out) : 0;
+    if (stock)
+        return stock;
+    const LutGeneration *gen = __atomic_load_n(&rt->generations, __ATOMIC_ACQUIRE);
+    for (unsigned i = 0; gen && i < MAX_GENERATIONS; ++i, gen = gen->previous) {
+        if (gen != current && (stock = generation_badge(rt, gen, resid, out)))
+            return stock;
+    }
+    return 0;
 }
 
 __attribute__((used, noinline))
@@ -105,9 +158,8 @@ static ZviRecordPtr *record_hook(ZviRecordPtr *out, uint32_t handle, uint32_t re
 {
     if (!rt || !out)
         return out;
-    unsigned mode = __atomic_load_n(&rt->scope, __ATOMIC_ACQUIRE) & 3u;
     unsigned index = resid - FIRST_BADGE;
-    if (mode == 1u && index < ZVI_RECORDS) {
+    if (index < ZVI_RECORDS) {
         if (!__atomic_load_n(&rt->stock[index], __ATOMIC_ACQUIRE) || !zvi_lookup(&rt->bank, resid, out))
             return rt->lookup(out, handle, resid, arena);
         if (!__atomic_exchange_n(&rt->bound, 1, __ATOMIC_RELAXED)) {
@@ -117,19 +169,9 @@ static ZviRecordPtr *record_hook(ZviRecordPtr *out, uint32_t handle, uint32_t re
         }
         return out;
     }
-    const LutGeneration *generation = __atomic_load_n(&rt->lut, __ATOMIC_ACQUIRE);
-    unsigned off_idx = resid - OFF_BADGE;
-    if (mode == 2u && generation && off_idx < 2u &&
-        __atomic_load_n(&generation->off_stock[off_idx], __ATOMIC_ACQUIRE)) {
-        out->record = &generation->off_image[off_idx];
-        out->aux = 0;
-        return out;
-    }
-    unsigned lut_idx = generation ? (resid - generation->bank.first) : ZVI_LUT_RECORDS;
-    if (mode == 2u && lut_idx < ZVI_LUT_RECORDS) {
-        if (!__atomic_load_n(&rt->lut_stock[lut_idx], __ATOMIC_ACQUIRE) ||
-            !zvi_lut_lookup(&generation->bank, resid, out))
-            return rt->lookup(out, handle, resid, arena);
+    if (lut_badge(rt, resid, out)) {
+        if (resid - OFF_BADGE < 2u)
+            return out;
         if (!__atomic_exchange_n(&rt->bound, 1, __ATOMIC_RELAXED)) {
             const uint32_t info[] = {resid, (uintptr_t)out->record, out->record->header[2]};
             rt->log("lut icon lookup resid rec wh", info, 3);
@@ -156,16 +198,10 @@ static uint32_t size_hook(uint32_t resid, uint16_t *w, uint16_t *h, Runtime *rt,
         return resid;
     ImageSize size = (ImageSize)(rt->obj_base + 0x610B11u);
     unsigned index = resid - FIRST_BADGE;
-    const LutGeneration *lut_gen = __atomic_load_n(&rt->lut, __ATOMIC_ACQUIRE);
-    unsigned off_idx = resid - OFF_BADGE;
-    unsigned lut_idx = lut_gen ? (resid - lut_gen->bank.first) : ZVI_LUT_RECORDS;
-    uint32_t stock = 0;
-    if (index < ZVI_RECORDS)
-        stock = __atomic_load_n(&rt->stock[index], __ATOMIC_ACQUIRE);
-    else if (lut_gen && off_idx < 2u)
-        stock = __atomic_load_n(&lut_gen->off_stock[off_idx], __ATOMIC_ACQUIRE);
-    else if (lut_idx < ZVI_LUT_RECORDS)
-        stock = __atomic_load_n(&rt->lut_stock[lut_idx], __ATOMIC_ACQUIRE);
+    ZviRecordPtr record;
+    uint32_t stock = index < ZVI_RECORDS
+        ? __atomic_load_n(&rt->stock[index], __ATOMIC_ACQUIRE)
+        : lut_badge(rt, resid, &record);
     if (stock) {
         const uint32_t *vt = icon ? *(const uint32_t * const *)icon : 0;
         if (!vt || !vt[0x24 / 4] || !vt[0x28 / 4]) {
@@ -179,21 +215,11 @@ static uint32_t size_hook(uint32_t resid, uint16_t *w, uint16_t *h, Runtime *rt,
         unsigned mode = __atomic_load_n(&rt->scope, __ATOMIC_ACQUIRE) & 3u;
         if (fit && index < ZVI_RECORDS && mode == 1u)
             measured = size(resid, w, h) && *w == ZVI_WIDTH && *h == ZVI_HEIGHT;
-        if (fit && lut_gen && off_idx < 2u && mode == 2u) {
-            *w = ZVI_WIDTH;
-            *h = ZVI_HEIGHT;
-            measured = 1;
-        }
-        if (fit && lut_idx < ZVI_LUT_RECORDS && mode == 2u) {
-            /* A synthetic ID can reach size lookup before native image caching. */
-            const LutGeneration *generation = __atomic_load_n(&rt->lut, __ATOMIC_ACQUIRE);
-            ZviRecordPtr record;
-            if (generation && zvi_lut_lookup(&generation->bank, resid, &record)) {
-                uint32_t dimensions = record.record->header[2];
-                *w = (uint16_t)dimensions;
-                *h = dimensions >> 16;
-                measured = *w == ZVI_WIDTH && *h == ZVI_HEIGHT;
-            }
+        if (fit && index >= ZVI_RECORDS && mode == 2u) {
+            uint32_t dimensions = record.record->header[2];
+            *w = (uint16_t)dimensions;
+            *h = dimensions >> 16;
+            measured = *w == ZVI_WIDTH && *h == ZVI_HEIGHT;
         }
         if (index < ZVI_RECORDS &&
             !(__atomic_fetch_or(&rt->measured, 1u << index, __ATOMIC_RELAXED) & (1u << index))) {
@@ -202,7 +228,7 @@ static uint32_t size_hook(uint32_t resid, uint16_t *w, uint16_t *h, Runtime *rt,
             rt->log("lcd PAS_Icon resid this w h fit measured", info, 6);
         }
 #ifdef ZVC_LCD_WRITE_TRACE
-        if (lut_idx < ZVI_LUT_RECORDS &&
+        if (resid >= LUT_FIRST_BADGE &&
             !(__atomic_fetch_or(&rt->measured, 1u, __ATOMIC_RELAXED) & 1u)) {
             union { float f; uint32_t u; } wf = {width}, hf = {height};
             START_TRACE(rt, "lut PAS_Icon resid this w h fit measured", resid, icon,
@@ -335,11 +361,11 @@ void *zvi_runtime(const ZvcLcdUiHost *host, Runtime *rt, uint32_t view, ZviBridg
         if (!lut_pack->look_ids || lut_pack->num_slots <= 1u ||
             lut_pack->num_slots > ZVI_LUT_MAX_SLOTS + 1u)
             return rt;
-        const LutGeneration *generation = rt->generations;
-        uintptr_t renderer = (uintptr_t)resolve;
+        const LutGeneration *head = __atomic_load_n(&rt->generations, __ATOMIC_ACQUIRE);
+        const LutGeneration *generation = head;
+        uintptr_t renderer = (uintptr_t)resolve & ~1u;
         /* Published records can still be borrowed. Bound the pinned list,
          * reuse existing packs at capacity and leave new packs on stock icons. */
-        enum { MAX_GENERATIONS = 18 };
         unsigned depth = 0;
         while (generation && depth < MAX_GENERATIONS && (generation->renderer != renderer ||
                generation->fingerprint != lut_pack->fingerprint ||
@@ -350,25 +376,25 @@ void *zvi_runtime(const ZvcLcdUiHost *host, Runtime *rt, uint32_t view, ZviBridg
         if (depth == MAX_GENERATIONS)
             return rt;
         if (!generation) {
-            LutGeneration *next = map_rw(sizeof(*next));
+            LutGeneration *next = map_rw(sizeof(LutGenerationWithStock));
             if (!next) {
                 host->log("lut icon bank allocation failed", 0, 0);
                 return rt;
             }
-            uint32_t next_first = rt->generations ? (rt->generations->bank.first + ZVI_LUT_RECORDS) : LUT_FIRST_BADGE;
+            uint32_t next_first = head ? (head->bank.first + ZVI_LUT_RECORDS) : LUT_FIRST_BADGE;
             if (next_first > 0x0206F000u)
                 next_first = LUT_FIRST_BADGE;
             if (!zvi_build_lut_bank(&next->bank, next_first, lut_pack)) {
-                CALL(91, next, sizeof(*next), 0);
+                CALL(91, next, sizeof(LutGenerationWithStock), 0);
                 return rt;
             }
             zvi_build_off_badges(next->off_image, OFF_BADGE);
             /* Native RecordPtr borrows this memory. Keep every published
              * generation until the process exits. */
-            next->previous = rt->generations;
+            next->previous = head;
             next->renderer = renderer;
             next->fingerprint = lut_pack->fingerprint;
-            rt->generations = next;
+            __atomic_store_n(&rt->generations, next, __ATOMIC_RELEASE);
             generation = next;
         }
         __atomic_store_n(&rt->lut, generation, __ATOMIC_RELEASE);

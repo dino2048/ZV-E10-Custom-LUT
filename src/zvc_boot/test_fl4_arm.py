@@ -31,6 +31,8 @@ GATES = {
     0x63DEC4A8: bytes.fromhex("38b50c46054650b101f19901"),
     EC_SITE: bytes.fromhex("dff83034ea5813780992002b"),
     EC_RETURN: bytes.fromhex("404627b0bde8f08f"),
+    0x63E1A9B2: bytes.fromhex("21464ff4c072c7f8240407f51f70cdf414ed"),
+    0x63E1AAC0: bytes.fromhex("294605f5c0754ff4c07206f5c076cdf48eec"),
     STYLE_SITE: bytes.fromhex("84f82c10080a84f82d00080c"),
 }
 DYNAMIC_GATES = {address: data for address, data in GATES.items() if address != 0x63DE876E}
