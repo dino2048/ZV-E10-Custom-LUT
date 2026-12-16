@@ -51,7 +51,8 @@ def main() -> None:
          "--reuse-prebuilt-module",
          "--lcd-ui-icons",
          "--no-write-trace",
-         "--menu-touch", *(["--flight-diag"] if args.flight_diag else [])])
+         "--menu-touch",
+         "--zoom-lever", *(["--flight-diag"] if args.flight_diag else [])])
 
     if args.sync_prebuilt:
         sync_verified_prebuilt()

@@ -4,6 +4,7 @@
 #include "lcd_cal.h"
 #include "flight_diag.h"
 #include "menu_touch_loader.h"
+#include "zoom_lever_loader.h"
 #include "../lut_view/zvc_lang.h"
 
 #define CALL PACK_CALL
@@ -818,11 +819,12 @@ int zvc_sd_confirm(u32 view, MenuNode *row, MenuNode *item)
 
 enum PackPage {
     ROOT, MANAGE, IMPORT, DELETE_LIST, DELETE_CONFIRM, NOTICE, LCD,
-    LCD_PRESETS, LCD_TARGET, LCD_SYNC
+    LCD_PRESETS, LCD_TARGET, LCD_SYNC, ZOOM, ZOOM_PICK
 };
 enum RowAction {
     PACK, IMPORT_ALL, DELETE, CANCEL, CONFIRM, ACK, LCD_TOGGLE, LCD_EDIT, LCD_OPEN,
-    LCD_PICK_PRESET, LCD_APPLY, LCD_EXECUTE, LCD_RESET, MENU_TOUCH
+    LCD_PICK_PRESET, LCD_APPLY, LCD_EXECUTE, LCD_RESET, MENU_TOUCH,
+    ZOOM_OPEN_PICK, ZOOM_SELECT_FUNC, ZOOM_TOGGLE_DIR
 };
 
 typedef struct {
@@ -848,7 +850,7 @@ static struct {
     PackRow rows[MENU_ROWS];
     LabelSize widths[MENU_ROWS];
     u32 widened, row_count, page_count, notice_id, notice_count;
-    u32 lcd_preset;
+    u32 lcd_preset, zoom_target;
     char delete_name[NAME_BYTES];
 } browser;
 
@@ -1118,10 +1120,15 @@ static const char *heading(enum PackPage page)
     case NOTICE: page = browser.frames[0].page; break;
     default: break;
     }
-    if (page >= LCD)
+    if (page >= LCD) {
+#ifdef ZVC_ZOOM_LEVER
+        if (page == ZOOM || page == ZOOM_PICK)
+            return zvc_sd_lang_text(ZVC_TXT_ZOOM_LEVER);
+#endif
         return zvc_sd_lang_text(page == LCD_SYNC ? ZVC_TXT_LCD_SYNC :
                                 page == LCD_PRESETS || page == LCD_TARGET ? ZVC_TXT_LCD_PRESET :
                                 page == LCD ? ZVC_TXT_DISPLAY_PAGE : ZVC_TXT_LCD);
+    }
     return zvc_sd_lang_text(page == IMPORT ? ZVC_TXT_MENU_SD : ZVC_TXT_MENU_MANAGE);
 }
 
@@ -1153,6 +1160,37 @@ static const char *row_text(PackRow row, char active[NAME_BYTES + 2])
     if (row.text_id == ZVC_TXT_IMPORTED || row.text_id == ZVC_TXT_IMPORTED_FULL ||
         row.text_id == ZVC_TXT_IMPORT_FAILED)
         return format_count(row.text_id, browser.notice_count);
+#ifdef ZVC_ZOOM_LEVER
+    if (row.action == ZOOM_OPEN_PICK || row.action == ZOOM_TOGGLE_DIR) {
+        const ZvlConfig *zc = zvc_zoom_lever_config();
+        int lang = ui_lang_mode();
+        const char *prefix = zvc_zoom_lever_func_name((uint8_t)row.text_id, lang);
+        const char *val = zvc_zoom_lever_func_name(
+            row.action == ZOOM_TOGGLE_DIR
+                ? (uint8_t)(zc->dial_reverse ? 104u : 103u)
+                : (row.index == 0 ? zc->w_func : zc->t_func),
+            lang);
+        u32 n = 0;
+        while (*prefix && n < sizeof(count_text) - 1) count_text[n++] = *prefix++;
+        while (*val && n < sizeof(count_text) - 1) count_text[n++] = *val++;
+        count_text[n] = 0;
+        return count_text;
+    }
+    if (row.action == ZOOM_SELECT_FUNC) {
+        const ZvlConfig *zc = zvc_zoom_lever_config();
+        uint8_t cur = browser.zoom_target == 0 ? zc->w_func : zc->t_func;
+        const char *name = zvc_zoom_lever_func_name((uint8_t)row.index, ui_lang_mode());
+        if (row.index == cur) {
+            u32 n = 0;
+            count_text[n++] = '*';
+            count_text[n++] = ' ';
+            while (*name && n < sizeof(count_text) - 1) count_text[n++] = *name++;
+            count_text[n] = 0;
+            return count_text;
+        }
+        return name;
+    }
+#endif
     return zvc_sd_lang_text(row.text_id);
 }
 
@@ -1242,6 +1280,9 @@ void zvc_sd_menu_redraw(u32 menu, u32 flags)
             set_text(menu + MENU_FIRST_BUTTON + 3 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL, "");
             set_text(menu + MENU_FIRST_BUTTON + 4 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
                      zvc_sd_lang_text(zvc_menu_touch_enabled() ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
+#ifdef ZVC_ZOOM_LEVER
+            set_text(menu + MENU_FIRST_BUTTON + 5 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL, "");
+#endif
         }
     } else if (is_custom_tab(menu_root(menu), pack_page())) {
         set_text(menu + MENU_TITLE_LABEL, zvc_sd_lang_text(ZVC_TXT_MENU_LUT));
@@ -1290,7 +1331,27 @@ static void make_lcd_list(PageFrame *current)
         append_row(LCD_OPEN, LCD_PRESETS, ZVC_TXT_LCD_PRESET);
         append_row(LCD_RESET, 0, ZVC_TXT_LCD_RESET);
         append_row(MENU_TOUCH, 0, ZVC_TXT_MENU_TOUCH);
+#ifdef ZVC_ZOOM_LEVER
+        append_row(LCD_OPEN, ZOOM, ZVC_TXT_ZOOM_LEVER);
+#endif
         break;
+#ifdef ZVC_ZOOM_LEVER
+    case ZOOM:
+        append_row(ZOOM_OPEN_PICK, 0, 100u);
+        append_row(ZOOM_OPEN_PICK, 1, 101u);
+        append_row(ZOOM_TOGGLE_DIR, 0, 102u);
+        break;
+    case ZOOM_PICK: {
+        u32 total = ZVL_FUNC_COUNT;
+        browser.page_count = 4; /* (19 + 5) / 6 */
+        if (current->slice >= browser.page_count)
+            current->slice = browser.page_count - 1;
+        u32 first = current->slice * MENU_ROWS;
+        for (u32 i = first; i < total && i < first + MENU_ROWS; ++i)
+            append_row(ZOOM_SELECT_FUNC, i, 0);
+        break;
+    }
+#endif
     case LCD_PRESETS:
         for (u32 i = 0; i < ZVC_LCD_PRESETS; ++i)
             append_row(LCD_PICK_PRESET, i, ZVC_TXT_LCD_FACTORY + i);
@@ -1528,6 +1589,29 @@ static void choose_row(u32 index)
         if (zvc_menu_touch_set(!zvc_menu_touch_enabled()))
             notice(ZVC_TXT_LCD_FAILED, 0);
         break;
+#ifdef ZVC_ZOOM_LEVER
+    case ZOOM_OPEN_PICK: {
+        browser.zoom_target = row.index;
+        push_page(ZOOM_PICK);
+        const ZvlConfig *zc = zvc_zoom_lever_config();
+        u32 cur = row.index == 0 ? zc->w_func : zc->t_func;
+        u32 slice = 0;
+        while (cur >= MENU_ROWS) { cur -= MENU_ROWS; ++slice; }
+        frame()->slice = slice;
+        frame()->cursor = cur;
+        break;
+    }
+    case ZOOM_SELECT_FUNC:
+        if (zvc_zoom_lever_set_func(browser.zoom_target == 0, (uint8_t)row.index))
+            notice(ZVC_TXT_LCD_FAILED, 0);
+        else
+            go_back();
+        break;
+    case ZOOM_TOGGLE_DIR:
+        if (zvc_zoom_lever_toggle_dir())
+            notice(ZVC_TXT_LCD_FAILED, 0);
+        break;
+#endif
     case LCD_APPLY:
     case LCD_EXECUTE: {
         if (row.action == LCD_APPLY)

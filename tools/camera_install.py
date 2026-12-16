@@ -26,7 +26,13 @@ FILES = (*COMPANIONS, BUNDLE, "zvc_boot.elf", "libzvc_preload.so")
 LCD_UI = "zvc_lcd_ui.bin"
 LCD_ICONS = "zvc_lcd_icons.bin"
 MENU_TOUCH = "zvc_menu_touch.bin"
-OPTIONAL_IMAGES = {LCD_UI: (b"ZVUI", (1,)), LCD_ICONS: (b"ZVIC", (3, 4)), MENU_TOUCH: (b"ZVMT", (1,))}
+ZOOM_LEVER = "zvc_zoom_lever.bin"
+OPTIONAL_IMAGES = {
+    LCD_UI: (b"ZVUI", (1,)),
+    LCD_ICONS: (b"ZVIC", (3, 4)),
+    MENU_TOUCH: (b"ZVMT", (1,)),
+    ZOOM_LEVER: (b"ZVZL", (1,)),
+}
 SUPPORTED_SESSIONS = {
     ("terminal", "2.02"): "30110_05.2025031501",
     ("jiritsu", "2.02"): "30110_05.2025031501",
@@ -52,7 +58,7 @@ def read_payloads(directory):
         if entries[name] != actual:
             raise ValueError(f"payload SHA-256 or length mismatch: {name}")
         if name in OPTIONAL_IMAGES:
-            limit = 32768 if name == LCD_ICONS else 16400
+            limit = 98344 if name == ZOOM_LEVER else (32768 if name == LCD_ICONS else 16400)
             if not 20 <= len(data) <= limit:
                 raise ValueError(f"invalid LCD module size: {name}")
             magic, abi, size, crc = struct.unpack_from("<4sIII", data)

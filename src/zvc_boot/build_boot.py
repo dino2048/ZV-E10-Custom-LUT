@@ -122,6 +122,8 @@ def main():
                         help="omit ZVC_LCD_WRITE_TRACE for a compact release build")
     parser.add_argument("--menu-touch", action="store_true",
                         help="bundle optional menu-touch module and dormant boot gates")
+    parser.add_argument("--zoom-lever", action="store_true",
+                        help="bundle optional FW 2.03 W/T zoom lever & virtual mode dial module")
     args = parser.parse_args()
     OUT.mkdir(exist_ok=True)
     out = OUT
@@ -141,6 +143,8 @@ def main():
                             else ["-DZVC_LCD_WRITE_TRACE", "-DZVC_LCD_ICONS", "-Oz"])
     if args.menu_touch:
         diagnostic_flags = [*diagnostic_flags, "-DZVC_MENU_TOUCH"]
+    if args.zoom_lever:
+        diagnostic_flags = [*diagnostic_flags, "-DZVC_ZOOM_LEVER"]
     if args.flight_diag:
         diagnostic_flags.append("-DZVC_FLIGHT_DIAG")
         out = out / "flight-diag"
@@ -215,6 +219,18 @@ def main():
         roots.extend(("zvc_ui_binding", "g_lv", "zvc_lcd_boot_restore", "zvc_icon_bridge"))
         if args.menu_touch:
             roots.append("zvc_touch_bridge")
+        if args.zoom_lever:
+            roots.extend((
+                "zvc_zoom_bridge",
+                "snd_InfraInputEvent_to_InputServant",
+                "_ZN12InputService14callback_panelEiP16_InfraInputEvent",
+                "_ZN12InputService15callback_directEiP16_InfraInputEvent",
+                "_ZN12InputService16callback_convertEiP16_InfraInputEvent",
+                "_ZN12InputService53callback_direct_not_user_operation_and_not_reload_mssEiP16_InfraInputEvent",
+                "_ZN12InputService20callback_convert_capEiP16_InfraInputEvent",
+                "_ZN12InputService26callback_convert_focus_magEiP16_InfraInputEvent",
+                "_ZN12InputService11createEventEmh",
+            ))
         link_flags = ["-flto=1", "-flto-partition=one", "-fno-strict-aliasing",
                       *(f"-Wl,-u,{symbol}" for symbol in roots)]
     preload_so = out / "libzvc_preload.so"
@@ -225,7 +241,7 @@ def main():
          "-Wl,--build-id=none", "-DZVC_SHARED_CRC", *diagnostic_flags, *link_flags,
          HERE / "libzvc_preload.c", HERE / "sd_update.c", HERE / "pack_store.c",
          HERE / "lcd_cal.c", HERE / "lcd_cal_store.c", HERE / "lcd_cal_runtime.c",
-         HERE / "menu_touch_loader.c",
+         HERE / "menu_touch_loader.c", HERE / "zoom_lever_loader.c",
          BASE / "lut_view/lut_view.c",
          BASE / "lut_view/lcd_ui_loader.c", "-o", preload_so])
 
@@ -244,9 +260,10 @@ def main():
     strip_extra = ["--remove-section=.comment", "--remove-section=.ARM.attributes"] if args.lcd_ui_icons else []
     run([arm_tool("objcopy"), "--strip-unneeded", *strip_extra, preload_so])
     preload_data = preload_so.read_bytes()
-    if len(preload_data) > 65536:
-        raise SystemExit(f"libzvc_preload.so exceeds the 64 KiB fast upload limit ({len(preload_data)} B)")
-    print(f"libzvc_preload.so headroom: {65536 - len(preload_data)} B below 65536 B cap")
+    preload_cap = 81920 if args.flight_diag else 65536
+    if len(preload_data) > preload_cap:
+        raise SystemExit(f"libzvc_preload.so exceeds the {preload_cap // 1024} KiB upload limit ({len(preload_data)} B)")
+    print(f"libzvc_preload.so headroom: {preload_cap - len(preload_data)} B below {preload_cap} B cap")
 
     cfg = f"""#pragma once
 #include <stdint.h>
@@ -378,6 +395,13 @@ def main():
             touch_cmd.append("--flight-diag")
         run(touch_cmd)
         files["zvc_menu_touch.bin"] = touch_out.read_bytes()
+    if args.zoom_lever:
+        zl_out = out / "zvc_zoom_lever.bin"
+        zl_cmd = [sys.executable, "-B", BASE / "zoom_lever/build_zoom_lever.py", "--out", zl_out]
+        if args.flight_diag:
+            zl_cmd.append("--flight-diag")
+        run(zl_cmd)
+        files["zvc_zoom_lever.bin"] = zl_out.read_bytes()
     write_install_set(files, install_dir)
     (out / "release.json").write_text(json.dumps({"generation": release}, indent=2) + "\n", encoding="ascii")
     print(f"Manual install: copy the {len(files)} payload files from {install_dir} to /setting/zvc/")

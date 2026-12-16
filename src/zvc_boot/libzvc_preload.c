@@ -5,6 +5,7 @@
  */
 #include "lcd_cal.h"
 #include "menu_touch_loader.h"
+#include "zoom_lever_loader.h"
 #include "pack_store.h"
 #include "sd_update.h"
 
@@ -149,6 +150,9 @@ void zvc_sd_product_entry(uint32_t self)
         zvc_lcd_start_after_ui();
 #ifdef ZVC_MENU_TOUCH
         zvc_menu_touch_on_boot();
+#endif
+#ifdef ZVC_ZOOM_LEVER
+        zvc_zoom_lever_on_boot();
 #endif
     }
 #else

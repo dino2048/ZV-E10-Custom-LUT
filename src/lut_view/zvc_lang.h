@@ -41,6 +41,7 @@ enum {
     ZVC_TXT_LCD_PRESET_STORED,
     ZVC_TXT_MENU_TOUCH,
     ZVC_TXT_DISPLAY_PAGE,
+    ZVC_TXT_ZOOM_LEVER,
     ZVC_TXT_COUNT
 };
 
@@ -98,7 +99,8 @@ enum {
     X(LCD_BLUE, "蓝增益", "藍增益", "Blue Gain") \
     X(LCD_PRESET_STORED, "已应用到", "已套用至", "Applied: ") \
     X(MENU_TOUCH, "菜单触控", "選單觸控", "Menu Touch") \
-    X(DISPLAY_PAGE, "屏幕校色与触控", "螢幕校色與觸控", "Display & Touch")
+    X(DISPLAY_PAGE, "屏幕校色与触控", "螢幕校色與觸控", "Display & Touch") \
+    X(ZOOM_LEVER, "变焦拨杆", "變焦撥桿", "Zoom Lever")
 
 static inline const char *zvc_lang_pick(int mode, const char *zh_cn,
                                         const char *zh_tw, const char *en)
