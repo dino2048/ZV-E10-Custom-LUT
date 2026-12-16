@@ -81,7 +81,8 @@ static int resolve_libobj(ZvlCanvas *cv, uintptr_t libobj_base)
 #undef SYM_REQ
 #undef SYM_OPT
 
-    /* Optional unexported sprite/element dirty helpers (byte-guarded) */
+#if ZVL_ENABLE_UNEXPORTED_SPRITE
+    /* Optional unexported sprite/element dirty helpers (disabled until full FW 2.03 sigs verified) */
     uintptr_t s_set = libobj_base + (ZVL_OFF_SPRITE_SET_IMG & ~1u);
     uintptr_t s_inv = libobj_base + (ZVL_OFF_SPRITE_INVALIDATE & ~1u);
     uintptr_t e_inv = libobj_base + (ZVL_OFF_ELEMENT_INVALIDATE & ~1u);
@@ -92,15 +93,18 @@ static int resolve_libobj(ZvlCanvas *cv, uintptr_t libobj_base)
     if (*(const uint16_t *)e_inv == 0xB5B0u) cv->element_invalidate = (void (*)(void *, int))(e_inv | 1u);
     if (*(const uint16_t *)e_drt == 0xB580u) cv->element_mark_dirty = (void (*)(void *))(e_drt | 1u);
     if (*(const uint16_t *)g_drt == 0xB580u) cv->gfximg_set_dirty   = (void (*)(void *))(g_drt | 1u);
+#endif
 
     cv->symbols_resolved = true;
     return 0;
 }
 
+#if ZVL_ENABLE_WS_60HZ
 static bool ws_timing_plausible(uint32_t step, uint64_t interval_us)
 {
     return step <= 3u && interval_us >= 14000ull && interval_us <= 70000ull;
 }
+#endif
 
 int zvl_canvas_ensure_ticker(ZvlCanvas *cv, uintptr_t libobj_base, void (*trampoline)(void *))
 {
@@ -144,7 +148,11 @@ int zvl_canvas_ensure_ticker(ZvlCanvas *cv, uintptr_t libobj_base, void (*trampo
             }
         }
     }
-    if (slot < 0 || slot >= 64) slot = ZVL_ONANIMATE_SLOT_DEFAULT;
+    /* Never guess a fallback vtable slot if WidgetBase::onAnimate was not matched exactly. */
+    if (slot < 0 || slot >= 48) {
+        cv->ticker_failed = true;
+        return -1;
+    }
     cv->on_animate_slot = slot;
     cv->orig_on_animate = (void (*)(void *))orig_vt[slot];
     cv->cloned_vtable[slot + 2] = (uintptr_t)trampoline;
@@ -159,15 +167,22 @@ int zvl_canvas_ensure_ticker(ZvlCanvas *cv, uintptr_t libobj_base, void (*trampo
     cv->widget_set_anim(tk, true);
 
     cv->widget_system = ws;
+#if ZVL_ENABLE_WS_60HZ
     cv->ws_orig_step = *(const volatile uint32_t *)((const uint8_t *)ws + 0x480u);
     cv->ws_orig_interval_us = *(const volatile uint64_t *)((const uint8_t *)ws + 16u);
     cv->ws_timing_valid = ws_timing_plausible(cv->ws_orig_step, cv->ws_orig_interval_us);
+#endif
     cv->ticker_ready = true;
     return 0;
 }
 
 void zvl_canvas_set_fast_cadence(ZvlCanvas *cv, bool fast)
 {
+#if !ZVL_ENABLE_WS_60HZ
+    (void)cv;
+    (void)fast;
+    return;
+#else
     if (!cv || !cv->widget_system) return;
     uint8_t *ws = (uint8_t *)cv->widget_system;
     uint32_t cur_step = *(const volatile uint32_t *)(ws + 0x480u);
@@ -210,6 +225,7 @@ void zvl_canvas_set_fast_cadence(ZvlCanvas *cv, bool fast)
             cv->ws_orig_interval_us = cur_interval;
         }
     }
+#endif
 }
 
 void zvl_canvas_stop_ticker(ZvlCanvas *cv)
@@ -300,18 +316,40 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
     *((uint8_t *)cw + ZVL_CACHEIMG_OFF_INIT_DONE) = 1u;
     *((uint8_t *)cw + ZVL_CACHEIMG_OFF_INIT_FLAG2) = 1u;
 
-    /* Clear full 640x480 bitmap once to transparent */
-    void *bits = 0;
-    if (cv->grm_lock_bits(bmp, -1, &bits) == 0 && bits) {
-        uint16_t row_px = ZVL_SCREEN_W;
-        if (cv->grm_row_pixels) {
-            uint16_t rp = 0;
-            if (cv->grm_row_pixels(bmp, &rp) == 0 && rp > 0) row_px = rp;
+    /* Validate stride from one consistent source before writing any VRAM pixels. */
+    int16_t pitch = 0;
+    uint16_t row_px = 0;
+    bool have_row_px = (cv->grm_row_pixels && cv->grm_row_pixels(bmp, &row_px) == 0 && row_px >= ZVL_SCREEN_W);
+    int16_t vt_pitch = detect_bmp_pitch(bmp);
+    if (have_row_px) {
+        int32_t px_bytes = (int32_t)row_px * 2;
+        if (vt_pitch > 0 && vt_pitch != px_bytes) {
+            cv->canvas_failed = true;
+            return -1;
         }
-        uint32_t *p32 = (uint32_t *)bits;
-        uint32_t words = ((uint32_t)row_px * (uint32_t)ZVL_SCREEN_H) >> 1;
-        for (uint32_t i = 0; i < words; ++i) p32[i] = 0u;
-        cv->grm_unlock_bits(bmp);
+        pitch = (int16_t)px_bytes;
+    } else {
+        pitch = vt_pitch;
+    }
+    if (pitch < (int16_t)(ZVL_SCREEN_W * 2) || pitch > (int16_t)(ZVL_SCREEN_W * 4) || (pitch & 1) != 0) {
+        cv->canvas_failed = true;
+        return -1;
+    }
+
+    /* Clear full 640x480 bitmap once to transparent using the validated pitch. */
+    void *bits = 0;
+    if (cv->grm_lock_bits(bmp, -1, &bits) != 0 || !bits) {
+        cv->canvas_failed = true;
+        return -1;
+    }
+    for (int32_t y = 0; y < ZVL_SCREEN_H; ++y) {
+        volatile uint32_t *row32 = (volatile uint32_t *)((uint8_t *)bits + (uint32_t)y * (uint32_t)pitch);
+        for (int32_t x = 0; x < (ZVL_SCREEN_W >> 1); ++x)
+            row32[x] = 0u;
+    }
+    if (cv->grm_unlock_bits(bmp) != 0) {
+        cv->canvas_failed = true;
+        return -1;
     }
 
     /* Lazily mmap tile + shadow buffers (2 x 272 x 288 x 2 = 313344 B) */
@@ -328,7 +366,7 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
     cv->bmp_obj = bmp;
     cv->gfx_img = gfx_img;
     cv->res_id = rid;
-    cv->bmp_pitch = detect_bmp_pitch(bmp);
+    cv->bmp_pitch = pitch;
     cv->cacheimg_set_size(cw, 0.0f, 0.0f);
     cv->widget_set_anim(cw, false);
     if (cv->sprite_invalidate) cv->sprite_invalidate(sprite);
@@ -374,13 +412,14 @@ static void write_rgba4444_span(uint16_t *dst_ptr, const uint16_t *src_rgba, int
         *(volatile uint16_t *)(dst_ptr + col) = src_rgba[col];
 }
 
-void zvl_canvas_blit_tile(ZvlCanvas *cv, const uint16_t *tile_rgba4444)
+bool zvl_canvas_blit_tile(ZvlCanvas *cv, const uint16_t *tile_rgba4444)
 {
-    if (!cv || !cv->canvas_ready || !cv->bmp_obj || !tile_rgba4444) return;
-    void *bits = 0;
-    if (cv->grm_lock_bits(cv->bmp_obj, -1, &bits) != 0 || !bits) return;
-
+    if (!cv || !cv->canvas_ready || !cv->bmp_obj || !tile_rgba4444) return false;
     const int16_t pitch = cv->bmp_pitch;
+    if (pitch < (int16_t)(ZVL_SCREEN_W * 2) || (pitch & 1) != 0) return false;
+    void *bits = 0;
+    if (cv->grm_lock_bits(cv->bmp_obj, -1, &bits) != 0 || !bits) return false;
+
     for (int32_t row = 0; row < ZVL_TILE_H; ++row) {
         const uint16_t *src = tile_rgba4444 + row * ZVL_TILE_W;
         uint16_t *dst = (uint16_t *)((uint8_t *)bits + (uint32_t)(ZVL_TILE_Y + row) * (uint32_t)pitch)
@@ -410,7 +449,7 @@ void zvl_canvas_blit_tile(ZvlCanvas *cv, const uint16_t *tile_rgba4444)
         }
     }
 
-    cv->grm_unlock_bits(cv->bmp_obj);
+    return cv->grm_unlock_bits(cv->bmp_obj) == 0;
 }
 
 void zvl_canvas_commit(ZvlCanvas *cv)

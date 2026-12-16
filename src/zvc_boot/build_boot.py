@@ -72,14 +72,17 @@ def install_generation(files):
     return hashlib.sha256(b"".join(files[name] for name in COMPANION_NAMES)).hexdigest()[:24]
 
 
-def install_manifest(files):
-    return {
+def install_manifest(files, target_firmware=None):
+    mf = {
         "generation": install_generation(files),
         "files": {
             name: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
             for name, data in files.items()
         },
     }
+    if target_firmware is not None:
+        mf["target_firmware"] = target_firmware
+    return mf
 
 
 def read_install_set():
@@ -89,14 +92,15 @@ def read_install_set():
     return files
 
 
-def write_install_set(files, directory):
+def write_install_set(files, directory, target_firmware=None):
     directory.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=directory.parent) as temporary:
         stage = Path(temporary)
         for name in files:
             (stage / name).write_bytes(files[name])
         (stage / "manifest.json").write_text(
-            json.dumps(install_manifest(files), indent=2) + "\n", encoding="utf-8", newline="\n")
+            json.dumps(install_manifest(files, target_firmware=target_firmware), indent=2) + "\n",
+            encoding="utf-8", newline="\n")
         for name in (*files, "manifest.json"):
             (stage / name).replace(directory / name)
 
@@ -125,8 +129,12 @@ def main():
     parser.add_argument("--menu-touch", action="store_true",
                         help="bundle optional menu-touch module and dormant boot gates")
     parser.add_argument("--zoom-lever", action="store_true",
-                        help="bundle optional FW 2.03 W/T zoom lever & virtual mode dial module")
+                        help="bundle experimental FW 2.03-only zoom lever module (zero LD_PRELOAD input exports)")
+    parser.add_argument("--zoom-probe", action="store_true",
+                        help="Phase 1 read-only diagnostic probe mode for zoom lever (implies --zoom-lever)")
     args = parser.parse_args()
+    if args.zoom_probe:
+        args.zoom_lever = True
     OUT.mkdir(exist_ok=True)
     out = OUT
     diagnostic_flags = []
@@ -147,6 +155,11 @@ def main():
         diagnostic_flags = [*diagnostic_flags, "-DZVC_MENU_TOUCH"]
     if args.zoom_lever:
         diagnostic_flags = [*diagnostic_flags, "-DZVC_ZOOM_LEVER"]
+        if args.zoom_probe:
+            diagnostic_flags = [*diagnostic_flags, "-DZVC_ZOOM_PROBE"]
+            out = out / "zoom-probe-203"
+        else:
+            out = out / "zoom-lever-203"
     if args.flight_diag:
         diagnostic_flags.append("-DZVC_FLIGHT_DIAG")
         out = out / "flight-diag"
@@ -222,17 +235,7 @@ def main():
         if args.menu_touch:
             roots.append("zvc_touch_bridge")
         if args.zoom_lever:
-            roots.extend((
-                "zvc_zoom_bridge",
-                "snd_InfraInputEvent_to_InputServant",
-                "_ZN12InputService14callback_panelEiP16_InfraInputEvent",
-                "_ZN12InputService15callback_directEiP16_InfraInputEvent",
-                "_ZN12InputService16callback_convertEiP16_InfraInputEvent",
-                "_ZN12InputService53callback_direct_not_user_operation_and_not_reload_mssEiP16_InfraInputEvent",
-                "_ZN12InputService20callback_convert_capEiP16_InfraInputEvent",
-                "_ZN12InputService26callback_convert_focus_magEiP16_InfraInputEvent",
-                "_ZN12InputService11createEventEmh",
-            ))
+            roots.append("zvc_zoom_bridge")
         link_flags = ["-flto=1", "-flto-partition=one", "-fno-strict-aliasing",
                       *(f"-Wl,-u,{symbol}" for symbol in roots)]
     preload_so = out / "libzvc_preload.so"
@@ -255,7 +258,8 @@ def main():
          "src/lut_view/lut_view.c", "src/lut_view/lcd_ui_loader.c",
          "-o", preload_so.relative_to(REPO_ROOT).as_posix()], cwd=REPO_ROOT)
 
-    # Verify dynamic header of libzvc_preload.so has INIT and ZERO NEEDED libs!
+    # Verify dynamic header of libzvc_preload.so has INIT, ZERO NEEDED libs,
+    # and ZERO exported Sony input interposition symbols!
     dyn = run([arm_tool("readelf"), "-d", preload_so])
     print("=== libzvc_preload.so DYNAMIC ===")
     print(dyn)
@@ -263,6 +267,9 @@ def main():
     assert "(NEEDED)" not in dyn, "Unexpected external library dependency!"
     assert not run([arm_tool("nm"), "-u", preload_so]).strip(), "Unresolved preload symbol"
     assert "R_ARM_" not in run([arm_tool("readelf"), "-Wr", preload_so]), "Unexpected preload relocation"
+    dyn_syms = run([arm_tool("readelf"), "--dyn-syms", "-W", preload_so])
+    for forbidden in ("snd_InfraInputEvent_to_InputServant", "InputService"):
+        assert forbidden not in dyn_syms, f"Forbidden LD_PRELOAD input symbol exported: {forbidden}"
 
     # Boot needs internal symbol offsets. The camera only needs the dynamic
     # symbol table, so strip the upload copy after recording those offsets.
@@ -415,11 +422,13 @@ def main():
     if args.zoom_lever:
         zl_out = out / "zvc_zoom_lever.bin"
         zl_cmd = [sys.executable, "-B", BASE / "zoom_lever/build_zoom_lever.py", "--out", zl_out]
+        if args.zoom_probe:
+            zl_cmd.append("--probe")
         if args.flight_diag:
             zl_cmd.append("--flight-diag")
         run(zl_cmd)
         files["zvc_zoom_lever.bin"] = zl_out.read_bytes()
-    write_install_set(files, install_dir)
+    write_install_set(files, install_dir, target_firmware=("2.03" if args.zoom_lever else None))
     (out / "release.json").write_text(json.dumps({"generation": release}, indent=2) + "\n", encoding="ascii", newline="\n")
     print(f"Manual install: copy the {len(files)} payload files from {install_dir} to /setting/zvc/")
 

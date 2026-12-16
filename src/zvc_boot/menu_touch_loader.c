@@ -59,13 +59,21 @@ MT_THUMB int zvc_read_exact(long fd, void *buf, uint32_t n)
 
 MT_THUMB uint32_t zvc_find_so_base(const char *needle, uint32_t nlen)
 {
+    if (!needle || !nlen)
+        return 0;
     long fd = PACK_CALL(5, "/proc/self/maps", 0, 0);
     if (fd < 0)
         return 0;
     char buf[512];
     uint32_t line_addr = 0, found = 0;
-    int in_addr = 1;
-    uint32_t match = 0;
+    int col = 0; /* 0=start_addr, 1=end_addr, 2=perms, 3=offset, 4=dev/inode/path */
+    char perm[4] = {0, 0, 0, 0};
+    int perm_idx = 0;
+    int off_nonzero = 0;
+    int saw_off_char = 0;
+    char path_tail[40];
+    uint32_t tail_len = 0;
+    int in_path = 0;
     for (;;) {
         long n = PACK_CALL(3, fd, buf, sizeof(buf));
         if (n <= 0)
@@ -73,16 +81,28 @@ MT_THUMB uint32_t zvc_find_so_base(const char *needle, uint32_t nlen)
         for (long i = 0; i < n; ++i) {
             char c = buf[i];
             if (c == '\n') {
-                if (match == nlen) {
-                    found = line_addr;
-                    goto done;
+                if (perm[0] == 'r' && perm[2] == 'x' && saw_off_char && !off_nonzero &&
+                    tail_len == nlen) {
+                    int eq = 1;
+                    for (uint32_t k = 0; k < nlen; ++k) {
+                        if (path_tail[k] != needle[k]) { eq = 0; break; }
+                    }
+                    if (eq) {
+                        found = line_addr;
+                        goto done;
+                    }
                 }
                 line_addr = 0;
-                in_addr = 1;
-                match = 0;
+                col = 0;
+                perm[0] = perm[1] = perm[2] = perm[3] = 0;
+                perm_idx = 0;
+                off_nonzero = 0;
+                saw_off_char = 0;
+                tail_len = 0;
+                in_path = 0;
                 continue;
             }
-            if (in_addr) {
+            if (col == 0) {
                 if (c >= '0' && c <= '9')
                     line_addr = (line_addr << 4) | (uint32_t)(c - '0');
                 else if (c >= 'a' && c <= 'f')
@@ -90,12 +110,28 @@ MT_THUMB uint32_t zvc_find_so_base(const char *needle, uint32_t nlen)
                 else if (c >= 'A' && c <= 'F')
                     line_addr = (line_addr << 4) | (uint32_t)(c - 'A' + 10);
                 else
-                    in_addr = 0;
-            } else if (match < nlen) {
-                if (c == needle[match])
-                    ++match;
-                else
-                    match = (c == needle[0]) ? 1 : 0;
+                    col = 1;
+            } else if (col == 1) {
+                if (c == ' ') col = 2;
+            } else if (col == 2) {
+                if (c == ' ') col = 3;
+                else if (perm_idx < 4) perm[perm_idx++] = c;
+            } else if (col == 3) {
+                if (c == ' ') col = 4;
+                else {
+                    saw_off_char = 1;
+                    if (c != '0') off_nonzero = 1;
+                }
+            } else {
+                if (c == '/') {
+                    in_path = 1;
+                    tail_len = 0;
+                } else if (in_path) {
+                    if (tail_len < sizeof(path_tail))
+                        path_tail[tail_len++] = c;
+                    else
+                        tail_len = sizeof(path_tail) + 1; /* overflow -> won't match */
+                }
             }
         }
     }

@@ -54,16 +54,17 @@ void zvl_input_init(ZvlInputState *st)
 void zvl_input_apply_config(ZvlInputState *st, const ZvlConfig *cfg)
 {
     if (!st || !cfg) return;
-    st->w_func = (cfg->w_func < ZVL_FUNC_COUNT) ? (ZvlFunc)cfg->w_func : ZVL_FUNC_STOCK;
-    st->t_func = (cfg->t_func < ZVL_FUNC_COUNT) ? (ZvlFunc)cfg->t_func : ZVL_FUNC_STOCK;
-    st->dial_reverse = cfg->dial_reverse != 0u;
-    st->zoom_w_is_down = false;
-    st->zoom_t_is_down = false;
+    ZvlFunc wf = (cfg->w_func < ZVL_FUNC_COUNT) ? (ZvlFunc)cfg->w_func : ZVL_FUNC_STOCK;
+    ZvlFunc tf = (cfg->t_func < ZVL_FUNC_COUNT) ? (ZvlFunc)cfg->t_func : ZVL_FUNC_STOCK;
+    __atomic_store_n(&st->w_func, wf, __ATOMIC_RELEASE);
+    __atomic_store_n(&st->t_func, tf, __ATOMIC_RELEASE);
+    __atomic_store_n(&st->dial_reverse, cfg->dial_reverse != 0u, __ATOMIC_RELEASE);
 }
 
 static int alloc_vslot(const ZvlFuncMeta *m, ZvlSlotPlan *plan, uint32_t *out_kc)
 {
-    for (uint32_t i = 0; i < ZVL_VSLOT_COUNT; ++i) {
+    const uint32_t limit = ZVL_ENABLE_VSLOT_B ? ZVL_VSLOT_COUNT : 1u;
+    for (uint32_t i = 0; i < limit; ++i) {
         if (plan->vslot_used & (uint8_t)(1u << i)) continue;
         plan->vslot_used |= (uint8_t)(1u << i);
         plan->vslot_still_fid[i] = m->still_fid;
@@ -71,6 +72,7 @@ static int alloc_vslot(const ZvlFuncMeta *m, ZvlSlotPlan *plan, uint32_t *out_kc
         *out_kc = k_vslot_kc[i];
         return (int)i;
     }
+    plan->slot_overflow = true;
     return -1;
 }
 
@@ -101,7 +103,9 @@ uint32_t zvl_input_remap_keycode(const ZvlInputState *st, bool is_w)
 {
     if (!st) return 0u;
     ZvlSlotPlan plan;
-    zvl_build_slot_plan(st->w_func, st->t_func, &plan);
+    ZvlFunc wf = __atomic_load_n(&st->w_func, __ATOMIC_ACQUIRE);
+    ZvlFunc tf = __atomic_load_n(&st->t_func, __ATOMIC_ACQUIRE);
+    zvl_build_slot_plan(wf, tf, &plan);
     return is_w ? plan.w_keycode : plan.t_keycode;
 }
 
@@ -154,6 +158,12 @@ static uint32_t process_remap_lever(const ZvlInputState *st, ZvlFunc func,
                                     bool *io_is_down, bool is_aux,
                                     bool is_press, uint32_t remap_act)
 {
+    /* If a remapped press is still held when playback or config changes, always pair
+     * the release to the same remapped key so playback never gets an orphan release. */
+    if (!is_press && !is_aux && *io_is_down) {
+        *io_is_down = false;
+        return remap_act | ZVL_ACT_CONSUME_SYS;
+    }
     if (func == ZVL_FUNC_STOCK || func == ZVL_FUNC_MODE_DIAL) {
         *io_is_down = false;
         return ZVL_ACT_NONE;
@@ -163,8 +173,7 @@ static uint32_t process_remap_lever(const ZvlInputState *st, ZvlFunc func,
         return ZVL_ACT_CONSUME_SYS;
     }
     /* Preserve native image magnification and thumbnail index in playback. */
-    if (st->playback_active) {
-        *io_is_down = false;
+    if (__atomic_load_n(&st->playback_active, __ATOMIC_ACQUIRE)) {
         return ZVL_ACT_NONE;
     }
     if (is_aux) return ZVL_ACT_CONSUME_SYS;
@@ -175,10 +184,6 @@ static uint32_t process_remap_lever(const ZvlInputState *st, ZvlFunc func,
             return remap_act | ZVL_ACT_CONSUME_SYS;
         }
         return ZVL_ACT_CONSUME_SYS;
-    }
-    if (*io_is_down) {
-        *io_is_down = false;
-        return remap_act | ZVL_ACT_CONSUME_SYS;
     }
     return ZVL_ACT_CONSUME_SYS;
 }
@@ -208,12 +213,15 @@ uint32_t zvl_input_process_key(ZvlInputState *st, uint32_t keycode, bool is_pres
     if (zvl_is_zoom_keycode(keycode)) {
         bool is_w   = (keycode == ZVL_KEY_ZOOM_W || keycode == ZVL_KEY_ZOOM_W_AUX);
         bool is_aux = (keycode == ZVL_KEY_ZOOM_W_AUX || keycode == ZVL_KEY_ZOOM_T_AUX);
-        ZvlFunc func = is_w ? st->w_func : st->t_func;
+        ZvlFunc func = is_w ? __atomic_load_n(&st->w_func, __ATOMIC_ACQUIRE)
+                            : __atomic_load_n(&st->t_func, __ATOMIC_ACQUIRE);
         bool dial_ready = (func == ZVL_FUNC_MODE_DIAL) &&
-                          st->mode_dial_ready && !st->playback_active;
+                          __atomic_load_n(&st->mode_dial_ready, __ATOMIC_ACQUIRE) &&
+                          !__atomic_load_n(&st->playback_active, __ATOMIC_ACQUIRE);
+        bool rev = __atomic_load_n(&st->dial_reverse, __ATOMIC_ACQUIRE);
         uint32_t dial_act = process_dial_lever(is_w ? &st->dial_w : &st->dial_t,
                                                dial_ready, is_aux, is_press,
-                                               is_w != st->dial_reverse);
+                                               is_w != rev);
         if (dial_act != ZVL_ACT_NONE)
             return dial_act;
         return process_remap_lever(st, func,
@@ -222,7 +230,9 @@ uint32_t zvl_input_process_key(ZvlInputState *st, uint32_t keycode, bool is_pres
                                    is_w ? ZVL_ACT_ZOOM_W_REMAP : ZVL_ACT_ZOOM_T_REMAP);
     }
 
-    const bool owns = st->mode_dial_visible || st->mode_dial_applying;
+    const bool visible  = __atomic_load_n(&st->mode_dial_visible, __ATOMIC_ACQUIRE);
+    const bool applying = __atomic_load_n(&st->mode_dial_applying, __ATOMIC_ACQUIRE);
+    const bool owns = visible || applying;
     if (keycode == ZVL_KEY_ENTER) {
         return process_owned_key(&st->enter_owned, owns, is_press, ZVL_ACT_MODE_DIAL_CONFIRM);
     }
@@ -231,7 +241,7 @@ uint32_t zvl_input_process_key(ZvlInputState *st, uint32_t keycode, bool is_pres
     }
     if (zvl_is_shutter_event(keycode)) {
         /* Cancel pending dial candidate while letting shutter pass straight to camera. */
-        return (is_press && st->mode_dial_visible) ? ZVL_ACT_MODE_DIAL_CANCEL : ZVL_ACT_NONE;
+        return (is_press && visible) ? ZVL_ACT_MODE_DIAL_CANCEL : ZVL_ACT_NONE;
     }
     return ZVL_ACT_NONE;
 }
@@ -241,28 +251,37 @@ bool zvl_input_filter_create_event(ZvlInputState *st, uint32_t ev_id, uint32_t *
     if (out_act) *out_act = ZVL_ACT_NONE;
     if (!st) return false;
 
+    /* Power and shutter events MUST NEVER be dropped by createEvent filtering. */
+    if (zvl_is_power_event(ev_id))
+        return false;
+
     uint32_t base = ev_id & 0xFFFFFFF0u;
     uint32_t edge = ev_id & 0xFu;
+    bool visible  = __atomic_load_n(&st->mode_dial_visible, __ATOMIC_ACQUIRE);
+    bool applying = __atomic_load_n(&st->mode_dial_applying, __ATOMIC_ACQUIRE);
+    bool playback = __atomic_load_n(&st->playback_active, __ATOMIC_ACQUIRE);
+    ZvlFunc wf    = __atomic_load_n(&st->w_func, __ATOMIC_ACQUIRE);
+    ZvlFunc tf    = __atomic_load_n(&st->t_func, __ATOMIC_ACQUIRE);
 
-    /* Suppress zoom bypass events when lever is disabled or owned by dial. */
+    /* Shutter press cancels dial selection without ever consuming the shutter event. */
+    if (zvl_is_shutter_event(ev_id)) {
+        if ((edge == 0u || edge == 2u) && visible && out_act)
+            *out_act = ZVL_ACT_MODE_DIAL_CANCEL;
+        return false;
+    }
+
+    /* Suppress zoom bypass events ONLY for the zoom lever itself when disabled/owned/remapped. */
     if (base == ZVL_KEY_ZOOM_W) {
-        if (st->w_func == ZVL_FUNC_DISABLE) return true;
-        if (st->w_func == ZVL_FUNC_MODE_DIAL && st->dial_w.owned) return true;
-        if (!st->playback_active && st->w_func >= ZVL_FUNC_EXP_FOCUS && st->w_func < ZVL_FUNC_COUNT)
+        if (wf == ZVL_FUNC_DISABLE) return true;
+        if (wf == ZVL_FUNC_MODE_DIAL && st->dial_w.owned) return true;
+        if ((!playback || st->zoom_w_is_down) && wf >= ZVL_FUNC_EXP_FOCUS && wf < ZVL_FUNC_COUNT)
             return true;
     }
     if (base == ZVL_KEY_ZOOM_T) {
-        if (st->t_func == ZVL_FUNC_DISABLE) return true;
-        if (st->t_func == ZVL_FUNC_MODE_DIAL && st->dial_t.owned) return true;
-        if (!st->playback_active && st->t_func >= ZVL_FUNC_EXP_FOCUS && st->t_func < ZVL_FUNC_COUNT)
+        if (tf == ZVL_FUNC_DISABLE) return true;
+        if (tf == ZVL_FUNC_MODE_DIAL && st->dial_t.owned) return true;
+        if ((!playback || st->zoom_t_is_down) && tf >= ZVL_FUNC_EXP_FOCUS && tf < ZVL_FUNC_COUNT)
             return true;
-    }
-
-    /* Shutter press cancels dial selection without consuming shutter event. */
-    if (zvl_is_shutter_event(ev_id)) {
-        if ((edge == 0u || edge == 2u) && st->mode_dial_visible && out_act)
-            *out_act = ZVL_ACT_MODE_DIAL_CANCEL;
-        return false;
     }
 
     /* Center OK (only arrives via createEvent) and MENU while dial is visible/applying. */
@@ -280,20 +299,46 @@ bool zvl_input_filter_create_event(ZvlInputState *st, uint32_t ev_id, uint32_t *
 
     if (edge == 4u) return *owned; /* Consume key-repeat only if press was owned */
     if (edge != 1u && edge != 2u) return false;
-    if (!st->mode_dial_visible && !st->mode_dial_applying && !*owned) return false;
+    if (!visible && !applying && !*owned) return false;
 
     uint32_t act = zvl_input_process_key(st, keycode, edge == 2u);
     if (out_act) *out_act = act;
     return (act & ZVL_ACT_CONSUME_SYS) != 0u;
 }
 
-int zvl_sync_vslots(const ZvlBackupOps *ops, ZvlConfig *cfg, bool *out_cfg_changed)
+static bool bk_write_verify(const ZvlBackupOps *ops, uint32_t bkid, uint8_t want)
+{
+    uint32_t v = (uint32_t)want;
+    if (ops->backup_write(ZVL_BKID_SUBSYS_SYS, bkid, &v) < 0)
+        return false;
+    uint32_t rb = 0xFFFFFFFFu;
+    if (ops->backup_read(bkid, &rb) < 0)
+        return false;
+    return (uint8_t)(rb & 0xFFu) == want;
+}
+
+static bool bk_rollback_verify(const ZvlBackupOps *ops, uint32_t bkid, uint8_t orig)
+{
+    uint32_t cur = 0xFFFFFFFFu;
+    if (ops->backup_read(bkid, &cur) == 0 && (uint8_t)(cur & 0xFFu) == orig)
+        return true;
+    return bk_write_verify(ops, bkid, orig);
+}
+
+int zvl_sync_vslots(const ZvlBackupOps *ops, ZvlConfig *cfg,
+                    int (*save_cfg)(const ZvlConfig *), bool *out_cfg_changed)
 {
     if (out_cfg_changed) *out_cfg_changed = false;
-    if (!ops || !ops->backup_read || !ops->backup_write || !cfg) return 0;
+    if (!cfg) return -1;
 
     ZvlSlotPlan plan;
     zvl_build_slot_plan((ZvlFunc)cfg->w_func, (ZvlFunc)cfg->t_func, &plan);
+    if (plan.slot_overflow)
+        return -1;
+    if (!plan.vslot_used && !cfg->bk_written_mask)
+        return 0;
+    if (!ops || !ops->backup_read || !ops->backup_write)
+        return -1;
 
     int rc = 0;
     for (uint32_t i = 0; i < ZVL_VSLOT_COUNT; ++i) {
@@ -302,29 +347,71 @@ int zvl_sync_vslots(const ZvlBackupOps *ops, ZvlConfig *cfg, bool *out_cfg_chang
         bool had  = (cfg->bk_written_mask & bit) != 0u;
 
         if (want) {
+            bool newly_armed = false;
             if (!had) {
                 uint32_t orig_s = 0u, orig_m = 0u;
                 if (ops->backup_read(k_vslot_bkids[i][0], &orig_s) < 0 ||
                     ops->backup_read(k_vslot_bkids[i][1], &orig_m) < 0) {
-                    rc = -1;
-                    continue;
+                    return -1;
                 }
-                cfg->bk_orig[i * 2 + 0] = (uint8_t)(orig_s & 0xFFu);
-                cfg->bk_orig[i * 2 + 1] = (uint8_t)(orig_m & 0xFFu);
-                cfg->bk_written_mask |= bit;
+                ZvlConfig backup = *cfg;
+                backup.bk_orig[i * 2 + 0] = (uint8_t)(orig_s & 0xFFu);
+                backup.bk_orig[i * 2 + 1] = (uint8_t)(orig_m & 0xFFu);
+                backup.bk_applied[i * 2 + 0] = plan.vslot_still_fid[i];
+                backup.bk_applied[i * 2 + 1] = plan.vslot_movie_fid[i];
+                backup.bk_written_mask |= bit;
+                /* Persist original values BEFORE modifying camera Backup slots. */
+                if (save_cfg && save_cfg(&backup) != 0)
+                    return -1;
+                *cfg = backup;
+                newly_armed = true;
                 if (out_cfg_changed) *out_cfg_changed = true;
             }
-            uint32_t vs = (uint32_t)plan.vslot_still_fid[i];
-            uint32_t vm = (uint32_t)plan.vslot_movie_fid[i];
-            if (ops->backup_write(ZVL_BKID_SUBSYS_SYS, k_vslot_bkids[i][0], &vs) < 0) rc = -1;
-            if (ops->backup_write(ZVL_BKID_SUBSYS_SYS, k_vslot_bkids[i][1], &vm) < 0) rc = -1;
+            uint8_t vs = plan.vslot_still_fid[i];
+            uint8_t vm = plan.vslot_movie_fid[i];
+            bool ok_s = bk_write_verify(ops, k_vslot_bkids[i][0], vs);
+            bool ok_m = ok_s ? bk_write_verify(ops, k_vslot_bkids[i][1], vm) : false;
+            if (!ok_s || !ok_m) {
+                /* Roll back any partially written slot; only clear mask if restore is verified. */
+                bool rb_s = bk_rollback_verify(ops, k_vslot_bkids[i][0], cfg->bk_orig[i * 2 + 0]);
+                bool rb_m = bk_rollback_verify(ops, k_vslot_bkids[i][1], cfg->bk_orig[i * 2 + 1]);
+                if (newly_armed && rb_s && rb_m) {
+                    cfg->bk_written_mask &= (uint8_t)~bit;
+                    cfg->bk_applied[i * 2 + 0] = 0u;
+                    cfg->bk_applied[i * 2 + 1] = 0u;
+                    if (save_cfg) (void)save_cfg(cfg);
+                }
+                return -1;
+            }
+            if (cfg->bk_applied[i * 2 + 0] != vs || cfg->bk_applied[i * 2 + 1] != vm) {
+                cfg->bk_applied[i * 2 + 0] = vs;
+                cfg->bk_applied[i * 2 + 1] = vm;
+                if (out_cfg_changed) *out_cfg_changed = true;
+            }
         } else if (had) {
-            uint32_t vs = (uint32_t)cfg->bk_orig[i * 2 + 0];
-            uint32_t vm = (uint32_t)cfg->bk_orig[i * 2 + 1];
-            if (ops->backup_write(ZVL_BKID_SUBSYS_SYS, k_vslot_bkids[i][0], &vs) < 0) rc = -1;
-            if (ops->backup_write(ZVL_BKID_SUBSYS_SYS, k_vslot_bkids[i][1], &vm) < 0) rc = -1;
-            cfg->bk_written_mask &= (uint8_t)~bit;
-            if (out_cfg_changed) *out_cfg_changed = true;
+            bool all_ok = true;
+            for (uint32_t j = 0; j < 2u; ++j) {
+                uint32_t cur = 0xFFFFFFFFu;
+                if (ops->backup_read(k_vslot_bkids[i][j], &cur) < 0) {
+                    all_ok = false;
+                    continue;
+                }
+                uint8_t applied = cfg->bk_applied[i * 2 + j];
+                /* If user manually changed this slot after reboot, do not clobber user's edit. */
+                if (applied != 0u && (uint8_t)(cur & 0xFFu) != applied)
+                    continue;
+                if (!bk_write_verify(ops, k_vslot_bkids[i][j], cfg->bk_orig[i * 2 + j]))
+                    all_ok = false;
+            }
+            if (all_ok) {
+                cfg->bk_written_mask &= (uint8_t)~bit;
+                cfg->bk_applied[i * 2 + 0] = 0u;
+                cfg->bk_applied[i * 2 + 1] = 0u;
+                if (out_cfg_changed) *out_cfg_changed = true;
+            } else {
+                /* Retain bk_written_mask so recovery is never silently forgotten. */
+                rc = -1;
+            }
         }
     }
     return rc;

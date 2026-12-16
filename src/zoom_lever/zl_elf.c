@@ -102,12 +102,30 @@ uintptr_t zvl_elf_find_sym(uintptr_t base, const char *name)
     int have_load = 0;
     const ZvlElf32Dyn *dyn = 0;
 
+    /* Pass 1: find the first PT_LOAD (preferring p_offset == 0) to establish load_bias
+     * reliably even if PT_DYNAMIC precedes PT_LOAD or first PT_LOAD has p_vaddr == 0. */
     for (uint16_t i = 0; i < eh->e_phnum; ++i) {
-        if (ph[i].p_type == PT_LOAD && !have_load) {
+        if (ph[i].p_type == PT_LOAD && ph[i].p_offset == 0u) {
             load_bias = base - ph[i].p_vaddr;
             have_load = 1;
-        } else if (ph[i].p_type == PT_DYNAMIC) {
+            break;
+        }
+    }
+    if (!have_load) {
+        for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+            if (ph[i].p_type == PT_LOAD) {
+                load_bias = base - ph[i].p_vaddr;
+                have_load = 1;
+                break;
+            }
+        }
+    }
+    if (!have_load) return 0u;
+    /* Pass 2: locate PT_DYNAMIC using established load_bias. */
+    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type == PT_DYNAMIC) {
             dyn = (const ZvlElf32Dyn *)(load_bias + ph[i].p_vaddr);
+            break;
         }
     }
     if (!dyn) return 0u;
@@ -197,11 +215,11 @@ uintptr_t zvl_find_module_base(const char *soname)
 
     char buf[512];
     uint32_t line_addr = 0u, found = 0u;
-    int in_addr = 1;
-    uint32_t match = 0u;
-    int seen_rx = 0;
+    int col = 0;
     char perm[4] = {0, 0, 0, 0};
-    int col = 0, perm_idx = 0;
+    int perm_idx = 0, off_nonzero = 0, saw_off = 0, in_path = 0;
+    char tail[64];
+    uint32_t tail_len = 0u;
 
     for (;;) {
         long n = elf_sc3(3, fd, (long)buf, (long)sizeof(buf));
@@ -209,46 +227,55 @@ uintptr_t zvl_find_module_base(const char *soname)
         for (long i = 0; i < n; ++i) {
             char c = buf[i];
             if (c == '\n') {
-                if (match == nlen && seen_rx) {
-                    found = line_addr;
-                    goto done;
+                if (perm[0] == 'r' && perm[2] == 'x' && saw_off && !off_nonzero &&
+                    tail_len == nlen) {
+                    int eq = 1;
+                    for (uint32_t k = 0; k < nlen; ++k) {
+                        if (tail[k] != soname[k]) { eq = 0; break; }
+                    }
+                    if (eq) {
+                        found = line_addr;
+                        goto done;
+                    }
                 }
                 line_addr = 0u;
-                in_addr = 1;
-                match = 0u;
-                seen_rx = 0;
                 col = 0;
+                perm[0] = perm[1] = perm[2] = perm[3] = 0;
                 perm_idx = 0;
+                off_nonzero = 0;
+                saw_off = 0;
+                in_path = 0;
+                tail_len = 0u;
                 continue;
             }
-            if (in_addr) {
+            if (col == 0) {
                 if (c >= '0' && c <= '9')
                     line_addr = (line_addr << 4) | (uint32_t)(c - '0');
                 else if (c >= 'a' && c <= 'f')
                     line_addr = (line_addr << 4) | (uint32_t)(c - 'a' + 10);
                 else if (c >= 'A' && c <= 'F')
                     line_addr = (line_addr << 4) | (uint32_t)(c - 'A' + 10);
-                else {
-                    in_addr = 0;
-                    col = 1;
-                }
-            } else if (col == 1) {
-                if (c == ' ') {
-                    col = 2;
-                    perm_idx = 0;
-                }
-            } else if (col == 2) {
-                if (c == ' ') {
-                    seen_rx = (perm[0] == 'r' && perm[2] == 'x');
-                    col = 3;
-                } else if (perm_idx < 4) {
-                    perm[perm_idx++] = c;
-                }
-            } else if (match < nlen) {
-                if (c == soname[match])
-                    ++match;
                 else
-                    match = (c == soname[0]) ? 1u : 0u;
+                    col = 1;
+            } else if (col == 1) {
+                if (c == ' ') col = 2;
+            } else if (col == 2) {
+                if (c == ' ') col = 3;
+                else if (perm_idx < 4) perm[perm_idx++] = c;
+            } else if (col == 3) {
+                if (c == ' ') col = 4;
+                else {
+                    saw_off = 1;
+                    if (c != '0') off_nonzero = 1;
+                }
+            } else {
+                if (c == '/') {
+                    in_path = 1;
+                    tail_len = 0u;
+                } else if (in_path) {
+                    if (tail_len < sizeof(tail)) tail[tail_len++] = c;
+                    else tail_len = (uint32_t)sizeof(tail) + 1u;
+                }
             }
         }
     }
@@ -256,10 +283,106 @@ done:
     elf_sc3(6, fd, 0, 0);
     return (uintptr_t)found;
 }
+
+uintptr_t zvl_find_sym_in_maps(const char *name, uintptr_t *out_base,
+                               char *out_soname, uint32_t out_cap)
+{
+    if (out_base) *out_base = 0u;
+    if (out_soname && out_cap) out_soname[0] = '\0';
+    if (!name || !*name) return 0u;
+
+    long fd = elf_sc3(5, (long)"/proc/self/maps", 0, 0);
+    if (fd < 0) return 0u;
+
+    char buf[512];
+    uint32_t line_addr = 0u;
+    uintptr_t found_sym = 0u;
+    int col = 0, perm_idx = 0, off_nonzero = 0, saw_off = 0, in_path = 0;
+    char perm[4] = {0, 0, 0, 0};
+    char tail[64];
+    uint32_t tail_len = 0u;
+
+    for (;;) {
+        long n = elf_sc3(3, fd, (long)buf, (long)sizeof(buf));
+        if (n <= 0) break;
+        for (long i = 0; i < n; ++i) {
+            char c = buf[i];
+            if (c == '\n') {
+                if (perm[0] == 'r' && perm[2] == 'x' && saw_off && !off_nonzero &&
+                    tail_len > 3u && tail_len < sizeof(tail)) {
+                    tail[tail_len] = '\0';
+                    if (!zl_streq(tail, "libzvc_preload.so")) {
+                        uintptr_t sym = zvl_elf_find_sym((uintptr_t)line_addr, name);
+                        if (sym) {
+                            found_sym = sym;
+                            if (out_base) *out_base = (uintptr_t)line_addr;
+                            if (out_soname && out_cap) {
+                                uint32_t k = 0;
+                                for (; k + 1u < out_cap && k < tail_len; ++k)
+                                    out_soname[k] = tail[k];
+                                out_soname[k] = '\0';
+                            }
+                            goto done;
+                        }
+                    }
+                }
+                line_addr = 0u;
+                col = 0;
+                perm[0] = perm[1] = perm[2] = perm[3] = 0;
+                perm_idx = 0;
+                off_nonzero = 0;
+                saw_off = 0;
+                in_path = 0;
+                tail_len = 0u;
+                continue;
+            }
+            if (col == 0) {
+                if (c >= '0' && c <= '9')
+                    line_addr = (line_addr << 4) | (uint32_t)(c - '0');
+                else if (c >= 'a' && c <= 'f')
+                    line_addr = (line_addr << 4) | (uint32_t)(c - 'a' + 10);
+                else if (c >= 'A' && c <= 'F')
+                    line_addr = (line_addr << 4) | (uint32_t)(c - 'A' + 10);
+                else
+                    col = 1;
+            } else if (col == 1) {
+                if (c == ' ') col = 2;
+            } else if (col == 2) {
+                if (c == ' ') col = 3;
+                else if (perm_idx < 4) perm[perm_idx++] = c;
+            } else if (col == 3) {
+                if (c == ' ') col = 4;
+                else {
+                    saw_off = 1;
+                    if (c != '0') off_nonzero = 1;
+                }
+            } else {
+                if (c == '/') {
+                    in_path = 1;
+                    tail_len = 0u;
+                } else if (in_path) {
+                    if (tail_len + 1u < sizeof(tail)) tail[tail_len++] = c;
+                    else tail_len = (uint32_t)sizeof(tail);
+                }
+            }
+        }
+    }
+done:
+    elf_sc3(6, fd, 0, 0);
+    return found_sym;
+}
 #else
 uintptr_t zvl_find_module_base(const char *soname)
 {
     (void)soname;
+    return 0u;
+}
+uintptr_t zvl_find_sym_in_maps(const char *name, uintptr_t *out_base,
+                               char *out_soname, uint32_t out_cap)
+{
+    (void)name;
+    if (out_base) *out_base = 0u;
+    if (out_soname && out_cap) out_soname[0] = '\0';
     return 0u;
 }
 #endif

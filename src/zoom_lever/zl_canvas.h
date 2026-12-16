@@ -22,7 +22,16 @@
 #define ZVL_OFF_ELEMENT_INVALIDATE  0x0062798Bu
 #define ZVL_OFF_ELEMENT_MARK_DIRTY  0x008646F1u
 #define ZVL_OFF_GFXIMG_SET_DIRTY    0x006427C9u
-#define ZVL_ONANIMATE_SLOT_DEFAULT  32
+
+/* Global 60 Hz WidgetSystem timing mutation is disabled by default (Plan B). */
+#ifndef ZVL_ENABLE_WS_60HZ
+#define ZVL_ENABLE_WS_60HZ 0
+#endif
+
+/* Unexported 2-byte-checked sprite helpers stay off until full FW 2.03 signatures are verified. */
+#ifndef ZVL_ENABLE_UNEXPORTED_SPRITE
+#define ZVL_ENABLE_UNEXPORTED_SPRITE 0
+#endif
 
 typedef struct {
     bool      symbols_resolved;
@@ -101,6 +110,6 @@ int  zvl_canvas_ensure_ticker(ZvlCanvas *cv, uintptr_t libobj_base, void (*tramp
 int  zvl_canvas_ensure_overlay(ZvlCanvas *cv);
 void zvl_canvas_set_visible(ZvlCanvas *cv, bool visible);
 void zvl_canvas_set_fast_cadence(ZvlCanvas *cv, bool fast);
-void zvl_canvas_blit_tile(ZvlCanvas *cv, const uint16_t *tile_rgba4444);
+bool zvl_canvas_blit_tile(ZvlCanvas *cv, const uint16_t *tile_rgba4444);
 void zvl_canvas_commit(ZvlCanvas *cv);
 void zvl_canvas_stop_ticker(ZvlCanvas *cv);

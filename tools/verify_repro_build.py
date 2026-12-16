@@ -47,6 +47,25 @@ SELF_BUILT_BINS = (
 )
 ELF_FILES = ("zvc_boot.elf", "libzvc_preload.so")
 
+PROFILES = {
+    "stable-release": (
+        [],
+        "src/zvc_boot/build/lcd-ui-icons-release/manual-install",
+    ),
+    "zoom-probe-203": (
+        ["--zoom-probe"],
+        "src/zvc_boot/build/lcd-ui-icons-release/zoom-probe-203/manual-install",
+    ),
+    "zoom-lever-203": (
+        ["--experimental-zoom-lever"],
+        "src/zvc_boot/build/lcd-ui-icons-release/zoom-lever-203/manual-install",
+    ),
+    "zoom-lever-203-diag": (
+        ["--experimental-zoom-lever", "--flight-diag"],
+        "src/zvc_boot/build/lcd-ui-icons-release/zoom-lever-203/flight-diag/manual-install",
+    ),
+}
+
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -58,13 +77,11 @@ def clean_build_dirs() -> None:
             shutil.rmtree(d)
 
 
-def run_build(flight_diag: bool) -> Path:
-    cmd = [sys.executable, "-B", str(ROOT / "tools/build_release.py")]
-    if flight_diag:
-        cmd.append("--flight-diag")
+def run_build(profile: str) -> Path:
+    flags, rel_out = PROFILES[profile]
+    cmd = [sys.executable, "-B", str(ROOT / "tools/build_release.py"), *flags]
     subprocess.run(cmd, cwd=ROOT, check=True)
-    base = ROOT / "src/zvc_boot/build/lcd-ui-icons-release"
-    return (base / "flight-diag/manual-install") if flight_diag else (base / "manual-install")
+    return ROOT / rel_out
 
 
 def collect_snapshot(install_dir: Path) -> dict:
@@ -80,11 +97,14 @@ def collect_snapshot(install_dir: Path) -> dict:
         if len(data) != meta["bytes"] or digest != meta["sha256"]:
             raise SystemExit(f"FAIL: manifest mismatch for {name}")
         files[name] = {"bytes": len(data), "sha256": digest}
-    return {
+    snap = {
         "generation": mf["generation"],
         "manifest_sha256": sha256_bytes(mf_bytes),
         "files": files,
     }
+    if "target_firmware" in mf:
+        snap["target_firmware"] = mf["target_firmware"]
+    return snap
 
 
 def scan_leaks(install_dir: Path) -> None:
@@ -95,23 +115,30 @@ def scan_leaks(install_dir: Path) -> None:
         for bad_sec in (".comment", ".ARM.attributes"):
             if bad_sec in sec:
                 raise SystemExit(f"FAIL: {elf_name} still contains host-dependent section {bad_sec}")
+    # Verify libzvc_preload.so NEVER exports Sony input interposition symbols.
+    dyn_syms = subprocess.check_output([readelf, "--dyn-syms", "-W", str(install_dir / "libzvc_preload.so")], text=True)
+    for forbidden in ("snd_InfraInputEvent_to_InputServant", "InputService"):
+        if forbidden in dyn_syms:
+            raise SystemExit(f"FAIL: libzvc_preload.so exports forbidden input symbol {forbidden}")
     for bin_name in SELF_BUILT_BINS:
-        data = (install_dir / bin_name).read_bytes()
+        path = install_dir / bin_name
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
         for needle in FORBIDDEN_BYTES:
             if needle in data:
                 raise SystemExit(f"FAIL: {bin_name} contains host-leak pattern {needle!r}")
 
 
-def verify_profile(flight_diag: bool, update_lock: bool) -> dict:
-    profile = "flight-diag" if flight_diag else "release"
+def verify_profile(profile: str, update_lock: bool) -> dict:
     print(f"\n=== Verifying reproducible build profile: {profile} ===")
     clean_build_dirs()
-    out1 = run_build(flight_diag)
+    out1 = run_build(profile)
     snap1 = collect_snapshot(out1)
     scan_leaks(out1)
 
     clean_build_dirs()
-    out2 = run_build(flight_diag)
+    out2 = run_build(profile)
     snap2 = collect_snapshot(out2)
     scan_leaks(out2)
 
@@ -140,8 +167,9 @@ def verify_profile(flight_diag: bool, update_lock: bool) -> dict:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--flight-diag", action="store_true", help="Verify --flight-diag build only")
-    p.add_argument("--all", action="store_true", help="Verify both release and --flight-diag builds")
+    p.add_argument("--profile", choices=tuple(PROFILES), default="zoom-probe-203",
+                   help="Single profile to verify (default: zoom-probe-203)")
+    p.add_argument("--all", action="store_true", help="Verify all profiles (stable + zoom probe/full/diag)")
     p.add_argument("--update-lock", action="store_true", help="Update tools/repro_hashes.json after verification")
     p.add_argument("--allow-other-gcc", action="store_true", help="Do not fail if GCC is not xPack 15.2.1")
     args = p.parse_args()
@@ -155,16 +183,19 @@ def main() -> None:
             f"(pass --allow-other-gcc to override)."
         )
 
-    profiles = [False, True] if args.all else [args.flight_diag]
+    targets = list(PROFILES) if args.all else [args.profile]
     results = {}
-    for fd in profiles:
-        key = "flight-diag" if fd else "release"
-        results[key] = verify_profile(fd, update_lock=args.update_lock)
+    for prof in targets:
+        results[prof] = verify_profile(prof, update_lock=args.update_lock)
 
     if args.update_lock:
-        lock = json.loads(LOCK_PATH.read_text(encoding="utf-8")) if LOCK_PATH.is_file() else {}
-        lock["toolchain"] = f"{EXPECTED_GCC_VENDOR} {EXPECTED_GCC_VERSION}-1.1"
-        lock.setdefault("profiles", {}).update(results)
+        lock = {
+            "toolchain": f"{EXPECTED_GCC_VENDOR} {EXPECTED_GCC_VERSION}-1.1",
+            "profiles": results if args.all else {
+                **(json.loads(LOCK_PATH.read_text(encoding="utf-8")).get("profiles", {}) if LOCK_PATH.is_file() else {}),
+                **results,
+            },
+        }
         LOCK_PATH.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8", newline="\n")
         print(f"Updated pinned cross-OS hashes in {LOCK_PATH}")
 

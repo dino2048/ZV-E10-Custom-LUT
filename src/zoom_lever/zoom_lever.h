@@ -50,9 +50,10 @@ typedef struct {
     uint8_t  w_func;
     uint8_t  t_func;
     uint8_t  dial_reverse;       /* 0: W=CCW/T=CW, 1: W=CW/T=CCW */
-    uint8_t  bk_written_mask;    /* bit 0: C4 written, bit 1: Focus Hold written */
-    uint8_t  bk_orig[ZVL_VSLOT_COUNT * 2]; /* [slot*2 + 0]=Still, [slot*2 + 1]=Movie */
-    uint32_t reserved[3];
+    uint8_t  bk_written_mask;    /* bit 0: C4 written, bit 1: Focus Hold written (reserved) */
+    uint8_t  bk_orig[ZVL_VSLOT_COUNT * 2];    /* [slot*2 + 0]=Still, [slot*2 + 1]=Movie */
+    uint8_t  bk_applied[ZVL_VSLOT_COUNT * 2]; /* Last values written by plugin (to detect user edits) */
+    uint32_t reserved[2];
     uint32_t crc32;
 } ZvlConfig;
 

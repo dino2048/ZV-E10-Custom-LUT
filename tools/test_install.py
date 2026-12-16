@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from camera_install import (
     BUNDLE, Camera, CameraError, DEVICE_DIR, DISABLED, FILES, LCD_ICONS, LCD_UI, LOCK, PRELOAD, PRELOAD_LINE,
-    ROOT, UnknownResult, md5, read_payloads,
+    ROOT, UnknownResult, ZOOM_LEVER, md5, read_payloads,
 )
 from install import install
 from uninstall import disable
@@ -37,8 +37,8 @@ class MemoryCamera:
         self.promotions = []
         self.locked = False
 
-    def check(self):
-        pass
+    def check(self, required_firmware=None):
+        self.checked_firmware = required_firmware
 
     def shell(self, cmd):
         self.commands.append(cmd)
@@ -380,6 +380,61 @@ class FastUploadTest(unittest.TestCase):
         self.assertEqual(camera.files[active], camera.bundled[BUNDLE])
         self.assertEqual(camera.files[stored], camera.bundled[BUNDLE])
         self.assertIn(b"old look", [v for k, v in camera.files.items() if k.endswith("/stored-pack.bin")])
+
+    def test_zoom_lever_payload_rejected_on_fw_202_before_any_writes(self):
+        class GateCamera(MemoryCamera):
+            check = Camera.check
+            def shell(self, cmd):
+                if cmd == "cat /version.txt":
+                    return "30110_05.2025031501"
+                return super().shell(cmd)
+
+        for backend in ("terminal", "jiritsu"):
+            cam = GateCamera()
+            cam.args = SimpleNamespace(toolkit_client=ROOT / "tools/install.py", session_dir=Path("unused"))
+            payloads = {**cam.bundled, ZOOM_LEVER: b"ZVZL_fixture"}
+            session = json.dumps({"state": "ready", "write_mode": True, "firmware": "2.02", "backend": backend})
+            with patch.object(Path, "read_text", return_value=session), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(ValueError):
+                    install(cam, payloads)
+            self.assertEqual(cam.commands, [])
+            self.assertEqual(cam.promotions, [])
+
+    def test_zoom_lever_zvzl_header_validation_in_read_payloads(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            mf = json.loads((ROOT / "prebuilt/manifest.json").read_text(encoding="utf-8"))
+            for name in mf["files"]:
+                (d / name).write_bytes((ROOT / "prebuilt" / name).read_bytes())
+
+            def write_zvzl(entries, code):
+                body = struct.pack("<7I", *entries) + code
+                blob = struct.pack("<4sIII", b"ZVZL", 1, len(body), zlib.crc32(body)) + body
+                (d / ZOOM_LEVER).write_bytes(blob)
+                mf_copy = json.loads(json.dumps(mf))
+                mf_copy["files"][ZOOM_LEVER] = {"bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest()}
+                mf_copy["target_firmware"] = "2.03"
+                (d / "manifest.json").write_text(json.dumps(mf_copy), encoding="utf-8")
+
+            # Valid minimal ZVZL (6 Thumb entries at 1, state slot at 4 zeroed)
+            write_zvzl((1, 1, 1, 1, 1, 1, 4), b"\x00\xbf\x00\xbf" + b"\x00\x00\x00\x00")
+            loaded = read_payloads(d)
+            self.assertIn(ZOOM_LEVER, loaded)
+
+            # Non-Thumb entry rejected
+            write_zvzl((0, 1, 1, 1, 1, 1, 4), b"\x00\xbf\x00\xbf" + b"\x00\x00\x00\x00")
+            with self.assertRaises(ValueError):
+                read_payloads(d)
+
+            # Overflow/unaligned state slot rejected
+            write_zvzl((1, 1, 1, 1, 1, 1, 0xFFFFFFFD), b"\x00\xbf\x00\xbf" + b"\x00\x00\x00\x00")
+            with self.assertRaises(ValueError):
+                read_payloads(d)
+
+            # Non-zero state slot rejected
+            write_zvzl((1, 1, 1, 1, 1, 1, 4), b"\x00\xbf\x00\xbf" + b"\x01\x00\x00\x00")
+            with self.assertRaises(ValueError):
+                read_payloads(d)
 
 
 if __name__ == "__main__":

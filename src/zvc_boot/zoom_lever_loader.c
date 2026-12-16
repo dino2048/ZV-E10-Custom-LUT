@@ -1,5 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Freestanding loader + zero-libdl LD_PRELOAD input shims for zvc_zoom_lever.bin. */
+/* Freestanding host loader for zvc_zoom_lever.bin (FW 2.03 only).
+ *
+ * Security invariants (Plan B):
+ * 1. Exports ZERO Sony input symbols in libzvc_preload.so .dynsym so zvc.disable,
+ *    boot.guard, default-off mode, FW 2.02, and non-im.elf processes are 100% isolated.
+ * 2. Browsing the Tab 7 menu NEVER loads zvc_zoom_lever.bin or touches WidgetSystem.
+ * 3. Every module load enforces: /version.txt == 30110_06.2026060501, absence of
+ *    zoom_lever.disable & zoom_lever.guard (only -ENOENT passes), durable guard
+ *    creation (open+write+fsync+close+sync_dir), and strict ZVZL header/bounds/EOF checks.
+ */
 #ifdef ZVC_ZOOM_LEVER
 #include "zoom_lever_loader.h"
 #include "pack_store.h"
@@ -16,6 +25,8 @@ extern uint32_t zvc_find_so_base(const char *needle, uint32_t nlen);
 #define ZL_BIN_PATH     ZVC_SETTINGS "/zvc_zoom_lever.bin"
 #define ZL_DISABLE_PATH ZVC_SETTINGS "/zoom_lever.disable"
 #define ZL_GUARD_PATH   ZVC_SETTINGS "/zoom_lever.guard"
+#define ZL_FW203_VER    "30110_06.2026060501"
+#define ZL_FW203_LEN    19u
 
 __attribute__((used)) ZvlBridge zvc_zoom_bridge;
 
@@ -23,175 +34,86 @@ static ZvlConfig zl_cfg;
 static int       zl_cfg_loaded;
 static void     *zl_code;
 static int     (*zl_fn_apply_cfg)(const ZvlConfig *, ZvlConfig *);
-static const char *(*zl_fn_func_name)(uint32_t, int);
 static uint32_t  zl_entry_snd, zl_entry_cb, zl_entry_create;
 static uint8_t   zl_state_buf[ZVL_STATE_BYTES] __attribute__((aligned(8)));
-static uint32_t  zl_libobj_cache;
+static int       zl_fw_checked;
+static int       zl_is_203;
 
-/* ---- Minimal freestanding ARM32 ELF symbol resolver (zero libdl) -------- */
+/* ---- Runtime FW 2.03 check & strict guard/disable helpers --------------- */
 
-typedef struct {
-    uint8_t  e_ident[16];
-    uint16_t e_type, e_machine;
-    uint32_t e_version, e_entry, e_phoff, e_shoff, e_flags;
-    uint16_t e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx;
-} Elf32Ehdr;
-
-typedef struct {
-    uint32_t p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align;
-} Elf32Phdr;
-
-typedef struct { int32_t d_tag; uint32_t d_val; } Elf32Dyn;
-typedef struct { uint32_t st_name, st_value, st_size; uint8_t st_info, st_other; uint16_t st_shndx; } Elf32Sym;
-
-ZL_THUMB static int streq(const char *a, const char *b)
+ZL_THUMB static int is_fw_203(void)
 {
-    while (*a && *a == *b) { ++a; ++b; }
-    return *a == *b;
-}
-
-ZL_THUMB static uint32_t umod32(uint32_t a, uint32_t b)
-{
-    uint32_t d = b, shift = 0;
-    while ((d & 0x80000000u) == 0u && (d << 1) <= a) { d <<= 1; ++shift; }
-    for (;;) {
-        if (a >= d) a -= d;
-        if (!shift) return a;
-        d >>= 1;
-        --shift;
-    }
-}
-
-ZL_THUMB static uintptr_t elf_lookup(uintptr_t base, const char *name)
-{
-    if (!base) return 0u;
-    const Elf32Ehdr *eh = (const Elf32Ehdr *)base;
-    if (eh->e_ident[0] != 0x7fu || eh->e_ident[1] != 'E' || eh->e_ident[2] != 'L' || eh->e_ident[3] != 'F')
-        return 0u;
-    const Elf32Phdr *ph = (const Elf32Phdr *)(base + eh->e_phoff);
-    uintptr_t bias = base;
-    const Elf32Dyn *dyn = 0;
-    for (uint16_t i = 0; i < eh->e_phnum; ++i) {
-        if (ph[i].p_type == 1u && bias == base) bias = base - ph[i].p_vaddr;
-        else if (ph[i].p_type == 2u) dyn = (const Elf32Dyn *)(bias + ph[i].p_vaddr);
-    }
-    if (!dyn) return 0u;
-    const Elf32Sym *syms = 0;
-    const char *strs = 0;
-    const uint32_t *ht = 0;
-    const uint32_t *gt = 0;
-    for (const Elf32Dyn *d = dyn; d->d_tag; ++d) {
-        uintptr_t p = (d->d_val < bias) ? (bias + d->d_val) : (uintptr_t)d->d_val;
-        if (d->d_tag == 6) syms = (const Elf32Sym *)p;
-        else if (d->d_tag == 5) strs = (const char *)p;
-        else if (d->d_tag == 4) ht = (const uint32_t *)p;
-        else if (d->d_tag == (int32_t)0x6ffffef5) gt = (const uint32_t *)p;
-    }
-    if (!syms || !strs) return 0u;
-    if (ht && ht[0] && ht[1]) {
-        uint32_t h = 0u, g;
-        for (const char *s = name; *s; ++s) {
-            h = (h << 4) + (uint8_t)*s;
-            g = h & 0xf0000000u;
-            if (g) h ^= g >> 24;
-            h &= ~g;
-        }
-        uint32_t idx = ht[2 + umod32(h, ht[0])];
-        const uint32_t *chains = &ht[2 + ht[0]];
-        for (uint32_t n = 0; idx && idx < ht[1] && n < ht[1]; ++n, idx = chains[idx]) {
-            const Elf32Sym *s = &syms[idx];
-            if (s->st_shndx && s->st_value && streq(strs + s->st_name, name))
-                return bias + s->st_value;
+    if (zl_fw_checked) return zl_is_203;
+    zl_fw_checked = 1;
+    uint8_t buf[32];
+    int n = zvc_read_all(PACK_CALL(5, "/version.txt", O_NOFOLLOW | O_NONBLOCK, 0), buf, sizeof(buf));
+    if (n >= (int)ZL_FW203_LEN && zvc_bytes_equal(buf, ZL_FW203_VER, ZL_FW203_LEN)) {
+        if (n == (int)ZL_FW203_LEN || buf[ZL_FW203_LEN] == '\n' ||
+            buf[ZL_FW203_LEN] == '\r' || buf[ZL_FW203_LEN] == '\0') {
+            zl_is_203 = 1;
         }
     }
-    if (gt && gt[0] && gt[2]) {
-        uint32_t h = 5381u;
-        for (const char *s = name; *s; ++s) h = (h << 5) + h + (uint8_t)*s;
-        const uint32_t *buckets = &gt[4 + gt[2]];
-        const uint32_t *chains = &buckets[gt[0]];
-        uint32_t idx = buckets[umod32(h, gt[0])];
-        if (idx >= gt[1]) {
-            for (uint32_t n = 0; n < 65536u; ++n, ++idx) {
-                uint32_t ch = chains[idx - gt[1]];
-                if ((ch | 1u) == (h | 1u)) {
-                    const Elf32Sym *s = &syms[idx];
-                    if (s->st_shndx && s->st_value && streq(strs + s->st_name, name))
-                        return bias + s->st_value;
-                }
-                if (ch & 1u) break;
-            }
-        }
+    return zl_is_203;
+}
+
+/* Returns 0 ONLY when path is definitively absent (-ENOENT == -2).
+ * Returns 1 if file exists, -1 on any indeterminate error (blocks load). */
+ZL_THUMB static int check_absent_strict(const char *path)
+{
+    long fd = PACK_CALL(5, path, O_NOFOLLOW | O_NONBLOCK, 0);
+    if (fd >= 0) {
+        PACK_CALL(6, fd, 0, 0);
+        return 1;
     }
-    return 0u;
+    return (fd == -2) ? 0 : -1;
 }
 
-ZL_THUMB static uintptr_t resolve_libobj_sym(uintptr_t *slot, const char *name)
+ZL_THUMB static int arm_guard_strict(void)
 {
-    uintptr_t fn = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
-    if (fn) return fn;
-    uint32_t base = zvc_ui_binding.libobj_base;
-    if (!base) base = __atomic_load_n(&zl_libobj_cache, __ATOMIC_ACQUIRE);
-    if (!base) {
-        base = zvc_find_so_base("libObj.so", 9u);
-        if (base) __atomic_store_n(&zl_libobj_cache, base, __ATOMIC_RELEASE);
+    long fd = PACK_CALL(5, ZL_GUARD_PATH, 1 | 0x40 | 0x200 | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    long w = PACK_CALL(4, fd, "1\n", 2);
+    long s = PACK_CALL(118, fd, 0, 0);
+    long c = PACK_CALL(6, fd, 0, 0);
+    int ds = zvc_sync_directory(ZVC_SETTINGS);
+    return (w == 2 && s == 0 && c == 0 && ds == 0) ? 0 : -1;
+}
+
+/* ---- Read-only menu names (never loads module or touches WidgetSystem) -- */
+
+ZL_THUMB const char *zvc_zoom_lever_func_name(uint8_t func, int lang)
+{
+    int cn = (lang == 7 || lang == 8);
+    switch (func) {
+    case ZVL_FUNC_STOCK:           return cn ? "原厂默认(变焦)" : "Stock (Zoom)";
+    case ZVL_FUNC_MODE_DIAL:       return cn ? "虚拟模式拨盘"   : "Virtual Mode Dial";
+    case ZVL_FUNC_DISABLE:         return cn ? "禁用变焦拨杆"   : "Disable Lever";
+    case ZVL_FUNC_EXP_FOCUS:       return cn ? "放大对焦"       : "Focus Magnifier";
+    case ZVL_FUNC_WB:              return cn ? "白平衡"         : "White Balance";
+    case ZVL_FUNC_AEL:             return cn ? "AE锁定"         : "AEL Toggle";
+    case ZVL_FUNC_AF_MF:           return cn ? "AF/MF切换"      : "AF/MF Toggle";
+    case ZVL_FUNC_PEAKING:         return cn ? "峰值"           : "Peaking";
+    case ZVL_FUNC_ZEBRA:           return cn ? "斑马纹"         : "Zebra";
+    case ZVL_FUNC_ISO:             return cn ? "ISO感光度"      : "ISO";
+    case ZVL_FUNC_EXP_COMP:        return cn ? "曝光补偿"       : "Exposure Comp";
+    case ZVL_FUNC_METERING:        return cn ? "测光模式"       : "Metering Mode";
+    case ZVL_FUNC_DRIVE_MODE:      return cn ? "驱动模式"       : "Drive Mode";
+    case ZVL_FUNC_CREATIVE_STYLE:  return cn ? "创意风格"       : "Creative Style";
+    case ZVL_FUNC_PICTURE_PROFILE: return cn ? "图像配置文件"   : "Picture Profile";
+    case ZVL_FUNC_FOCUS_MODE:      return cn ? "对焦模式"       : "Focus Mode";
+    case ZVL_FUNC_FOCUS_AREA:      return cn ? "对焦区域"       : "Focus Area";
+    case ZVL_FUNC_FACE_DETECT:     return cn ? "人脸检测"       : "Face Detect";
+    case ZVL_FUNC_LOCK_ON_AF:      return cn ? "对象跟踪"       : "Lock-on AF";
+    case 100u:                     return cn ? "W 端: "         : "W: ";
+    case 101u:                     return cn ? "T 端: "         : "T: ";
+    case 102u:                     return cn ? "拨盘转向: "     : "Dial Dir: ";
+    case 103u:                     return cn ? "默认(W逆/T顺)"  : "Normal (W-/T+)";
+    case 104u:                     return cn ? "反转(W顺/T逆)"  : "Rev (W+/T-)";
+    default:                       return "--";
     }
-    if (!base) return 0u;
-    fn = elf_lookup(base, name);
-    if (fn) __atomic_store_n(slot, fn, __ATOMIC_RELEASE);
-    return fn;
 }
 
-/* ---- Exported LD_PRELOAD shims (zero overhead when bridge is dormant) --- */
-
-ZL_THUMB __attribute__((visibility("default")))
-int snd_InfraInputEvent_to_InputServant(ZvlInfraEvent *ev)
-{
-    static uintptr_t real_slot;
-    int (*real_fn)(ZvlInfraEvent *) = (int (*)(ZvlInfraEvent *))
-        resolve_libobj_sym(&real_slot, "snd_InfraInputEvent_to_InputServant");
-    uint32_t hook = __atomic_load_n(&zvc_zoom_bridge.on_snd, __ATOMIC_ACQUIRE);
-    if (hook) return ((int (*)(int (*)(ZvlInfraEvent *), ZvlInfraEvent *))(uintptr_t)hook)(real_fn, ev);
-    return real_fn ? real_fn(ev) : 0;
-}
-
-ZL_THUMB static int cb_shim(uintptr_t *slot, const char *sym, int dev, ZvlInfraEvent *ev)
-{
-    int (*real_fn)(int, ZvlInfraEvent *) = (int (*)(int, ZvlInfraEvent *))
-        resolve_libobj_sym(slot, sym);
-    uint32_t hook = __atomic_load_n(&zvc_zoom_bridge.on_cb, __ATOMIC_ACQUIRE);
-    if (hook) return ((int (*)(int (*)(int, ZvlInfraEvent *), int, ZvlInfraEvent *))(uintptr_t)hook)(real_fn, dev, ev);
-    return real_fn ? real_fn(dev, ev) : 0;
-}
-
-#define DEF_CB_SHIM(sym) \
-ZL_THUMB __attribute__((visibility("default"))) \
-int sym(int dev, ZvlInfraEvent *ev) { \
-    static uintptr_t s; \
-    return cb_shim(&s, #sym, dev, ev); \
-}
-
-DEF_CB_SHIM(_ZN12InputService14callback_panelEiP16_InfraInputEvent)
-DEF_CB_SHIM(_ZN12InputService15callback_directEiP16_InfraInputEvent)
-DEF_CB_SHIM(_ZN12InputService16callback_convertEiP16_InfraInputEvent)
-DEF_CB_SHIM(_ZN12InputService53callback_direct_not_user_operation_and_not_reload_mssEiP16_InfraInputEvent)
-DEF_CB_SHIM(_ZN12InputService20callback_convert_capEiP16_InfraInputEvent)
-DEF_CB_SHIM(_ZN12InputService26callback_convert_focus_magEiP16_InfraInputEvent)
-
-ZL_THUMB __attribute__((visibility("default")))
-void *_ZN12InputService11createEventEmh(void *self, unsigned long ev_id, unsigned char flag)
-{
-    static uintptr_t real_slot;
-    void *(*real_fn)(void *, unsigned long, unsigned char) =
-        (void *(*)(void *, unsigned long, unsigned char))
-        resolve_libobj_sym(&real_slot, "_ZN12InputService11createEventEmh");
-    uint32_t hook = __atomic_load_n(&zvc_zoom_bridge.on_create, __ATOMIC_ACQUIRE);
-    if (hook)
-        return ((void *(*)(void *(*)(void *, unsigned long, unsigned char), void *, unsigned long, unsigned char))
-                (uintptr_t)hook)(real_fn, self, ev_id, flag);
-    return real_fn ? real_fn(self, ev_id, flag) : 0;
-}
-
-/* ---- Config persistence & module hot-loader ----------------------------- */
+/* ---- Config persistence & strict module loader -------------------------- */
 
 ZL_THUMB static int save_cfg_disk(const ZvlConfig *in)
 {
@@ -201,7 +123,8 @@ ZL_THUMB static int save_cfg_disk(const ZvlConfig *in)
     c.crc32 = zvc_crc32(&c, (uint32_t)(sizeof(c) - sizeof(c.crc32)));
     if (zvc_replace_file(ZL_CFG_PATH, ZL_CFG_PATH ".tmp", &c, (u32)sizeof(c)))
         return -1;
-    (void)zvc_sync_directory(ZVC_SETTINGS);
+    if (zvc_sync_directory(ZVC_SETTINGS) != 0)
+        return -1;
     zl_cfg = c;
     zl_cfg_loaded = 1;
     return 0;
@@ -225,30 +148,19 @@ ZL_THUMB static void load_cfg_once(void)
     zl_cfg.version = ZVL_CFG_VERSION;
 }
 
-ZL_THUMB static int file_exists(const char *path)
+ZL_THUMB static int entry_valid(uint32_t entry, uint32_t code_size)
 {
-    long fd = PACK_CALL(5, path, O_NOFOLLOW | O_NONBLOCK, 0);
-    if (fd >= 0) { PACK_CALL(6, fd, 0, 0); return 1; }
-    return 0;
+    return (entry & 1u) != 0u && (entry & ~1u) < code_size;
 }
 
-ZL_THUMB static void arm_guard(void)
-{
-    long fd = PACK_CALL(5, ZL_GUARD_PATH, 1 | 0x40 | 0x200 | O_NOFOLLOW, 0600);
-    if (fd >= 0) {
-        PACK_CALL(4, fd, "1\n", 2);
-        PACK_CALL(118, fd, 0, 0);
-        PACK_CALL(6, fd, 0, 0);
-        (void)zvc_sync_directory(ZVC_SETTINGS);
-    }
-}
-
-ZL_THUMB static int load_zoom_module(int check_guard)
+ZL_THUMB static int load_zoom_module(void)
 {
     if (zl_code) return 1;
     if (!zvc_ui_binding.libobj_base || !zvc_ui_binding.view_base) return 0;
-    if (file_exists(ZL_DISABLE_PATH)) return 0;
-    if (check_guard && file_exists(ZL_GUARD_PATH)) return 0;
+    if (!is_fw_203()) return 0;
+    if (check_absent_strict(ZL_DISABLE_PATH) != 0) return 0;
+    if (check_absent_strict(ZL_GUARD_PATH) != 0) return 0;
+
     long fd = PACK_CALL(5, ZL_BIN_PATH, O_NOFOLLOW | O_NONBLOCK, 0);
     if (fd < 0) return 0;
 
@@ -267,22 +179,34 @@ ZL_THUMB static int load_zoom_module(int check_guard)
     }
     uint8_t *code = (uint8_t *)(uintptr_t)mapping;
     int ok = zvc_read_exact(fd, code, code_size);
+    /* Verify exact EOF (no trailing unauthenticated bytes) */
+    uint8_t extra = 0;
+    long trailing = ok ? PACK_CALL(3, fd, &extra, 1) : -1;
     PACK_CALL(6, fd, 0, 0);
 
     uint32_t crc = zvc_crc32(&hdr.entry_init, 28u);
     crc = zvc_crc32_extend(crc, code, code_size);
 
-    if (!ok || crc != hdr.crc ||
-        hdr.entry_init >= code_size || hdr.entry_config >= code_size ||
-        hdr.entry_snd >= code_size || hdr.entry_cb >= code_size ||
-        hdr.entry_create >= code_size || hdr.entry_func_name >= code_size ||
-        hdr.slot_state + 4u > code_size) {
+    if (!ok || trailing != 0 || crc != hdr.crc || code_size < 4u ||
+        !entry_valid(hdr.entry_init, code_size) ||
+        !entry_valid(hdr.entry_config, code_size) ||
+        !entry_valid(hdr.entry_snd, code_size) ||
+        !entry_valid(hdr.entry_cb, code_size) ||
+        !entry_valid(hdr.entry_create, code_size) ||
+        !entry_valid(hdr.entry_func_name, code_size) ||
+        (hdr.slot_state & 3u) != 0u || hdr.slot_state > code_size - 4u ||
+        *(const uint32_t *)(code + hdr.slot_state) != 0u) {
         PACK_CALL(91, code, code_size, 0);
         return 0;
     }
 
     *(uint32_t *)(code + hdr.slot_state) = (uint32_t)(uintptr_t)zl_state_buf;
     if (PACK_CALL(125, code, code_size, 5) || PACK_CALL(0x0f0002, code, code + code_size, 0)) {
+        PACK_CALL(91, code, code_size, 0);
+        return 0;
+    }
+
+    if (arm_guard_strict() != 0) {
         PACK_CALL(91, code, code_size, 0);
         return 0;
     }
@@ -297,7 +221,6 @@ ZL_THUMB static int load_zoom_module(int check_guard)
     host.state_bytes    = (uint32_t)sizeof(zl_state_buf);
     host.save_config    = save_cfg_disk;
 
-    arm_guard();
     int (*init_fn)(const ZvlHost *, const ZvlConfig *) =
         (int (*)(const ZvlHost *, const ZvlConfig *))(uintptr_t)(code + hdr.entry_init);
     if (init_fn(&host, &zl_cfg) != 1) {
@@ -307,22 +230,18 @@ ZL_THUMB static int load_zoom_module(int check_guard)
 
     zl_code         = code;
     zl_fn_apply_cfg = (int (*)(const ZvlConfig *, ZvlConfig *))(uintptr_t)(code + hdr.entry_config);
-    zl_fn_func_name = (const char *(*)(uint32_t, int))(uintptr_t)(code + hdr.entry_func_name);
     zl_entry_snd    = (uint32_t)(uintptr_t)(code + hdr.entry_snd);
     zl_entry_cb     = (uint32_t)(uintptr_t)(code + hdr.entry_cb);
     zl_entry_create = (uint32_t)(uintptr_t)(code + hdr.entry_create);
     return 1;
 }
 
-ZL_THUMB const char *zvc_zoom_lever_func_name(uint8_t func, int lang)
-{
-    if (!zl_fn_func_name) (void)load_zoom_module(0);
-    return zl_fn_func_name ? zl_fn_func_name(func, lang) : "--";
-}
-
 ZL_THUMB static void publish_zoom_hooks(int enable)
 {
-    if (enable) {
+#ifdef ZVC_ZOOM_PROBE
+    (void)enable;
+#else
+    if (enable && zl_code) {
         __atomic_store_n(&zvc_zoom_bridge.on_snd,    zl_entry_snd,    __ATOMIC_RELEASE);
         __atomic_store_n(&zvc_zoom_bridge.on_cb,     zl_entry_cb,     __ATOMIC_RELEASE);
         __atomic_store_n(&zvc_zoom_bridge.on_create, zl_entry_create, __ATOMIC_RELEASE);
@@ -332,6 +251,7 @@ ZL_THUMB static void publish_zoom_hooks(int enable)
         __atomic_store_n(&zvc_zoom_bridge.on_cb,     0u, __ATOMIC_RELEASE);
         __atomic_store_n(&zvc_zoom_bridge.on_create, 0u, __ATOMIC_RELEASE);
     }
+#endif
 }
 
 ZL_THUMB static int zoom_active(const ZvlConfig *c)
@@ -341,11 +261,19 @@ ZL_THUMB static int zoom_active(const ZvlConfig *c)
 
 ZL_THUMB void zvc_zoom_lever_on_boot(void)
 {
+    if (!is_fw_203()) return;
+#ifdef ZVC_ZOOM_PROBE
+    /* Phase 1 read-only diagnostic probe: runs once on boot, zero hooks, zero writes. */
+    load_cfg_once();
+    (void)load_zoom_module();
+    return;
+#else
     load_cfg_once();
     if (!zoom_active(&zl_cfg) && !zl_cfg.bk_written_mask)
         return;
-    if (load_zoom_module(1))
+    if (load_zoom_module())
         publish_zoom_hooks(zoom_active(&zl_cfg));
+#endif
 }
 
 ZL_THUMB const ZvlConfig *zvc_zoom_lever_config(void)
@@ -356,14 +284,43 @@ ZL_THUMB const ZvlConfig *zvc_zoom_lever_config(void)
 
 ZL_THUMB static int commit_zoom_cfg(ZvlConfig next)
 {
+#ifdef ZVC_ZOOM_PROBE
+    (void)next;
+    return -1;
+#else
+    if (!is_fw_203()) return -1;
+    ZvlConfig prev = zl_cfg;
     if (zoom_active(&next) || next.bk_written_mask || zl_code) {
-        if (!load_zoom_module(0)) return -1;
+        if (!load_zoom_module() || !zl_fn_apply_cfg) return -1;
         ZvlConfig updated = next;
-        if (zl_fn_apply_cfg && zl_fn_apply_cfg(&next, &updated) == 0)
-            next = updated;
-        publish_zoom_hooks(zoom_active(&next));
+        int rc = zl_fn_apply_cfg(&next, &updated);
+        if (rc != 0) {
+            /* If recovery mask changed during partial rollback, persist it without publishing hooks. */
+            if (updated.bk_written_mask != prev.bk_written_mask ||
+                updated.bk_orig[0] != prev.bk_orig[0] || updated.bk_orig[1] != prev.bk_orig[1]) {
+                ZvlConfig recover = prev;
+                recover.bk_written_mask = updated.bk_written_mask;
+                for (uint32_t i = 0; i < sizeof(recover.bk_orig); ++i)
+                    recover.bk_orig[i] = updated.bk_orig[i];
+                for (uint32_t i = 0; i < sizeof(recover.bk_applied); ++i)
+                    recover.bk_applied[i] = updated.bk_applied[i];
+                (void)save_cfg_disk(&recover);
+            }
+            return -1;
+        }
+        next = updated;
     }
-    return save_cfg_disk(&next);
+    if (save_cfg_disk(&next) != 0) {
+        if (zl_fn_apply_cfg) {
+            ZvlConfig dummy = prev;
+            (void)zl_fn_apply_cfg(&prev, &dummy);
+        }
+        publish_zoom_hooks(zoom_active(&prev));
+        return -1;
+    }
+    publish_zoom_hooks(zoom_active(&next));
+    return 0;
+#endif
 }
 
 ZL_THUMB int zvc_zoom_lever_set_func(int is_w, uint8_t func)

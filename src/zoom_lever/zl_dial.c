@@ -96,6 +96,8 @@ static void hide(ZvlDial *dial)
 {
     dial->phase = ZVL_DIAL_HIDDEN;
     dial->candidate = ZVL_DIAL_MODE_UNKNOWN;
+    dial->start_mode = ZVL_DIAL_MODE_UNKNOWN;
+    dial->presented_in_gesture = false;
     stop_motion(dial);
     dial->snapping = false;
     dial->released = false;
@@ -123,6 +125,7 @@ void zvl_dial_init(ZvlDial *dial)
     for (unsigned i = 0; i < sizeof(*dial); ++i)
         ((uint8_t *)dial)[i] = 0;
     dial->actual = ZVL_DIAL_MODE_UNKNOWN;
+    dial->start_mode = ZVL_DIAL_MODE_UNKNOWN;
     dial->candidate = ZVL_DIAL_MODE_UNKNOWN;
     dial->apply_timeout_ms = ZVL_DIAL_TIMEOUT_MS;
     dial->late_mode = ZVL_DIAL_MODE_UNKNOWN;
@@ -314,7 +317,7 @@ static void step_detent(ZvlDial *dial, int direction, uint64_t now_ms)
 
 static bool begin_selection(ZvlDial *dial, const ZvlDialBackend *backend, uint64_t now_ms)
 {
-    if (!read_actual(dial, backend) || !dial->writable) {
+    if (!read_actual(dial, backend) || !dial->exact || !dial->writable) {
         hide(dial);
         return false;
     }
@@ -322,6 +325,8 @@ static bool begin_selection(ZvlDial *dial, const ZvlDialBackend *backend, uint64
         dial->phase = ZVL_DIAL_SELECTING;
         dial->snapping = false;
         dial->late_mode = ZVL_DIAL_MODE_UNKNOWN;
+        dial->start_mode = dial->actual;
+        dial->presented_in_gesture = false;
         dial->candidate = dial->actual;
         dial->rotation_target_mdeg = (int32_t)dial->actual * ZVL_DIAL_STEP_MDEG;
         dial->rotation_from_mdeg = dial->rotation_target_mdeg;
@@ -383,6 +388,8 @@ bool zvl_dial_rocker(ZvlDial *dial, int direction, const ZvlDialBackend *backend
 
 void zvl_dial_note_presented(ZvlDial *dial, int32_t angle_mdeg, uint64_t at_ms)
 {
+    if (dial->phase == ZVL_DIAL_SELECTING)
+        dial->presented_in_gesture = true;
     if (dial->moving && dial->lever_level[dial->repeat_direction > 0] == ROCKER_LEVEL &&
         (!dial->presented[0].at_ms || angle_mdeg != dial->presented[0].angle_mdeg)) {
         dial->presented[1] = dial->presented[0];
@@ -431,14 +438,24 @@ bool zvl_dial_confirm(ZvlDial *dial, const ZvlDialBackend *backend,
 {
     if (dial->phase != ZVL_DIAL_SELECTING || !request)
         return false;
-    const bool was_moving = dial->moving;
-    if (was_moving)
-        snap_motion(dial, now_ms);
-    if (!read_actual(dial, backend)) {
+    /* Never commit a mode change if the dial overlay was never visibly presented. */
+    if (!dial->presented_in_gesture) {
         hide(dial);
         return false;
     }
-    if (dial->candidate == dial->actual && dial->exact) {
+    const bool was_moving = dial->moving;
+    if (was_moving)
+        snap_motion(dial, now_ms);
+    if (!read_actual(dial, backend) || !dial->exact) {
+        hide(dial);
+        return false;
+    }
+    /* If the camera mode changed externally while selecting/settling, respect the external change. */
+    if (dial->start_mode < ZVL_DIAL_MODE_COUNT && dial->actual != dial->start_mode) {
+        hide(dial);
+        return false;
+    }
+    if (dial->candidate == dial->actual || dial->candidate == dial->start_mode) {
         if (was_moving) {
             stop_motion(dial);
             dial->released = true;

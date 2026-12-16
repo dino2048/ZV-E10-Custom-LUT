@@ -178,7 +178,11 @@ bool zvl_dial_driver_read(ZvlDialDriver *drv, ZvlDialReading *reading)
         exact = category != ZVL_DIAL_CATEGORY_SQ &&
                 scene_matches(&drv->scenes[active], raw, drv->last_pp);
     }
-    if (!exact) ++drv->unknown_raw_reads;
+    if (!exact) {
+        /* Refuse to guess or map unrecognized camera modes (e.g. Scene Selection) to AUTO. */
+        ++drv->unknown_raw_reads;
+        return false;
+    }
 
     ZvlDialMode preferred = drv->pending_valid &&
                             zvl_dial_request_is_current(&drv->dial, &drv->pending)

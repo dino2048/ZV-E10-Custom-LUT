@@ -38,6 +38,9 @@ SUPPORTED_SESSIONS = {
     ("jiritsu", "2.02"): "30110_05.2025031501",
     ("jiritsu", "2.03"): "30110_06.2026060501",
 }
+SUPPORTED_SESSIONS_203 = {
+    ("jiritsu", "2.03"): "30110_06.2026060501",
+}
 quote = shlex.quote
 
 
@@ -58,19 +61,45 @@ def read_payloads(directory):
         if entries[name] != actual:
             raise ValueError(f"payload SHA-256 or length mismatch: {name}")
         if name in OPTIONAL_IMAGES:
-            limit = 98344 if name == ZOOM_LEVER else (32768 if name == LCD_ICONS else 16400)
-            if not 20 <= len(data) <= limit:
-                raise ValueError(f"invalid LCD module size: {name}")
+            limit = 98348 if name == ZOOM_LEVER else (32768 if name == LCD_ICONS else 16400)
+            min_size = 48 if name == ZOOM_LEVER else 20
+            if not min_size <= len(data) <= limit:
+                raise ValueError(f"invalid module size: {name}")
             magic, abi, size, crc = struct.unpack_from("<4sIII", data)
             expected_magic, supported_abis = OPTIONAL_IMAGES[name]
             if (magic != expected_magic or abi not in supported_abis or
                     size != len(data) - 16 or crc != zlib.crc32(data[16:])):
-                raise ValueError(f"invalid LCD module header or CRC: {name}")
+                raise ValueError(f"invalid module header or CRC: {name}")
+            if name == ZOOM_LEVER:
+                code_size = size - 28
+                if code_size < 4:
+                    raise ValueError(f"invalid zoom lever code size: {name}")
+                entries_tbl = struct.unpack_from("<7I", data, 16)
+                slot_state = entries_tbl[6]
+                if any((e & 1) == 0 or (e & ~1) >= code_size for e in entries_tbl[:6]):
+                    raise ValueError(f"invalid zoom lever entry table: {name}")
+                if (slot_state & 3) != 0 or slot_state > code_size - 4:
+                    raise ValueError(f"invalid zoom lever state slot: {name}")
+                if data[44 + slot_state:44 + slot_state + 4] != b"\x00\x00\x00\x00":
+                    raise ValueError(f"zoom lever state slot must be zeroed: {name}")
         payloads[name] = data
     generation = hashlib.sha256(b"".join(payloads[n] for n in COMPANIONS)).hexdigest()[:24]
     if manifest["generation"] != generation:
         raise ValueError("manifest generation does not match the payloads")
     return payloads
+
+
+def payload_required_firmware(payloads, directory=None):
+    """Return '2.03' when the payload set or its manifest targets FW 2.03 only."""
+    if ZOOM_LEVER in payloads:
+        return "2.03"
+    if directory is not None:
+        mf_path = Path(directory) / "manifest.json"
+        if mf_path.is_file():
+            mf = json.loads(mf_path.read_text(encoding="utf-8"))
+            if mf.get("target_firmware") == "2.03":
+                return "2.03"
+    return None
 
 
 def parser(description):
@@ -111,12 +140,15 @@ class Camera:
     def __init__(self, args):
         self.args = args
 
-    def check(self):
+    def check(self, required_firmware=None):
         if not self.args.toolkit_client.is_file():
             raise ValueError("toolkit client does not exist")
         state = json.loads((self.args.session_dir / "state.json").read_text(encoding="utf-8"))
-        expected_version = SUPPORTED_SESSIONS.get((state.get("backend"), state.get("firmware")))
+        sessions = SUPPORTED_SESSIONS_203 if required_firmware == "2.03" else SUPPORTED_SESSIONS
+        expected_version = sessions.get((state.get("backend"), state.get("firmware")))
         if state.get("state") != "ready" or state.get("write_mode") is not True or expected_version is None:
+            if required_firmware == "2.03":
+                raise ValueError("experimental zoom lever payloads require a ready, writable ZV-E10 2.03 (jiritsu) session")
             raise ValueError("a ready, writable ZV-E10 2.02 (terminal) or 2.03 (jiritsu) session is required")
         for _ in range(2):
             if self.shell("cat /version.txt") != expected_version:

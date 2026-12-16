@@ -8,12 +8,16 @@ from secrets import token_hex
 
 from camera_install import (
     BUNDLE, Camera, CameraError, DEVICE_DIR, DISABLED, FILES, OPTIONAL_IMAGES, PRELOAD, PRELOAD_LINE,
-    ROOT, UnknownResult, maintenance_lock, md5, parser, quote, read_payloads,
+    ROOT, UnknownResult, ZOOM_LEVER, maintenance_lock, md5, parser, payload_required_firmware, quote, read_payloads,
 )
 
 
-def install(camera, payloads, replace_bundle=False, skip_preload=False):
-    camera.check()
+def install(camera, payloads, replace_bundle=False, skip_preload=False, required_firmware=None):
+    req_fw = required_firmware or ("2.03" if ZOOM_LEVER in payloads else None)
+    if req_fw is not None:
+        camera.check(required_firmware=req_fw)
+    else:
+        camera.check()
     camera.shell(f"busybox mkdir -p {DEVICE_DIR}")
     with maintenance_lock(camera):
         install_locked(camera, payloads, replace_bundle, skip_preload)
@@ -236,7 +240,9 @@ def main():
     args = p.parse_args()
     try:
         camera = Camera(args)
-        install(camera, read_payloads(args.payload_dir), args.replace_bundle, args.skip_preload)
+        payloads = read_payloads(args.payload_dir)
+        req_fw = payload_required_firmware(payloads, args.payload_dir)
+        install(camera, payloads, args.replace_bundle, args.skip_preload, required_firmware=req_fw)
         if not args.no_seed_packs:
             seed_preset_packs(camera, args.bundles_dir)
     except UnknownResult as exc:

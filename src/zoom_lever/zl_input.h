@@ -41,12 +41,19 @@
 #define ZVL_ACT_MODE_DIAL_CANCEL  0x0040u
 #define ZVL_ACT_POWER_OFF         0x0080u
 
+/* First-stage Plan B policy: only virtual slot 0 (C4, no physical button) is active;
+ * slot 1 (Focus Hold, lens physical button) is disabled until C4 recovery is proven. */
+#ifndef ZVL_ENABLE_VSLOT_B
+#define ZVL_ENABLE_VSLOT_B 0
+#endif
+
 typedef struct {
     uint8_t  vslot_used;
     uint8_t  vslot_still_fid[ZVL_VSLOT_COUNT];
     uint8_t  vslot_movie_fid[ZVL_VSLOT_COUNT];
     uint32_t w_keycode;
     uint32_t t_keycode;
+    bool     slot_overflow; /* true when both W and T require distinct slots > active limit */
 } ZvlSlotPlan;
 
 typedef struct {
@@ -92,7 +99,11 @@ uint32_t zvl_input_process_key(ZvlInputState *st, uint32_t keycode, bool is_pres
  * dropped (createEvent returns NULL). Outputs optional dial confirm/cancel action. */
 bool     zvl_input_filter_create_event(ZvlInputState *st, uint32_t ev_id, uint32_t *out_act);
 
-/* Synchronize C4 / Focus Hold RAM backup FuncIDs according to cfg->w_func / t_func.
- * Saves original backup values into cfg->bk_orig & cfg->bk_written_mask before first write,
- * and restores slots that are no longer needed. Returns 0 on success, -1 on error. */
-int      zvl_sync_vslots(const ZvlBackupOps *ops, ZvlConfig *cfg, bool *out_cfg_changed);
+/* Transactional sync of C4 (and optionally Focus Hold) RAM backup FuncIDs:
+ * - Returns -1 if Backup ops are unavailable or any write/readback/restore fails.
+ * - Persists original backup values via save_cfg (if provided) BEFORE first write.
+ * - Verifies every write and restore via backup_read; rolls back on partial failure.
+ * - Preserves bk_written_mask if restoration is incomplete; skips overwriting values
+ *   that were modified externally by the user (current != bk_applied). */
+int      zvl_sync_vslots(const ZvlBackupOps *ops, ZvlConfig *cfg,
+                         int (*save_cfg)(const ZvlConfig *), bool *out_cfg_changed);

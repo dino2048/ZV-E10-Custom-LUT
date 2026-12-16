@@ -50,7 +50,7 @@ def run(tool, *args, cwd=None):
     )
 
 
-def build_zoom_lever(out_path: Path | None = None, flight_diag: bool = False) -> bytes:
+def build_zoom_lever(out_path: Path | None = None, flight_diag: bool = False, probe: bool = False) -> bytes:
     OUT.mkdir(exist_ok=True)
     # Regenerate dial font header if missing
     if not (HERE / "zl_dial_font.h").is_file():
@@ -60,7 +60,11 @@ def build_zoom_lever(out_path: Path | None = None, flight_diag: bool = False) ->
         tmp = Path(temp)
         script, elf, binary = (tmp / n for n in ("zl.ld", "zl.elf", "zl.raw"))
         script.write_text(LINK, encoding="ascii", newline="\n")
-        extra = ["-DZVC_FLIGHT_DIAG"] if flight_diag else []
+        extra = []
+        if flight_diag:
+            extra.append("-DZVC_FLIGHT_DIAG")
+        if probe:
+            extra.append("-DZVL_STAGE_PROBE")
         repro_flags = [
             "-frandom-seed=zvc_zoom_lever",
             f"-ffile-prefix-map={REPO_ROOT.as_posix()}=.",
@@ -126,8 +130,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", type=Path, default=None, help="Output ZVZL binary path")
     p.add_argument("--flight-diag", action="store_true", help="Enable /setting/zvc/zoom_diag.log tracing")
+    p.add_argument("--probe", action="store_true", help="Build Phase 1 zero-hook read-only diagnostic probe")
     args = p.parse_args()
-    build_zoom_lever(args.out, flight_diag=args.flight_diag)
+    build_zoom_lever(args.out, flight_diag=args.flight_diag, probe=args.probe)
 
 
 if __name__ == "__main__":

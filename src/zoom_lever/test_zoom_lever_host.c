@@ -12,6 +12,8 @@
 #include "zl_dial_driver.h"
 #include "zl_dial_render.h"
 #include "zl_input.h"
+#include "zl_elf.h"
+#include "zl_canvas.h"
 
 /* ---- Mock camera backend for driver tests ------------------------------- */
 
@@ -181,6 +183,8 @@ static void test_menu_cancel_and_ok_confirm(void)
     /* Now hold 500 ms -> A, confirm immediately with OK without waiting 600 ms */
     zvl_dial_queue_rocker(&q, 1, true, 1000);
     step_at(&m, &drv, &q, 1000);
+    step_at(&m, &drv, &q, 1480);
+    zvl_dial_note_presented(&drv.dial, zvl_dial_rotation(&drv.dial, 1480), 1480);
     zvl_dial_queue_rocker(&q, 1, false, 1500);
     step_at(&m, &drv, &q, 1500);
     zvl_dial_queue_push(&q, ZVL_DIAL_EV_CONFIRM, 1550);
@@ -199,6 +203,8 @@ static void test_memory_preset_and_sq_skips_auto(void)
     /* Hold W (-1) for 600 ms -> crosses midpoint between P (0) and 3 (-90 deg -> mid -45 deg at 500 ms) */
     zvl_dial_queue_rocker(&q, -1, true, 200);
     step_at(&m, &drv, &q, 200);
+    step_at(&m, &drv, &q, 780);
+    zvl_dial_note_presented(&drv.dial, zvl_dial_rotation(&drv.dial, 780), 780);
     zvl_dial_queue_rocker(&q, -1, false, 800);
     step_at(&m, &drv, &q, 800);
     assert(drv.dial.candidate == ZVL_DIAL_MEMORY_3);
@@ -226,6 +232,8 @@ static void test_timeout_reject_and_late_readback(void)
 
     zvl_dial_queue_rocker(&q, 1, true, 200);
     step_at(&m, &drv, &q, 200);
+    step_at(&m, &drv, &q, 680);
+    zvl_dial_note_presented(&drv.dial, zvl_dial_rotation(&drv.dial, 680), 680);
     zvl_dial_queue_rocker(&q, 1, false, 700);
     step_at(&m, &drv, &q, 700);
     zvl_dial_queue_push(&q, ZVL_DIAL_EV_CONFIRM, 750);
@@ -272,51 +280,74 @@ static int mock_bk_write(uint32_t subsys, uint32_t id, const void *buf)
     return 0;
 }
 
+static int g_save_calls;
+static int g_save_fail;
+static int mock_save_cfg(const ZvlConfig *c)
+{
+    (void)c;
+    g_save_calls++;
+    return g_save_fail ? -1 : 0;
+}
+
+static int mock_bk_fail_movie(uint32_t subsys, uint32_t id, const void *buf)
+{
+    if (id == ZVL_BKID_C4_MOVIE) return -1;
+    return mock_bk_write(subsys, id, buf);
+}
+
+static int mock_bk_corrupt_readback(uint32_t subsys, uint32_t id, const void *buf)
+{
+    (void)subsys; (void)buf;
+    int i = bk_idx(id);
+    if (i < 0) return -1;
+    g_bk.bk[i] = 0xEEu; /* Writes wrong value -> readback must fail & rollback */
+    return 0;
+}
+
 static void test_virtual_slots_and_input_filter(void)
 {
-    g_bk = (MockBk){ .bk = { 0x00, 0x00, 0x22, 0x23 } };
+    g_bk = (MockBk){ .bk = { 0x32, 0x33, 0x22, 0x23 } };
+    g_save_calls = 0; g_save_fail = 0;
     ZvlBackupOps bops = { .backup_read = mock_bk_read, .backup_write = mock_bk_write };
     ZvlConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.magic = ZVL_CFG_MAGIC;
     cfg.version = ZVL_CFG_VERSION;
 
-    /* 1. W=FocusMag, T=CreativeStyle -> allocates C4 + FocusHold */
+    /* 1. Plan B single-slot C4 policy: two distinct custom shortcuts MUST fail cleanly */
     cfg.w_func = ZVL_FUNC_EXP_FOCUS;
     cfg.t_func = ZVL_FUNC_CREATIVE_STYLE;
     bool changed = false;
-    assert(zvl_sync_vslots(&bops, &cfg, &changed) == 0 && changed);
-    assert(cfg.bk_written_mask == 0x03u);
+    assert(zvl_sync_vslots(&bops, &cfg, mock_save_cfg, &changed) < 0);
+    assert(g_bk.bk[2] == 0x22u && g_bk.bk[3] == 0x23u); /* Focus Hold untouched */
+
+    /* 2. Single C4 slot (W=FocusMag, T=ModeDial) persists backup BEFORE write, then writes & verifies */
+    cfg.t_func = ZVL_FUNC_MODE_DIAL;
+    assert(zvl_sync_vslots(&bops, &cfg, mock_save_cfg, &changed) == 0 && changed);
+    assert(cfg.bk_written_mask == 0x01u && g_save_calls == 1);
     assert(g_bk.bk[0] == 0x1Du && g_bk.bk[1] == 0x1Du);
-    assert(g_bk.bk[2] == 0x0Du && g_bk.bk[3] == 0x0Du);
-    assert(cfg.bk_orig[2] == 0x22u && cfg.bk_orig[3] == 0x23u);
+    assert(cfg.bk_orig[0] == 0x32u && cfg.bk_orig[1] == 0x33u);
+    assert(cfg.bk_applied[0] == 0x1Du && cfg.bk_applied[1] == 0x1Du);
 
     ZvlInputState st;
     zvl_input_init(&st);
     zvl_input_apply_config(&st, &cfg);
     assert(zvl_input_remap_keycode(&st, true) == ZVL_KEY_CUSTOM4);
-    assert(zvl_input_remap_keycode(&st, false) == ZVL_KEY_VSLOT_B);
+    assert(zvl_input_remap_keycode(&st, false) == 0u);
 
-    /* Shooting: W press remaps to C4; playback passes through to stock zoom */
+    /* Shooting: W press remaps to C4; if playback flips mid-hold, release still pairs cleanly */
     uint32_t act = zvl_input_process_key(&st, ZVL_KEY_ZOOM_W, true);
     assert((act & ZVL_ACT_ZOOM_W_REMAP) && (act & ZVL_ACT_CONSUME_SYS));
     assert(zvl_input_process_key(&st, ZVL_KEY_ZOOM_W_AUX, true) == ZVL_ACT_CONSUME_SYS);
-    act = zvl_input_process_key(&st, ZVL_KEY_ZOOM_W, false);
-    assert(act & ZVL_ACT_ZOOM_W_REMAP);
-
     st.playback_active = true;
+    act = zvl_input_process_key(&st, ZVL_KEY_ZOOM_W, false);
+    assert((act & ZVL_ACT_ZOOM_W_REMAP) && !st.zoom_w_is_down);
+    /* Subsequent press in playback passes through to native magnification */
     assert(zvl_input_process_key(&st, ZVL_KEY_ZOOM_W, true) == ZVL_ACT_NONE);
     st.playback_active = false;
 
-    /* 2. Reset T to Stock -> FocusHold slot restored to original 0x22/0x23 */
-    cfg.t_func = ZVL_FUNC_STOCK;
-    assert(zvl_sync_vslots(&bops, &cfg, &changed) == 0 && changed);
-    assert(cfg.bk_written_mask == 0x01u);
-    assert(g_bk.bk[2] == 0x22u && g_bk.bk[3] == 0x23u);
-
-    /* 3. Mode dial createEvent filter: OK confirms, MENU cancels, S1 cancels WITHOUT dropping S1 */
+    /* 3. Mode dial createEvent filter: OK confirms, S1 cancels WITHOUT dropping S1, Power passes */
     cfg.w_func = ZVL_FUNC_MODE_DIAL;
-    cfg.t_func = ZVL_FUNC_MODE_DIAL;
     zvl_input_apply_config(&st, &cfg);
     st.mode_dial_visible = true;
 
@@ -324,10 +355,154 @@ static void test_virtual_slots_and_input_filter(void)
     assert(zvl_input_filter_create_event(&st, ZVL_KEY_ENTER | 2u, &ev_act) == true);
     assert(ev_act & ZVL_ACT_MODE_DIAL_CONFIRM);
     assert(zvl_input_filter_create_event(&st, ZVL_KEY_ENTER | 1u, &ev_act) == true);
-
-    assert(zvl_input_filter_create_event(&st, ZVL_KEY_S1 | 2u, &ev_act) == false); /* passthrough! */
+    assert(zvl_input_filter_create_event(&st, ZVL_KEY_S1 | 2u, &ev_act) == false);
     assert(ev_act & ZVL_ACT_MODE_DIAL_CANCEL);
-    printf("[PASS] C4/FocusHold virtual slots, backup restore & createEvent filter\n");
+    assert(zvl_input_filter_create_event(&st, ZVL_KEY_POWER | 2u, &ev_act) == false);
+    printf("[PASS] C4 single-slot policy, paired playback release & createEvent filter\n");
+}
+
+static void test_vslot_transactions_and_recovery(void)
+{
+    ZvlBackupOps bops = { .backup_read = mock_bk_read, .backup_write = mock_bk_write };
+    ZvlConfig cfg;
+    bool changed = false;
+
+    /* A. NULL Backup ops MUST fail (never silently return 0) */
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.w_func = ZVL_FUNC_EXP_FOCUS;
+    ZvlBackupOps null_ops = { 0, 0 };
+    assert(zvl_sync_vslots(&null_ops, &cfg, mock_save_cfg, &changed) < 0);
+
+    /* B. Disk save failure aborts BEFORE modifying camera Backup */
+    g_bk = (MockBk){ .bk = { 0x32, 0x33, 0x22, 0x23 } };
+    g_save_fail = 1;
+    assert(zvl_sync_vslots(&bops, &cfg, mock_save_cfg, &changed) < 0);
+    assert(g_bk.bk[0] == 0x32u && g_bk.bk[1] == 0x33u && cfg.bk_written_mask == 0u);
+    g_save_fail = 0;
+
+    /* C. Partial movie write failure rolls back still slot & clears mask if rollback verified */
+    ZvlBackupOps fail_mv = { .backup_read = mock_bk_read, .backup_write = mock_bk_fail_movie };
+    assert(zvl_sync_vslots(&fail_mv, &cfg, mock_save_cfg, &changed) < 0);
+    assert(g_bk.bk[0] == 0x32u && g_bk.bk[1] == 0x33u && cfg.bk_written_mask == 0u);
+
+    /* D. Readback mismatch triggers rollback */
+    ZvlBackupOps bad_rb = { .backup_read = mock_bk_read, .backup_write = mock_bk_corrupt_readback };
+    assert(zvl_sync_vslots(&bad_rb, &cfg, mock_save_cfg, &changed) < 0);
+    assert(cfg.bk_written_mask == 0x01u); /* Rollback also corrupted -> retains mask! */
+
+    /* E. Failed movie restore MUST retain bk_written_mask bit 0 */
+    g_bk = (MockBk){ .bk = { 0x32, 0x33, 0x22, 0x23 } };
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.w_func = ZVL_FUNC_EXP_FOCUS;
+    assert(zvl_sync_vslots(&bops, &cfg, mock_save_cfg, &changed) == 0);
+    cfg.w_func = ZVL_FUNC_STOCK;
+    assert(zvl_sync_vslots(&fail_mv, &cfg, mock_save_cfg, &changed) < 0);
+    assert((cfg.bk_written_mask & 1u) != 0u); /* Recovery record preserved! */
+    assert(zvl_sync_vslots(&bops, &cfg, mock_save_cfg, &changed) == 0);
+    assert(cfg.bk_written_mask == 0u && g_bk.bk[0] == 0x32u && g_bk.bk[1] == 0x33u);
+
+    /* F. User manual edit to C4 movie slot after reboot is preserved on restore */
+    cfg.w_func = ZVL_FUNC_EXP_FOCUS;
+    assert(zvl_sync_vslots(&bops, &cfg, mock_save_cfg, &changed) == 0);
+    g_bk.bk[1] = 0x77u; /* User changed C4 movie externally */
+    cfg.w_func = ZVL_FUNC_STOCK;
+    assert(zvl_sync_vslots(&bops, &cfg, mock_save_cfg, &changed) == 0);
+    assert(g_bk.bk[0] == 0x32u && g_bk.bk[1] == 0x77u && cfg.bk_written_mask == 0u);
+    printf("[PASS] vslot transactions, readback rollback, restore mask & user-edit preservation\n");
+}
+
+static void test_security_dial_edge_cases(void)
+{
+    /* 1. No displayed pose -> 400 ms hold MUST NOT commit */
+    MockCam m; ZvlDialDriver drv; ZvlDialEventQueue q;
+    init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, ZVL_EXP_RAW_P, 0);
+    step_at(&m, &drv, &q, 100);
+    zvl_dial_queue_rocker(&q, 1, true, 200); step_at(&m, &drv, &q, 200);
+    step_at(&m, &drv, &q, 590);
+    /* Intentionally NO zvl_dial_note_presented() */
+    zvl_dial_queue_rocker(&q, 1, false, 600); step_at(&m, &drv, &q, 600);
+    step_at(&m, &drv, &q, 1400);
+    assert(m.apply_raw_calls == 0 && m.apply_pp_calls == 0);
+
+    /* 2. Unknown positive exposure raw (99) -> refuses to open or commit AUTO */
+    init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, 99, 0);
+    step_at(&m, &drv, &q, 100);
+    assert(!drv.ready);
+    zvl_dial_queue_rocker(&q, 1, true, 200); step_at(&m, &drv, &q, 200);
+    step_at(&m, &drv, &q, 340);
+    zvl_dial_note_presented(&drv.dial, zvl_dial_rotation(&drv.dial, 340), 340);
+    zvl_dial_queue_rocker(&q, 1, false, 350); step_at(&m, &drv, &q, 350);
+    step_at(&m, &drv, &q, 1150);
+    assert(m.apply_raw_calls == 0 && m.apply_pp_calls == 0 && m.raw == 99);
+
+    /* 3. External mode change P -> S during settle -> preserves S, ZERO writes */
+    init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, ZVL_EXP_RAW_P, 0);
+    step_at(&m, &drv, &q, 100);
+    zvl_dial_queue_rocker(&q, 1, true, 200); step_at(&m, &drv, &q, 200);
+    step_at(&m, &drv, &q, 340);
+    zvl_dial_note_presented(&drv.dial, zvl_dial_rotation(&drv.dial, 340), 340);
+    zvl_dial_queue_rocker(&q, 1, false, 350); step_at(&m, &drv, &q, 350);
+    m.raw = ZVL_EXP_RAW_S; /* External change during settle */
+    step_at(&m, &drv, &q, 1150);
+    assert(m.apply_raw_calls == 0 && m.apply_pp_calls == 0 && m.raw == ZVL_EXP_RAW_S);
+
+    /* 4. Disable W must NEVER drop subsequent shutter/MENU createEvent */
+    ZvlInputState st;
+    zvl_input_init(&st);
+    st.w_func = ZVL_FUNC_DISABLE;
+    assert(zvl_input_process_key(&st, ZVL_KEY_ZOOM_W, true) == ZVL_ACT_CONSUME_SYS);
+    uint32_t ev_act = 0;
+    assert(zvl_input_filter_create_event(&st, ZVL_KEY_S1 | 2u, &ev_act) == false);
+    assert(zvl_input_filter_create_event(&st, ZVL_KEY_MENU | 2u, &ev_act) == false);
+    assert(zvl_input_filter_create_event(&st, ZVL_KEY_POWER | 2u, &ev_act) == false);
+    printf("[PASS] no headless commit, unknown raw rejected, external change preserved, no key drops\n");
+}
+
+static void test_elf_resolver_and_canvas_guardrails(void)
+{
+    /* Synthetic ELF32 with PT_DYNAMIC before PT_LOAD and two PT_LOADs (first vaddr=0) */
+    typedef struct {
+        uint8_t e_ident[16]; uint16_t e_type, e_machine;
+        uint32_t e_version, e_entry, e_phoff, e_shoff, e_flags;
+        uint16_t e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx;
+    } Hdr;
+    typedef struct { uint32_t p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align; } Phdr;
+    typedef struct { int32_t d_tag; uint32_t d_val; } Dyn;
+    typedef struct { uint32_t st_name, st_value, st_size; uint8_t st_info, st_other; uint16_t st_shndx; } Sym;
+
+    _Alignas(8) unsigned char data[4096];
+    memset(data, 0, sizeof(data));
+    uintptr_t base = (uintptr_t)data;
+    Hdr *hdr = (Hdr *)data;
+    memcpy(hdr->e_ident, "\x7f" "ELF\1\1\1", 7);
+    hdr->e_type = 3; hdr->e_machine = 40; hdr->e_version = 1;
+    hdr->e_ehsize = sizeof(*hdr); hdr->e_phoff = sizeof(*hdr);
+    hdr->e_phnum = 3; hdr->e_phentsize = sizeof(Phdr);
+    Phdr *ph = (Phdr *)(data + hdr->e_phoff);
+    ph[0] = (Phdr){ 2, 2304, 2304, 2304, 32, 32, 6, 4 };    /* PT_DYNAMIC FIRST! */
+    ph[1] = (Phdr){ 1, 0, 0, 0, 2048, 2048, 5, 2048 };       /* PT_LOAD vaddr=0 */
+    ph[2] = (Phdr){ 1, 2048, 2048, 2048, 2048, 2048, 6, 2048 };
+    Dyn *dy = (Dyn *)(data + 2304);
+    dy[0] = (Dyn){ 6, 512 }; dy[1] = (Dyn){ 5, 768 }; dy[2] = (Dyn){ 4, 1024 };
+    Sym *sy = (Sym *)(data + 512);
+    sy[1] = (Sym){ 1, 1301, 4, 0x12, 0, 1 };
+    memcpy(data + 769, "demo", 5);
+    uint32_t *hash = (uint32_t *)(data + 1024);
+    hash[0] = 1; hash[1] = 2; hash[2] = 1;
+    assert(zvl_elf_find_sym(base, "demo") == base + 1301u);
+
+    /* Canvas blit returns false when grm_lock_bits fails or canvas not ready */
+    ZvlCanvas cv;
+    memset(&cv, 0, sizeof(cv));
+    uint16_t dummy_tile[4] = { 0 };
+    assert(zvl_canvas_blit_tile(&cv, dummy_tile) == false);
+    /* 60 Hz cadence toggle is disabled (no-op, never mutates ws memory) */
+    uint8_t fake_ws[0x500];
+    memset(fake_ws, 0xAA, sizeof(fake_ws));
+    cv.widget_system = fake_ws;
+    zvl_canvas_set_fast_cadence(&cv, true);
+    assert(fake_ws[16] == 0xAAu && fake_ws[0x480] == 0xAAu && !cv.ws_fast_active);
+    printf("[PASS] ELF resolver (PT_DYNAMIC first + dual PT_LOAD) & canvas guardrails\n");
 }
 
 static void dump_tile(const char *path, const ZvlDial *dial, uint64_t now_ms)
@@ -395,6 +570,9 @@ int main(int argc, char **argv)
     test_memory_preset_and_sq_skips_auto();
     test_timeout_reject_and_late_readback();
     test_virtual_slots_and_input_filter();
+    test_vslot_transactions_and_recovery();
+    test_security_dial_edge_cases();
+    test_elf_resolver_and_canvas_guardrails();
     if (argc > 1) render_samples(argv[1]);
     printf("ALL ZOOM LEVER HOST TESTS PASSED\n");
     return 0;

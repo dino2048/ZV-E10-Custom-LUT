@@ -96,7 +96,9 @@ typedef struct {
     ZvlDialContext context;
     uint32_t       generation;
     ZvlDialMode    actual;
+    ZvlDialMode    start_mode;
     bool           exact;
+    bool           presented_in_gesture;
     uint8_t        writable;
     ZvlDialMode    candidate;
     uint8_t        held;

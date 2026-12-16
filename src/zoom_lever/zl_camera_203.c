@@ -250,8 +250,11 @@ int zvl_cam_auto_commit(ZvlCamera203 *cam, uint8_t category)
             uint32_t val = ZVL_MOVIE_EXP_IAUTO;
             if (cam->bkup_write(ZVL_MOVIE_EXP_BKID, &val) != 0) return -1;
             uint32_t rb = 0xFFu;
-            if (cam->bkup_read(ZVL_MOVIE_EXP_BKID, &rb) != 0 || (rb & 0xFFu) != ZVL_MOVIE_EXP_IAUTO)
+            if (cam->bkup_read(ZVL_MOVIE_EXP_BKID, &rb) != 0 || (rb & 0xFFu) != ZVL_MOVIE_EXP_IAUTO) {
+                /* Best-effort rollback of previous movie exposure backup value on readback mismatch. */
+                (void)cam->bkup_write(ZVL_MOVIE_EXP_BKID, &cur);
                 return -1;
+            }
         }
     }
     int item = (category == ZVL_DIAL_CATEGORY_STILL) ? ZVL_STILL_ITEM_IAUTO : ZVL_MOVIE_ITEM_IAUTO;

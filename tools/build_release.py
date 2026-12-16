@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""One-command reproducible release builder for ZV-E10-Custom-LUT (10-file set)."""
+"""One-command reproducible release builder for ZV-E10-Custom-LUT.
+
+Default build produces the stable 9-file release (FW 2.02 & 2.03).
+Experimental FW 2.03 zoom lever builds require explicit opt-in flags:
+  --experimental-zoom-lever --zoom-probe   Phase 1 read-only diagnostic probe (10-file, zero hooks)
+  --experimental-zoom-lever                Experimental hardened FW 2.03 build (10-file, zero LD_PRELOAD shims)
+"""
 import argparse
 import hashlib
 import json
@@ -37,6 +43,8 @@ def sync_verified_prebuilt() -> None:
     mf_path = BUILD_OUT / "manifest.json"
     mf = json.loads(mf_path.read_text(encoding="utf-8"))
     files = mf["files"]
+    if "zvc_zoom_lever.bin" in files or mf.get("target_firmware") == "2.03":
+        raise SystemExit("Refusing to sync experimental FW 2.03 zoom lever build into prebuilt/")
     for name, meta in files.items():
         src = BUILD_OUT / name
         data = src.read_bytes()
@@ -49,27 +57,43 @@ def sync_verified_prebuilt() -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Build the full 10-file ZV-E10-Custom-LUT release")
+    p = argparse.ArgumentParser(description="Build the ZV-E10-Custom-LUT release (9-file stable default)")
     p.add_argument("--bundle", type=Path, default=PREBUILT / "zve10_looks.bin")
+    p.add_argument("--experimental-zoom-lever", action="store_true",
+                   help="Opt into the experimental FW 2.03-only 10-file zoom lever build")
+    p.add_argument("--zoom-probe", action="store_true",
+                   help="Build Phase 1 zero-hook read-only probe (implies --experimental-zoom-lever)")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--flight-diag", action="store_true",
-                      help="Build with flight/crash logging in lcd-ui-icons-release/flight-diag")
+                      help="Build with flight/crash logging in a separate flight-diag directory")
     mode.add_argument("--sync-prebuilt", action="store_true",
-                   help="Verify manifest and copy the 10-file release set into prebuilt/")
+                      help="Verify manifest and copy the stable 9-file release set into prebuilt/")
     args = p.parse_args()
+
+    zoom = args.experimental_zoom_lever or args.zoom_probe
+    if args.sync_prebuilt and zoom:
+        p.error("--sync-prebuilt cannot be combined with experimental zoom lever flags")
 
     check_toolchain()
 
     py = sys.executable
     run([py, "-B", "src/style_menu/build.py", "--variant", "DA"])
     run([py, "-B", "src/lut_view/build_lut_view.py"])
-    run([py, "-B", "src/zvc_boot/build_boot.py",
-         "--bundle", str(args.bundle),
-         "--reuse-prebuilt-module",
-         "--lcd-ui-icons",
-         "--no-write-trace",
-         "--menu-touch",
-         "--zoom-lever", *(["--flight-diag"] if args.flight_diag else [])])
+    boot_cmd = [
+        py, "-B", "src/zvc_boot/build_boot.py",
+        "--bundle", str(args.bundle),
+        "--reuse-prebuilt-module",
+        "--lcd-ui-icons",
+        "--no-write-trace",
+        "--menu-touch",
+    ]
+    if zoom:
+        boot_cmd.append("--zoom-lever")
+    if args.zoom_probe:
+        boot_cmd.append("--zoom-probe")
+    if args.flight_diag:
+        boot_cmd.append("--flight-diag")
+    run(boot_cmd)
 
     if args.sync_prebuilt:
         sync_verified_prebuilt()

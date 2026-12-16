@@ -1,130 +1,96 @@
-# W/T 变焦拨杆与虚拟模式拨盘 — FW 2.03 真机安全验证与调试方案（Debug 版）
+# W/T 变焦拨杆与虚拟模式拨盘 — FW 2.03 分阶段真机安全验证与回退方案（方案 B）
 
 > [!WARNING]
-> **当前为未经过实机验证的不稳定 Debug 版本**，仅面向 **第一代 Sony ZV-E10 固件 2.03**（`/version.txt` 为 `30110_06.2026060501`，`jiritsu` 后端）。
-> 未完成全部阶段实机验收前，**不要覆盖仓库 `prebuilt/`**，也不要跳过前置备份和分阶段验证。
->
-> 完整功能说明、架构实现、跨 OS 字节级一致构建环境配置与预期 SHA-256 哈希见：[zoom-lever-handoff.md](zoom-lever-handoff.md)。
+> **当前为尚未经过实机验证的实验分支**，仅面向 **第一代 Sony ZV-E10 固件 2.03**（`/version.txt` = `30110_06.2026060501`，`jiritsu` 后端）。
+> - 安装器已强制校验：含 `zvc_zoom_lever.bin` 或 `target_firmware == "2.03"` 的实验包在 FW 2.02 会话上会在**零写入前直接拒绝**。
+> - 未完成全部阶段实机验收前，**禁止覆盖 `prebuilt/`**，也不要合入 `main`。
+> - 架构说明、跨 OS 可复现构建与哈希锁定表见：[zoom-lever-handoff.md](zoom-lever-handoff.md)。
 
 ---
 
-## 一、固件安全边界与四重可恢复防线
+## 一、安全边界与真实风险声明
 
-### 为什么不会永久损坏固件？
-1. **零只读分区改写**：整个方案只向 `/setting/zvc/` 写入模块文件与配置，不改写 `/usr` 只读固件分区、不改写 Bootloader、不改写内核镜像。
-2. **零 NVRAM 持久化写入**：W/T 普通快捷键使用的 `C4` / `Focus Hold` 虚拟槽仅在 RAM 中通过 `Backup_write` 修改（**不调用 `Backup_sync_subsystem` 落盘**），断电拔电池即恢复原厂值；同时原厂值也会保存在 `/setting/zvc/zoom_lever.cfg` 中，切回原厂时立即恢复。
-3. **严格字节签名门禁**：所有 FW 2.03 `viewUnified2.so` 未导出函数（曝光 getter/setter、Shoot Mode 提交、PP 虚表）均带完整机器码前缀校验，未命中则拒绝激活并保持原厂变焦。
+### 代码可证实的隔离边界
+1. **不改写 `/usr` 只读固件分区**：部署仅写入 `/setting/zvc/` 与 `/etc/ld.so.preload`（沿用现有稳定版预加载入口）。
+2. **`libzvc_preload.so` 零 Sony 输入符号导出**：与稳定版 `v0.4.6` 一致，`.dynsym` 不导出任何 `snd_InfraInputEvent_to_InputServant` 或 `InputService::*` 符号。这意味着 `zvc.disable`、`boot.guard`、默认关闭状态、FW 2.02 及非 `im.elf` 进程均 **100% 保持原厂输入路径**。
+3. **浏览菜单不加载模块、不修改 `WidgetSystem`**：第 7 标签文案由宿主只读返回，不会绕过 `zoom_lever.guard` 或触发 `zvl_init()`。
+4. **首期缩减高风险面**：首轮虚拟快捷槽仅允许 **C4 单槽**（不触碰镜头实体 `Focus Hold`），并**关闭全局 60 Hz 刷新率修改**与未验证 2 字节精灵辅助函数。
 
-### 仍然存在的真机风险
-- **`im.elf` 进程崩溃/重启**：若 `zvc_zoom_lever.bin` 在渲染、心跳回调或原厂调用中出现越界/空指针，会导致相机 UI 进程崩溃并触发整机重启。
-- **输入垫片异常**：`libzvc_preload.so` 通过 `LD_PRELOAD` 导出 `snd_InfraInputEvent_to_InputServant`、`InputService::callback_*`、`InputService::createEvent` 垫片。虽已同时实现 SysV `DT_HASH` 与 `DT_GNU_HASH` 两种内存 ELF 符号查找回退，但首次上机仍必须先以**默认关闭（零 Hook 激活）**状态验证所有物理按键与 USB 服务会话正常。
+### 明确不作无证据承诺的风险点
+- **不能保证“零 NVRAM 写入”或“拔电池必然复原”**：本模块代码不显式调用 `Backup_sync_subsystem`，但原厂系统正常关机或其他模块可能将内存中的 Backup 值同步至 NVRAM；曝光模式、`Shoot Mode`、PP 及视频 AUTO 路径（`Bkup_Write`）均属于机身设置写入。因此任何写操作阶段都必须记录改前/改后/恢复后/冷启动后的实际读回值。
+- **不能假设崩溃后一定能进 USB 服务会话**：若异常导致无法切入大容量存储或 `im.elf` 反复崩溃，软件停用标记可能无法写入，最终硬件恢复兜底依赖阶段 0 的完整 eMMC 备份（用户区 + B0/B1）与 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 恢复流程。
 
-### 四重安全可恢复防线
+---
 
-| 防线 | 机制 | 作用范围 |
+## 二、当前构建档位说明
+
+| 构建命令 | 输出目录（`src/zvc_boot/build/lcd-ui-icons-release/...`） | 用途与当前可执行状态 |
 | --- | --- | --- |
-| **防线 1：完整 eMMC 兜底** | 首次动刀前用 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 完成一次 eMMC 完整备份（用户区 + B0/B1）并核对哈希 | 极端异常时的最终硬件级恢复兜底 |
-| **防线 2：双层自动熔断** | 原有 `boot.guard`（连续 2 次启动异常禁用全插件）+ 新增 **`/setting/zvc/zoom_lever.guard`**（加载 `zvc_zoom_lever.bin` 前落盘，仅在 UI 线程稳定运行满 **3 秒**后自动删除） | 若新模块在启动或首帧崩溃，下次开机自动跳过 `zvc_zoom_lever.bin`，相机立即恢复正常开机，不会死循环 |
-| **防线 3：模块级与全插件独立停用** | 仅停用变焦拨杆：创建 `/setting/zvc/zoom_lever.disable`；停用全插件：运行 `tools/uninstall.py`（创建 `/setting/zvc/zvc.disable`）或加 `--remove-preload` 移除 `/etc/ld.so.preload` 行 | 无需重刷，几秒内回退至稳定版或纯原厂 |
-| **防线 4：默认静默安装** | 新装后 `zoom_lever.cfg` 不存在（`W=原厂, T=原厂`），`zvc_zoom_lever.bin` 开机根本不会 `mmap` 加载，只有手动进入第 7 标签修改后才激活 | 保证安装重启本身风险最低 |
+| `python3 -B tools/build_release.py` | `manual-install/`（9 件） | 稳定版基线（支持 FW 2.02 & 2.03） |
+| `python3 -B tools/build_release.py --zoom-probe` | `zoom-probe-203/manual-install/`（10 件，`libzvc_preload.so` = 64,156 B ≤ 64 KiB） | **阶段 1 专用只读探针**（零输入 Hook、零虚表修改、零机身写入）——**当前已就绪** |
+| `python3 -B tools/build_release.py --experimental-zoom-lever` | `zoom-lever-203/manual-install/`（10 件，`libzvc_preload.so` = 64,468 B ≤ 64 KiB） | 已加固的运行时模块（等待阶段 1 实测字节接入 `zvc_boot.elf` 输入跳板） |
+| `python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag` | `zoom-lever-203/flight-diag/manual-install/`（10 件，`libzvc_preload.so` = 68,164 B） | 带 `flight.log` / `crash.log` / `zoom_diag.log` 诊断版（>64 KiB 自动走 gzip+base64 分块上传+MD5 回读，耗时较长） |
 
 ---
 
-## 二、构建带全链路日志的 Debug 调试包
+## 三、分阶段隔离验证流程
 
-不要使用默认无日志发布包进行首次实机调试，请构建 `--flight-diag` 诊断套件（同时启用信号崩溃捕获 `crash.log`、`flight.log` 和变焦拨杆专属日志 `zoom_diag.log`）：
+### 阶段 0：离线验证与只读基线核对（前置必做）
+1. 在主机确认 `python3 -B tools/verify_repro_build.py --all`、宿主 C 单元测试与 `tools/test_install.py` 全部通过。
+2. 确认满电、单一授权 FW 2.03 `jiritsu` 会话（`ready` 且 `write_mode: true`），核对 `/version.txt` = `30110_06.2026060501`。
+3. 核对本机已有经哈希校验的完整 eMMC 备份（用户区 + B0/B1）。
+4. 只读备份相机当前的 `/etc/ld.so.preload` 与 `/setting/zvc/` 全部文件（含 `zvc.cfg`、`look_adj.bin`、`packs/`、`last-sd-lut`），核查是否存在旧 `zoom_lever.cfg`、`zoom_lever.guard`、`zoom_lever.disable`、`.maintenance-lock`；记录当前机身曝光模式、PP 与自定义键基线。
+5. 运行 `tools/diagnose.py` 留存安装前基线报告。
 
-```powershell
-$env:ZVC_ARM_TOOLCHAIN = "<你的 xPack arm-none-eabi-gcc bin 路径>"
-python -B tools/build_release.py --flight-diag
-```
+### 阶段 1：纯只读能力探针（**当前已就绪，首轮唯一允许安装的实验包**）
+- **允许能力**：仅在 `im.elf` UI 启动时运行一次只读探针，扫描 `/proc/self/maps` 全部 `r-xp` (offset 0) `.so`，定位 8 个输入符号的真实所属库、偏移与前 16 字节机器码，记录 5 个精灵辅助偏移前 16 字节、Backup 接口与 C4 静/视当前值、曝光/ShootMode/PP/拍摄状态读回值，写入 `/setting/zvc/zoom_probe.log` 并验证清除 `zoom_lever.guard`。
+- **明确禁止**：零输入符号导出、零输入跳板、零虚表/画布创建、零菜单配置项、零机身设置写入。
+- **安装命令**（注意参数为 `--payload-dir`，建议加 `--no-seed-packs` 避免额外写入预设滤镜包）：
+  ```powershell
+  python -B tools/install.py `
+    --session-dir "<你的 session-dir>" `
+    --toolkit-client "<你的 toolkit-client>" `
+    --python "<你的 toolkit python>" `
+    --payload-dir "src/zvc_boot/build/lcd-ui-icons-release/zoom-probe-203/manual-install" `
+    --no-seed-packs
+  ```
+- **操作与验收**：
+  1. 核对写入后的正式文件 MD5（共 10 文件，以 `manifest.json` 为准，不再沿用旧文档固定 6 件脚本）。
+  2. 正常关闭 `jiritsu` 会话并确认 `state.json` 中 `loader_files_removed=true` 且 `service_returned=true` → 拔 USB → 关机拔电池冷启动。
+  3. **PASS 判据**：
+     - 所有物理按键（W/T 变焦、快门 S1/S2、MENU、OK、Fn、C1、回放、录像、电源）与原有 LUT/校色/触控 100% 正常；
+     - 重新建立 `jiritsu` 会话拉回 `/setting/zvc/zoom_probe.log`：完整包含 `=== ZVL_PROBE_START ...` 至 `=== ZVL_PROBE_END ===`、8 个 `INP[0..7]` 的 `.so` 名/偏移/16B 字节、`CAM`/`C4`/`READ` 读回结果，且 `GUARD_CLEARED=00000001`、`/setting/zvc/zoom_lever.guard` 不存在。
+  4. **STOP 判据**：任何按键异常、出现重启/崩溃、无法重连 `jiritsu` 或 `zoom_probe.log` 缺失/不完整 → 立即停止并回退。
 
-生成的 10 文件调试套件位于：
-`src/zvc_boot/build/lcd-ui-icons-release/flight-diag/manual-install/`
+### 阶段 2：仅输入透传转发（需待阶段 1 数据落地 `zvc_boot.elf` 输入跳板后开启）
+- **前置条件**：根据阶段 1 `zoom_probe.log` 确认全部目标输入入口的 `.so`、偏移与前导字节，在 `zvc_boot.elf` 中实现带原始字节门禁与原子回滚的输入跳板（`zvc.disable` 与 `boot.guard` 可 100% 撤回）。
+- **允许 / 禁止**：仅转发原厂并按入口统计计数；严禁消费/重映射任何按键、严禁建画布/ticker、严禁写入机身设置。
+- **PASS 判据**：逐键核对按下/松开（含快门、录像、电源、回放、USB 重连与冷启动），无丢键/重复/延迟。
 
-> [!NOTE]
-> 请勿运行 `--sync-prebuilt`，避免将调试包写入 `prebuilt/`。
+### 阶段 3：仅虚拟拨盘显示演练（待阶段 2 通过后开启）
+- **允许 / 禁止**：经验证的 `onAnimate` ticker + RGBA4444 画布（仅 30 Hz 原厂节拍）+ W/T 消费驱动动画；**严禁调用 `exp_set`/`shoot_commit`/`pp_set`/`Backup_write`/`Bkup_Write`、严禁 60 Hz 改写**。
+- **PASS 判据**：拨盘位置/透明度/步幅无撕裂错位；连续 ≥30 帧且 ≥3 s 后 `zoom_lever.guard` 验证清除；睡眠唤醒、反复进出菜单、切回放/录像屏蔽均稳定，机身模式 0 变化。
 
----
-
-## 三、五阶段渐进式真机验证流程
-
-每个阶段必须**验收通过后再进入下一阶段**；任何一步异常立即跳到第四节执行日志采集与回退。
-
-### 阶段 0：前置核对与备份（只读 → 备份）
-1. 确认相机已连接 FW 2.03 `jiritsu` 会话（`ready` 且 `write_mode: true`），保持满电电池。
-2. 核对 `/version.txt` 为 `30110_06.2026060501`，确认本机已有经过哈希校验的 eMMC 完整备份（用户区 + B0/B1）。
-3. 将相机现有的 `/setting/zvc/` 全部文件（含 `zvc.cfg`、`look_adj.bin`、`packs/`、`last-sd-lut`）和 `/etc/ld.so.preload` 备份到电脑。
-
-### 阶段 1：默认静默安装与输入垫片透传验收（最高优先级！）
-此阶段验证 `libzvc_preload.so` 导出的输入垫片在**未启用变焦拨杆**时是否 100% 正常透传所有原厂按键：
-1. 使用 `--install-set` 指定调试包目录安装（不修改 `prebuilt/`）：
-   ```powershell
-   python -B tools/install.py `
-     --session-dir "<你的 session-dir>" `
-     --toolkit-client "<你的 toolkit-client>" `
-     --python "<你的 toolkit python>" `
-     --install-set "src/zvc_boot/build/lcd-ui-icons-release/flight-diag/manual-install"
-   ```
-2. 正常关闭 USB 会话 → 拔 USB → 关机拔电池冷启动。
-3. **必测项目**：
-   - 所有物理按键正常响应（`MENU`、`Fn`、方向键、中央 `OK` 键、`C1`、回放键、录像键、半按/全按快门、电源开关）；
-   - `W/T` 变焦拨杆保持原厂行为（数字变焦/电动变焦正常）；
-   - 第 7 标签第 1 页 LUT、第 2 页屏幕校色与菜单触控均正常；
-   - 第 7 标签第 2 页第 6 行可见 **「变焦拨杆」**（此时先**不要**改动 W/T 设置）；
-   - 再次连接 USB 确认 `jiritsu` 会话正常连上，检查 `/setting/zvc/` 无 `crash.log`。
-
-### 阶段 2：菜单子页与模块初始化探针
-1. 进入 `MENU → 第 7 标签 → 第 2 页 → 变焦拨杆`，核对能正常看到：
-   - `W 端: 原厂默认(变焦)`
-   - `T 端: 原厂默认(变焦)`
-   - `拨盘转向: 默认(W逆/T顺)`
-2. 此时 `zvc_zoom_lever.bin` 已首次热加载。等待 **5 秒**（确认 3 秒健康窗口正常清除 `zoom_lever.guard`），连 USB 读取 `/setting/zvc/zoom_diag.log` 与文件列表：
-   - 确认 `/setting/zvc/zoom_lever.guard` **已被自动删除**；
-   - 检查 `ZL_INIT` 与 `ZL_CAM` 四个标志位：
-     - `ZL_CAM <exp_avail> <auto_avail> <pp_ok> <ticker_ok>`
-     - 期望值：`00000001 00000001 00000001 00000001`（若某位为 `0`，说明对应符号/签名未命中，立刻记录日志，无需继续盲测）。
-
-### 阶段 3：普通 W/T 快捷键重映射验收（C4 / Focus Hold 虚拟槽）
-1. 在「变焦拨杆」子页设置：`W 端 = 放大对焦`，`T 端 = 白平衡`（验证双槽分配：C4 + Focus Hold）。
-2. 退出菜单回到拍摄取景界面：
-   - 拨 `W` → 触发原厂放大对焦，且不触发原厂变焦；
-   - 拨 `T` → 打开原厂白平衡选择，且不触发原厂变焦；
-   - 进入**照片回放** → 拨 `W/T` 自动恢复原厂照片放大/缩略图索引；
-   - 测试联动 LUT：将 `W 端` 改为 `创意风格`（并开启第 7 标签「自定义键启动LUT」），验证拨 `W` 能否一键直达自定义 LUT 列表；
-   - 测试禁用：`W/T` 均设为 `禁用变焦拨杆`，确认取景与回放均无变焦动作；
-   - 测试还原：将 `W/T` 改回 `原厂默认(变焦)`，确认原厂变焦恢复正常。
-
-### 阶段 4：虚拟模式拨盘动画与防误触验收
-1. 在「变焦拨杆」子页将 `W 端` 和 `T 端` 均设为 **「虚拟模式拨盘」**。
-2. 回到静态拍照待机取景界面，逐项测试：
-   - **防误触轻碰**：轻拨一下 `T`（< 200 ms）立刻松手 → 出现半透明圆盘略微转动后平滑回弹回原档，等待 600 ms 自动收起，机身曝光模式**不变**；
-   - **按住旋转 + 过半吸附 + 600 ms 自动确认**：按住 `T` 约 0.5 秒跨过半档后松手 → 吸附到下一档（如 `P → A`），等待 600 ms 圆盘自动收起；再等待 ~500 ms 确认左上角原厂模式图标同步更新为 `A`；
-   - **提前确认与取消**：
-     - 转动选到新档位松手后，600 ms 内按 **中央 `OK` 键** → 立即收起并切换；
-     - 转动选到新档位松手后，600 ms 内按 **`MENU`** → 立即取消收起，不改模式；
-     - 转动选到新档位松手后，600 ms 内**半按/全按快门** → 立即取消拨盘，同时正常对焦/拍照；
-   - **数字档（M + PP）与 AUTO**：
-     - 切到 `1`（`M + PP Off`）、`2`（`M + PP7`）、`3`（`M + PP8`），核对曝光变为 `M` 且 PP 同步生效；
-     - 切到 `AUTO` 并从 `AUTO` 切回 `A/M`，核对引擎切换稳定无误报；
-   - **视频 / S&Q 类别切换**：按机身顶部的静止/视频/S&Q 键切换类别，核对 S&Q 下 `AUTO` 自动灰显且转动时自动跨过；录制视频中拨动 `W/T` 不弹出拨盘；
-   - **拔电池冷启动持久性**：关机拔电池重开，确认设置保留、开机无重启、无 `zoom_lever.guard` 残留。
+### 阶段 4：受控机身写入（逐项单变量解锁）
+1. **4A（仅 C4 单槽快捷键）**：先测放大对焦、再测创意风格联动 LUT、测回放透传、切回原厂与冷启动后复核 C4 静/视原值。
+2. **4B（拨盘逐项写入）**：依次单独测试 ① P/A/S/M → ② 数字档 1/2/3（M+PP）→ ③ 静态 AUTO → ④ 视频模式/视频 AUTO → ⑤ S&Q 跳档 → ⑥ 休眠唤醒与冷启动持久性（每项均核验轻碰不写、MENU/快门取消不写、外部切模式不被回写）。
+3. **4C（停用与降级恢复）**：实测 `zoom_lever.disable`、`tools/uninstall.py`、重装稳定 9 件套，确认原厂变焦与 C4 原值完全恢复。
+4. **二期可选（不纳入首轮）**：`Focus Hold` 双槽与全局 60 Hz 节拍仅在阶段 4A–4C 全部稳定闭环后再独立评估。
 
 ---
 
-## 四、异常日志采集与应急回退
+## 四、异常分级与回退原则
 
-### 出现崩溃、卡死、按键失效或功能异常时
-1. **不要连续反复重试**。先插 USB 进入服务会话，把以下诊断文件拉回电脑保存：
-   - `/setting/zvc/zoom_diag.log`（模块初始化、FW 2.03 桥接命中位、画布创建、前 64 条按键事件）
-   - `/setting/zvc/flight.log` 与 `/setting/zvc/crash.log`（如发生信号崩溃，含 `PC`/`LR`/寄存器与进程内存映射）
-   - `/setting/zvc/kmsg.log`（如有）
-   - 运行只读诊断：`python -B tools/diagnose.py --session-dir ... --toolkit-client ... --output zvc-diag.json`
-2. **仅停用变焦拨杆模块（保留 LUT / 屏幕校色 / 菜单触控）**：
-   在可写会话执行：
-   ```sh
-   : > /setting/zvc/zoom_lever.disable && sync
-   ```
-   然后关闭会话、拔电池冷启动即可恢复原厂变焦拨杆。
-3. **完全回退至稳定发布版**：
-   直接用仓库 `prebuilt/` 重跑 `tools/install.py`（不带 `--install-set`），或运行 `tools/uninstall.py`（需要彻底移除入口时加 `--remove-preload`），详见 [docs/recovery.md](recovery.md)。
+- **严禁事项**：切勿在 USB 会话中停止或杀掉 `im.elf`；写入/回读结果不明时保持供电与 USB 连接，先只读核对；插拔 USB 或开关机前必须先确认 `jiritsu` 会话正常关闭且 `loader_files_removed=true`、`service_returned=true`。
+- **L1（模块内部异常，相机可正常连接 `jiritsu`）**：
+  1. 先只读拉取 `/setting/zvc/zoom_probe.log`、`zoom_diag.log`、`flight.log`、`crash.log` 及 `tools/diagnose.py` 报告；
+  2. 仅停用拨杆模块（保留 LUT/校色/触控）：
+     ```sh
+     : > /setting/zvc/zoom_lever.disable && sync
+     ```
+  3. 正常关闭会话后拔电池冷启动。
+- **L2（怀疑预加载库或跳板异常，仍可连接 `jiritsu`）**：
+  1. 先拉日志与文件清单；
+  2. 用仓库稳定版 `prebuilt/`（9 件套）重跑 `tools/install.py --no-seed-packs` 回退；或运行 `tools/uninstall.py --remove-preload`（保留 `/etc/ld.so.preload` 第三方条目与用户滤镜数据，详见 [recovery.md](recovery.md)）；
+  3. 若需清理残留实验文件，确认已备份后再手动删除 `/setting/zvc/zvc_zoom_lever.bin`、`zoom_lever.cfg`、`zoom_lever.guard`、`zoom_probe.log`（重装稳定版默认不会主动删除它们，稳定版也不会加载它们）。
+- **L3（无法开机或无法建立 USB 服务会话）**：停止反复拔插电池重试，保留阶段 0 的完整 eMMC 备份，按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 的硬件恢复流程处理。

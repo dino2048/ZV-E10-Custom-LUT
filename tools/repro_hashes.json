@@ -1,9 +1,9 @@
 {
   "toolchain": "xPack GNU Arm Embedded GCC 15.2.1-1.1",
   "profiles": {
-    "release": {
+    "stable-release": {
       "generation": "e572995b5e1e57f31d047cd0",
-      "manifest_sha256": "a6f817826384097afcb278f3264fd7596390ec0bffe1b96c70475335eceb0426",
+      "manifest_sha256": "8f0feff10adfc3736681590185682739f3222437941591ec575ec40db1c5ddef",
       "files": {
         "zvc_fl4.ko": {
           "bytes": 19572,
@@ -23,11 +23,53 @@
         },
         "zvc_boot.elf": {
           "bytes": 29352,
-          "sha256": "e89130d233c7d9786e920f17ae46d219dfa40ce22a28170811029050d79e1f03"
+          "sha256": "ceaf3a74c59d0dc220936a04fecb95aa1ea9fabef103773655f091b836d121bb"
         },
         "libzvc_preload.so": {
-          "bytes": 64912,
-          "sha256": "fdbe6cfdd5e5e37a1e5f888b130f6c7378d408a71c259830d0a2db07c6fdcb50"
+          "bytes": 60412,
+          "sha256": "793a685158cb8ccd8f2cd10ef98a22c4a37f78056ba4499c053a7a04c6b745b7"
+        },
+        "zvc_lcd_ui.bin": {
+          "bytes": 6564,
+          "sha256": "65d4444e57fe09d48403d2f835963b069a7dcbbd83f964e8d4c12f736db5599c"
+        },
+        "zvc_lcd_icons.bin": {
+          "bytes": 17692,
+          "sha256": "0b12026f99cdc300cb890ec227f878bf81996ee0ebd8451acba72ccb3a59df10"
+        },
+        "zvc_menu_touch.bin": {
+          "bytes": 4642,
+          "sha256": "7ee6054460fa69b34df77dc66046c0add70c8459fa940198d1c4c6c8cc69e065"
+        }
+      }
+    },
+    "zoom-probe-203": {
+      "generation": "e572995b5e1e57f31d047cd0",
+      "manifest_sha256": "f7e5221996afb5fdbfe02a32f51960b7c61ee48eeb1f5392308b1629d842c106",
+      "files": {
+        "zvc_fl4.ko": {
+          "bytes": 19572,
+          "sha256": "f82feb63a363d0613f5133d49074aaf319e0e8d8aff3580c858395793c58f601"
+        },
+        "style_menu.bin": {
+          "bytes": 4064,
+          "sha256": "4c1d78b073faeda52f0497fd955092437dd0dcc35d6d187f062666f3943374ec"
+        },
+        "lut_view.bin": {
+          "bytes": 200,
+          "sha256": "2fdb1afee19d3734af2f5c4950ab800516eeb9f048bb95cbc992a5148b9a8798"
+        },
+        "zve10_looks.bin": {
+          "bytes": 39696,
+          "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
+        },
+        "zvc_boot.elf": {
+          "bytes": 29340,
+          "sha256": "55a043261a065e934a69caca513e57590b81972d1de59ebc7e4dffc8e60e77ea"
+        },
+        "libzvc_preload.so": {
+          "bytes": 64156,
+          "sha256": "9daccfb69940b91b4fcc761a0fda3f91e5dfb3e85b2501b2508a2769a86fceb9"
         },
         "zvc_lcd_ui.bin": {
           "bytes": 6564,
@@ -42,14 +84,15 @@
           "sha256": "7ee6054460fa69b34df77dc66046c0add70c8459fa940198d1c4c6c8cc69e065"
         },
         "zvc_zoom_lever.bin": {
-          "bytes": 28288,
-          "sha256": "e92581e28d1019d28de911cfd08e7535e2b79eaea543c743f690629498a09f63"
+          "bytes": 26700,
+          "sha256": "a7434997377b0881c7073aae1008215fdca29079f1ac119998274da39c50ed87"
         }
-      }
+      },
+      "target_firmware": "2.03"
     },
-    "flight-diag": {
+    "zoom-lever-203": {
       "generation": "e572995b5e1e57f31d047cd0",
-      "manifest_sha256": "215d8ed3ab9f3a4cc678fa25cf63d8546f3d64add620c74a5ed59de8fc5417fb",
+      "manifest_sha256": "d615ef91ad5232aa5578076e91e227c0f3557d13f6caf98330c8336b7c0c2c2d",
       "files": {
         "zvc_fl4.ko": {
           "bytes": 19572,
@@ -69,11 +112,58 @@
         },
         "zvc_boot.elf": {
           "bytes": 29352,
-          "sha256": "1946dddd728804307cfd0789ca1bed7eb40e0548d89ae615ca675b7c5afb4676"
+          "sha256": "73cda60efc3425e3b537f22a4858940ca0703dfbd5f48eb9e412b30f4fb21448"
         },
         "libzvc_preload.so": {
-          "bytes": 68608,
-          "sha256": "dc109451ab78cbf0e328e53ce3630defa35d707c6e87a45ab9f538383cc23b21"
+          "bytes": 64468,
+          "sha256": "da638bccd07e8c0ea9930ae1ac6ab2a05d94077207ca5bbaf8039ee7058c513e"
+        },
+        "zvc_lcd_ui.bin": {
+          "bytes": 6564,
+          "sha256": "65d4444e57fe09d48403d2f835963b069a7dcbbd83f964e8d4c12f736db5599c"
+        },
+        "zvc_lcd_icons.bin": {
+          "bytes": 17692,
+          "sha256": "0b12026f99cdc300cb890ec227f878bf81996ee0ebd8451acba72ccb3a59df10"
+        },
+        "zvc_menu_touch.bin": {
+          "bytes": 4642,
+          "sha256": "7ee6054460fa69b34df77dc66046c0add70c8459fa940198d1c4c6c8cc69e065"
+        },
+        "zvc_zoom_lever.bin": {
+          "bytes": 26816,
+          "sha256": "0acc85ee058b7a2d0444a0bcafe864e5408ceb97b1ee4242c9a97652325e0752"
+        }
+      },
+      "target_firmware": "2.03"
+    },
+    "zoom-lever-203-diag": {
+      "generation": "e572995b5e1e57f31d047cd0",
+      "manifest_sha256": "69c5600d57b223f4159bbaccc3b1f6df22433fc788d909ea1eac00fe8b095d76",
+      "files": {
+        "zvc_fl4.ko": {
+          "bytes": 19572,
+          "sha256": "f82feb63a363d0613f5133d49074aaf319e0e8d8aff3580c858395793c58f601"
+        },
+        "style_menu.bin": {
+          "bytes": 4064,
+          "sha256": "4c1d78b073faeda52f0497fd955092437dd0dcc35d6d187f062666f3943374ec"
+        },
+        "lut_view.bin": {
+          "bytes": 200,
+          "sha256": "2fdb1afee19d3734af2f5c4950ab800516eeb9f048bb95cbc992a5148b9a8798"
+        },
+        "zve10_looks.bin": {
+          "bytes": 39696,
+          "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
+        },
+        "zvc_boot.elf": {
+          "bytes": 29360,
+          "sha256": "f8ed7d717242fd04070a1a32d0fe5ed6a25f99d742886854e504514f7b661ee6"
+        },
+        "libzvc_preload.so": {
+          "bytes": 68164,
+          "sha256": "6be96e16e2a17921dd80481fe381ab19affc3cce9573d87789e953959150f27f"
         },
         "zvc_lcd_ui.bin": {
           "bytes": 6564,
@@ -88,10 +178,11 @@
           "sha256": "74bd1d9eb7a68efc6c030f1c0d46fc29f85c21f92932de46fae51eeafac45f37"
         },
         "zvc_zoom_lever.bin": {
-          "bytes": 28752,
-          "sha256": "a413b26a6422e3ae9c713638f4e105957f99d97e992446f9e333d990779a3f24"
+          "bytes": 27272,
+          "sha256": "9220604d47e2ea36640603fb31ce193fea64193e80f29229e464713ea3c64bad"
         }
-      }
+      },
+      "target_firmware": "2.03"
     }
   }
 }
