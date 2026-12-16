@@ -320,7 +320,7 @@ static bool bk_write_verify(const ZvlBackupOps *ops, uint32_t bkid, uint8_t want
 static bool bk_rollback_verify(const ZvlBackupOps *ops, uint32_t bkid, uint8_t orig)
 {
     uint32_t cur = 0xFFFFFFFFu;
-    if (ops->backup_read(bkid, &cur) == 0 && (uint8_t)(cur & 0xFFu) == orig)
+    if (ops->backup_read(bkid, &cur) >= 0 && (uint8_t)(cur & 0xFFu) == orig)
         return true;
     return bk_write_verify(ops, bkid, orig);
 }

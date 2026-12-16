@@ -132,8 +132,14 @@ def main():
                         help="bundle experimental FW 2.03-only zoom lever module (zero LD_PRELOAD input exports)")
     parser.add_argument("--zoom-probe", action="store_true",
                         help="Phase 1 read-only diagnostic probe mode for zoom lever (implies --zoom-lever)")
+    parser.add_argument("--zoom-passthrough", action="store_true",
+                        help="Phase 2 count-only input passthrough mode for zoom lever (implies --zoom-lever)")
+    parser.add_argument("--zoom-dial-dryrun", action="store_true",
+                        help="Phase 3 display-only virtual mode dial dry-run (implies --zoom-lever)")
     args = parser.parse_args()
-    if args.zoom_probe:
+    if sum(bool(x) for x in (args.zoom_probe, args.zoom_passthrough, args.zoom_dial_dryrun)) > 1:
+        parser.error("--zoom-probe, --zoom-passthrough, and --zoom-dial-dryrun are mutually exclusive")
+    if args.zoom_probe or args.zoom_passthrough or args.zoom_dial_dryrun:
         args.zoom_lever = True
     OUT.mkdir(exist_ok=True)
     out = OUT
@@ -158,6 +164,12 @@ def main():
         if args.zoom_probe:
             diagnostic_flags = [*diagnostic_flags, "-DZVC_ZOOM_PROBE"]
             out = out / "zoom-probe-203"
+        elif args.zoom_passthrough:
+            diagnostic_flags = [*diagnostic_flags, "-DZVC_ZOOM_PASSTHROUGH"]
+            out = out / "zoom-passthrough-203"
+        elif args.zoom_dial_dryrun:
+            diagnostic_flags = [*diagnostic_flags, "-DZVC_ZOOM_DIAL_DRYRUN"]
+            out = out / "zoom-dial-dryrun-203"
         else:
             out = out / "zoom-lever-203"
     if args.flight_diag:
@@ -386,6 +398,29 @@ def main():
             cfg += f"#define TOUCH_{name.upper()} {tg_syms['zvt_' + name] & ~1:#x}u\n"
         tg_bytes = ", ".join(hex(byte) for byte in tg_data)
         cfg += f"static const uint8_t touch_gates[] = {{ {tg_bytes} }};\n"
+    if args.zoom_lever and not args.zoom_probe:
+        zg_elf, zg_bin = out / "zoom_gates.elf", out / "zoom_gates.bin"
+        run([arm_tool("gcc"), "-march=armv7-a", "-mthumb", "-nostdlib", "-static",
+             "-Wl,-Ttext=0", "-Wl,-e,zvl_gate_snd", "-Wl,--build-id=none",
+             BASE / "zoom_lever/zoom_lever_gates.S", "-o", zg_elf])
+        zg_syms = nm_syms(zg_elf)
+        run([arm_tool("objcopy"), "-O", "binary", "-j", ".text", zg_elf, zg_bin])
+        zg_data = zg_bin.read_bytes()
+        if not 0 < len(zg_data) <= 1024:
+            raise SystemExit(f"Zoom lever gates exceed reserved cave ({len(zg_data)} B)")
+        cfg += f"#define ZOOM_BRIDGE_SO {preload_syms['zvc_zoom_bridge']:#x}u\n"
+        for name in (
+            "gate_snd", "gate_cb_panel", "gate_cb_direct", "gate_cb_convert",
+            "gate_cb_direct_nu", "gate_cb_cap", "gate_cb_fmag", "gate_create",
+            "orig_snd", "orig_cb_panel", "orig_cb_direct", "orig_cb_convert",
+            "orig_cb_direct_nu", "orig_cb_cap", "orig_cb_fmag", "orig_create",
+            "bridge_ptr", "resume_snd", "resume_panel", "lit_panel",
+            "target_direct", "resume_direct", "target_convert", "resume_convert",
+            "resume_cap", "resume_fmag", "resume_create",
+        ):
+            cfg += f"#define ZOOM_{name.upper()} {zg_syms['zvl_' + name] & ~1:#x}u\n"
+        zg_bytes = ", ".join(hex(byte) for byte in zg_data)
+        cfg += f"static const uint8_t zoom_gates[] = {{ {zg_bytes} }};\n"
     (out / "boot_cfg.h").write_text(cfg, encoding="utf-8", newline="\n")
 
     # 1) Build freestanding static ARM zvc_boot.elf
@@ -424,6 +459,10 @@ def main():
         zl_cmd = [sys.executable, "-B", BASE / "zoom_lever/build_zoom_lever.py", "--out", zl_out]
         if args.zoom_probe:
             zl_cmd.append("--probe")
+        elif args.zoom_passthrough:
+            zl_cmd.append("--passthrough")
+        elif args.zoom_dial_dryrun:
+            zl_cmd.append("--dial-dryrun")
         if args.flight_diag:
             zl_cmd.append("--flight-diag")
         run(zl_cmd)

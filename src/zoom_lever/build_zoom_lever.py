@@ -50,7 +50,11 @@ def run(tool, *args, cwd=None):
     )
 
 
-def build_zoom_lever(out_path: Path | None = None, flight_diag: bool = False, probe: bool = False) -> bytes:
+def build_zoom_lever(out_path: Path | None = None, flight_diag: bool = False,
+                     probe: bool = False, passthrough: bool = False,
+                     dial_dryrun: bool = False) -> bytes:
+    if sum(bool(x) for x in (probe, passthrough, dial_dryrun)) > 1:
+        raise ValueError("probe, passthrough, and dial_dryrun are mutually exclusive")
     OUT.mkdir(exist_ok=True)
     # Regenerate dial font header if missing
     if not (HERE / "zl_dial_font.h").is_file():
@@ -65,6 +69,10 @@ def build_zoom_lever(out_path: Path | None = None, flight_diag: bool = False, pr
             extra.append("-DZVC_FLIGHT_DIAG")
         if probe:
             extra.append("-DZVL_STAGE_PROBE")
+        elif passthrough:
+            extra.append("-DZVL_STAGE_PASSTHROUGH")
+        elif dial_dryrun:
+            extra.append("-DZVL_STAGE_DIAL_DRYRUN")
         repro_flags = [
             "-frandom-seed=zvc_zoom_lever",
             f"-ffile-prefix-map={REPO_ROOT.as_posix()}=.",
@@ -72,7 +80,7 @@ def build_zoom_lever(out_path: Path | None = None, flight_diag: bool = False, pr
             f"-fdebug-prefix-map={REPO_ROOT.as_posix()}=.",
             f"-fdebug-prefix-map={REPO_ROOT}=.",
         ]
-        run("gcc", "-march=armv7-a", "-mthumb", "-mfpu=vfpv3", "-mfloat-abi=softfp",
+        run("gcc", "-march=armv7-a", "-mthumb", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp",
             "-Os", "-fPIC", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
             "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fvisibility=hidden",
             "-Wall", "-Wextra", "-Wno-unused-function",
@@ -85,6 +93,13 @@ def build_zoom_lever(out_path: Path | None = None, flight_diag: bool = False, pr
         relocs = run("readelf", "-Wr", elf)
         if undef or re.search(r"\bR_ARM_\w+", relocs):
             raise ValueError(f"zoom_lever image has unresolved names ({undef}) or relocations ({relocs})")
+        disasm = run("objdump", "-d", elf)
+        bad_vfp = [
+            line.strip() for line in disasm.splitlines()
+            if re.match(r"^\s*[0-9a-f]+:\s+[0-9a-f ]+\tv[a-z0-9.]+\s+.*\b(?:d(?:1[6-9]|2[0-9]|3[01])|q(?:[0-9]|1[0-5]))\b", line)
+        ]
+        if bad_vfp:
+            raise ValueError(f"zoom_lever image uses VFPv3-D32/NEON registers unsupported on BIONZ X D16 CPU: {bad_vfp[:4]}")
 
         symbols = {name: int(addr, 16) for addr, name in
                    re.findall(r"^([0-9a-fA-F]+)\s+\w\s+(zvl_\w+)$", run("nm", elf), re.M)}
@@ -131,8 +146,11 @@ def main():
     p.add_argument("--out", type=Path, default=None, help="Output ZVZL binary path")
     p.add_argument("--flight-diag", action="store_true", help="Enable /setting/zvc/zoom_diag.log tracing")
     p.add_argument("--probe", action="store_true", help="Build Phase 1 zero-hook read-only diagnostic probe")
+    p.add_argument("--passthrough", action="store_true", help="Build Phase 2 count-only input passthrough module")
+    p.add_argument("--dial-dryrun", action="store_true", help="Build Phase 3 display-only virtual mode dial module (zero camera writes)")
     args = p.parse_args()
-    build_zoom_lever(args.out, flight_diag=args.flight_diag, probe=args.probe)
+    build_zoom_lever(args.out, flight_diag=args.flight_diag, probe=args.probe,
+                     passthrough=args.passthrough, dial_dryrun=args.dial_dryrun)
 
 
 if __name__ == "__main__":

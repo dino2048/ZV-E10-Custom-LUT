@@ -11,6 +11,7 @@ enum {
     ZVL_ABI          = 1u,
     ZVL_MAGIC        = 0x4C5A565Au, /* "ZVZL" */
     ZVL_BRIDGE_READY = 0x314C565Au, /* "ZVL1" */
+    ZVL_CAVE_OFFSET  = 0x1300u,     /* Native cave offset inside lv_base (after ZVT) */
     ZVL_LIMIT        = 98304u,      /* 96 KiB max module code + rodata */
     ZVL_STATE_BYTES  = 16384u,      /* Host-allocated RW state buffer */
 };

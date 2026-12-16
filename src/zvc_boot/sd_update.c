@@ -1280,7 +1280,7 @@ void zvc_sd_menu_redraw(u32 menu, u32 flags)
             set_text(menu + MENU_FIRST_BUTTON + 3 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL, "");
             set_text(menu + MENU_FIRST_BUTTON + 4 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
                      zvc_sd_lang_text(zvc_menu_touch_enabled() ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
-#if defined(ZVC_ZOOM_LEVER) && !defined(ZVC_ZOOM_PROBE)
+#if defined(ZVC_ZOOM_LEVER) && !defined(ZVC_ZOOM_PROBE) && !defined(ZVC_ZOOM_PASSTHROUGH) && !defined(ZVC_ZOOM_DIAL_DRYRUN)
             set_text(menu + MENU_FIRST_BUTTON + 5 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL, "");
 #endif
         }
@@ -1331,7 +1331,7 @@ static void make_lcd_list(PageFrame *current)
         append_row(LCD_OPEN, LCD_PRESETS, ZVC_TXT_LCD_PRESET);
         append_row(LCD_RESET, 0, ZVC_TXT_LCD_RESET);
         append_row(MENU_TOUCH, 0, ZVC_TXT_MENU_TOUCH);
-#if defined(ZVC_ZOOM_LEVER) && !defined(ZVC_ZOOM_PROBE)
+#if defined(ZVC_ZOOM_LEVER) && !defined(ZVC_ZOOM_PROBE) && !defined(ZVC_ZOOM_PASSTHROUGH) && !defined(ZVC_ZOOM_DIAL_DRYRUN)
         append_row(LCD_OPEN, ZOOM, ZVC_TXT_ZOOM_LEVER);
 #endif
         break;
@@ -1603,13 +1603,13 @@ static void choose_row(u32 index)
     }
     case ZOOM_SELECT_FUNC:
         if (zvc_zoom_lever_set_func(browser.zoom_target == 0, (uint8_t)row.index))
-            notice(ZVC_TXT_LCD_FAILED, 0);
+            notice(ZVC_TXT_ZOOM_FAILED, 0);
         else
             go_back();
         break;
     case ZOOM_TOGGLE_DIR:
         if (zvc_zoom_lever_toggle_dir())
-            notice(ZVC_TXT_LCD_FAILED, 0);
+            notice(ZVC_TXT_ZOOM_FAILED, 0);
         break;
 #endif
     case LCD_APPLY:

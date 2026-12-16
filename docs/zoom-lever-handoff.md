@@ -1,32 +1,52 @@
 # W/T 变焦拨杆与虚拟模式拨盘 — 架构实现、跨 OS 可复现构建与接续开发文档
 
 > [!NOTE]
-> 本文档面向在**另一台电脑（Windows / macOS Intel / macOS Apple Silicon / Linux）**接续推进本工作的开发者，所有参数、偏移、魔数、尺寸与哈希均以当前分支实际源码和构建输出为唯一事实来源。
-> 真机分阶段安全验证与回退操作请配合阅读：[zoom-lever-debug-plan.md](zoom-lever-debug-plan.md)。
+> 本文档面向在**另一台电脑（Windows / macOS Intel / macOS Apple Silicon / Linux）**复现或接续推进本工作的开发者，所有参数、偏移、魔数、尺寸与哈希均以当前 `feat/zoom-lever-debug` 分支实际源码与 [tools/repro_hashes.json](../tools/repro_hashes.json) 为唯一事实来源。
+> 真机分阶段安全验证记录与回退操作请配合阅读：[zoom-lever-debug-plan.md](zoom-lever-debug-plan.md)。
 
 ---
 
-## 一、当前开发状态总览（方案 B 加固后）
+## 一、当前开发与实机验收总览（方案 B 加固后）
 
 | 项目 | 当前状态 |
 | --- | --- |
-| **开发分支** | `feat/zoom-lever-debug`（`main` 与 `prebuilt/` 9 件稳定版保持原样未改动） |
+| **开发分支** | `feat/zoom-lever-debug`（`main` 与 `prebuilt/` 9 件稳定版保持原样，与 `stable-release` 0-bit 漂移） |
 | **目标机型与固件** | 实验功能**仅限**第一代 Sony ZV-E10 **FW 2.03**（`/version.txt` = `30110_06.2026060501`，`jiritsu` 后端）；稳定版 9 件套继续兼容 FW 2.02 与 2.03 |
-| **关键安全架构（方案 B）** | ① `libzvc_preload.so` **零 Sony 输入符号导出**（已彻底移除 `LD_PRELOAD` 8 符号垫片），`zvc.disable` 与 `boot.guard` 可 100% 恢复原厂输入<br>② 构建默认输出稳定 9 件套；实验包需显式传 `--zoom-probe` 或 `--experimental-zoom-lever`，并在安装器与运行时双重锁死 FW 2.03<br>③ 菜单读文案与模块加载彻底解耦；`zoom_lever.guard` 全入口强制校验 + 连续 ≥30 帧且 ≥3 s + `unlink` 复核清除<br>④ 虚拟槽首期缩减为 **C4 单槽事务化**（先存盘备份→写→回读→失败回滚→保留恢复掩码→不覆盖用户手动修改，不触碰 Focus Hold）<br>⑤ 拨盘强制有效呈现才允许提交、拒接管未知曝光值、尊重外部模式切换、移除 15 ms 线程抑制、关闭全局 60 Hz 改写与槽 32 盲回退 |
-| **离线验证状态** | 宿主 C 单测 9 组全绿（含全部安全边界回归）、`tools/test_install.py` 20/20 通过、离线守卫/SD 打包全档位通过、4 套构建双清重编 100% 一致且零泄漏 |
-| **下一步（真机接续）** | **阶段 1 已就绪**：安装 `--zoom-probe` 零 Hook 只读探针获取 FW 2.03 8 个输入符号与 5 个精灵辅助的实机偏移与 16B 字节 → 再落地 `zvc_boot.elf` 字节门禁跳板进入阶段 2–4 |
+| **实机验收状态** | **阶段 0 / 1 / 2 / 3 / 4A / 4B / 4C 全部在 FW 2.03 真机通过**（含拍照专用波轮 `ZVL_DIAL_STILL_ONLY=1`、单槽拒收提示 `ZVC_TXT_ZOOM_FAILED`、电源开关休眠唤醒、C4 原值 `0x3B/0xA2` 事务恢复与 `zoom_lever.disable` L1 隔离恢复） |
+| **关键安全架构（方案 B）** | ① `libzvc_preload.so` **零 Sony 输入符号导出**（输入改由 `zvc_boot.elf` 冻结 `im.elf` 后写入的字节门禁休眠跳板 `zoom_lever_gates.S` 转发），`zvc.disable`、`boot.guard` 与 `zoom_lever.disable` 可 100% 恢复原厂输入<br>② 构建默认输出稳定 9 件套；实验包需显式传 `--zoom-probe` / `--zoom-passthrough` / `--zoom-dial-dryrun` / `--experimental-zoom-lever`，并在安装器与运行时双重锁死 FW 2.03<br>③ 菜单读文案与模块加载彻底解耦；`zoom_lever.guard` 全入口强制校验 + 连续 ≥30 帧且 ≥3 s + `unlink` 复核清除<br>④ 虚拟槽首期收敛为 **C4 单槽事务化**（先存盘备份→写→回读→失败回滚→保留恢复掩码→不覆盖用户手动修改，绝不触碰镜头 `Focus Hold`），单槽冲突弹出专用提示 `ZVC_TXT_ZOOM_FAILED`<br>⑤ 虚拟模式拨盘默认 **`ZVL_DIAL_STILL_ONLY = 1`**（仅拍照模式生效，视频与 S&Q 透传原生变焦），强制有效呈现才允许提交、拒接管未知曝光值、尊重外部切换、30 Hz 原厂节拍（`ZVL_ENABLE_WS_60HZ = 0`） |
+| **离线验证状态** | 宿主 C 单测 **9/9 PASS**、`tools/test_install.py` **20/20 PASS**、`src/zoom_lever/test_zoom_gates_offline.py` **PASS**、**全部 6 套构建**双清重编 100% 逐字节一致、零宿主路径泄漏、零 Sony 输入符号导出、VFPv3-D16 指令门禁全绿 |
+| **下一步（发布前收尾）** | 在另一操作系统（macOS 或 Linux）用同一 xPack GCC `15.2.1-1.1` 复验 `python3 -B tools/verify_repro_build.py --all` 确认跨 OS 0-bit 漂移后，再决定正式发版与合入 `main` |
 
 ---
 
-## 二、跨 OS 字节级一致构建
+## 二、实机验证沉淀的关键硬件与固件约束（复现必读）
 
-### 2.1 锁定工具链版本
+以下 5 条约束均在 FW 2.03 真机调试中实证并已固化到构建脚本或运行时代码中，后续维护不可破坏：
+
+1. **BIONZ X CPU 仅支持 VFPv3-D16（无 `d16..d31` 与 NEON）**：
+   - 使用 `-mfpu=vfpv3` 时 GCC 会在三角/浮点布局函数（如 `zvl_dial_layout`）中生成 `d16..d22` 指令，在真机触发 `SIGILL` 立即黑屏重启。
+   - `src/zoom_lever/build_zoom_lever.py` 已强制使用 **`-mfpu=vfpv3-d16 -mfloat-abi=softfp`**，并在链接后对 `objdump -d` 结果执行正则检查，若出现任何 VFP 指令引用 `d16..d31` 或 `q0..q15` 直接使构建失败。
+2. **Sony ZV-E10 电源开关 OFF→ON 为 Suspend-to-RAM（`im.elf` 常驻）**：
+   - 拨动电源开关关机再开机不会重启 `im.elf`。不可在收到电源键事件后设置永久性单向停用标志；`src/zoom_lever/zl_main.c` 使用非锁死的 **`ZVL_POWER_QUIET_MS = 1000`** 静默窗口（`power_quiet_until_ms`）并清空按住态，既保证关机流程零干扰，又保证唤醒后立即恢复。
+3. **FW 2.03 `Backup_read` 成功返回值为字节数 `1`**：
+   - 真机实测 C4 静/视属性（`0x01070C15` / `0x010719A7`）均为 1 字节（实机原值 `0x3B` / `0xA2`），`Backup_read` 成功返回 `1` 而非 `0`。`src/zoom_lever/zl_input.c` 的回滚校验已对齐 `>= 0` 语义（宿主机单测 `test_zoom_lever_host.c` 同步覆盖）。
+4. **虚拟模式拨盘默认仅拍照模式启用（`ZVL_DIAL_STILL_ONLY = 1`）**：
+   - `src/zoom_lever/zl_main.c` 默认定义 `ZVL_DIAL_STILL_ONLY = 1`，仅在 `category == ZVL_DIAL_CATEGORY_STILL && !sh.movie_mode` 时拦截 W/T 弹出虚拟波轮；视频模式与 S&Q 模式下 W/T 直接透传原生变焦，规避视频模式叠加层动画卡顿并保留拍视频时的电动变焦手感。
+5. **稳定版 0-bit 隔离与 `jiritsu` 64 KiB 传输边界**：
+   - 所有实验菜单文案（如 `ZVC_TXT_ZOOM_FAILED`）均用 `#ifdef ZVC_ZOOM_LEVER` 严格包裹，确保 `stable-release` 与 `prebuilt/` 零字节变化。
+   - `zoom-lever-203` 的 `libzvc_preload.so` 尺寸为 `64,740 B`（距离 `jiritsu` 单次 `SET_FILE2` 65,536 B 上限余量 `796 B`）；若需通过 `jiritsu` shell 只读拉取 > 32 KiB 的文件，需分块读取，参见 [jiritsu-64k-output-limit.md](jiritsu-64k-output-limit.md)。
+
+---
+
+## 三、跨 OS 字节级一致构建
+
+### 3.1 锁定工具链版本
 
 请统一使用 **xPack GNU Arm Embedded GCC `15.2.1-1.1`**：
 
 - 官方发布页：<https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack/releases/tag/v15.2.1-1.1>
 - 各平台包名：
-  - Windows x64：`xpack-arm-none-eabi-gcc-15.2.1-1.1-win32-x64.zip`
+  - Windows x64：`xpack-arm-none-eabi-gcc-15.2.1-1.1-win32-x64.zip`（SHA-256：`bae6a3d1667697ce750c3b13d6d26d80973ecedc2cc87bf04869e83447fd93ea`）
   - macOS Apple Silicon：`xpack-arm-none-eabi-gcc-15.2.1-1.1-darwin-arm64.tar.gz`
   - macOS Intel：`xpack-arm-none-eabi-gcc-15.2.1-1.1-darwin-x64.tar.gz`
   - Linux x86_64：`xpack-arm-none-eabi-gcc-15.2.1-1.1-linux-x64.tar.gz`
@@ -41,21 +61,21 @@ export ZVC_ARM_TOOLCHAIN="$HOME/toolchains/xpack-arm-none-eabi-gcc-15.2.1-1.1/bi
 
 ```powershell
 # Windows PowerShell
-$env:ZVC_ARM_TOOLCHAIN = "C:\toolchains\xpack-arm-none-eabi-gcc-15.2.1-1.1\bin"
+$env:ZVC_ARM_TOOLCHAIN = "C:\Users\<你>\toolchains\xpack-arm-none-eabi-gcc-15.2.1-1.1\bin"
 ```
 
-### 2.2 确定性构建加固项
+### 3.2 确定性构建加固项
 
 1. 固定编译环境（`src/arm_toolchain.py`）：`LC_ALL=C`、`LANG=C`、`TZ=UTC`、`SOURCE_DATE_EPOCH=0`。
 2. 消除宿主路径与 LTO 漂移（`build_boot.py`、`build_zoom_lever.py`）：统一使用 POSIX 相对路径 + `cwd` + `-frandom-seed` + `-ffile-prefix-map` + `-fdebug-prefix-map` + `-Wl,--build-id=none`。
 3. 剥离宿主架构元数据：`zvc_boot.elf` 执行 `objcopy --strip-all --remove-section=.comment --remove-section=.ARM.attributes`，`libzvc_preload.so` 执行 `objcopy --strip-unneeded --remove-section=.comment --remove-section=.ARM.attributes`。
 4. 统一 LF (`\n`) 行尾与 `prebuilt/zvc_fl4.ko` 复用哈希校验。
-5. 自动门禁检查（`build_boot.py` + `verify_repro_build.py`）：断言 `libzvc_preload.so` 零 `NEEDED`、零重定位、**零 Sony 输入符号导出**。
+5. 自动门禁检查（`build_boot.py`、`build_zoom_lever.py`、`verify_repro_build.py`）：断言 `libzvc_preload.so` 零 `NEEDED`、零重定位、**零 Sony 输入符号导出**；断言 `zvc_zoom_lever.bin` 零未解析符号、零重定位、**零 VFPv3-D32/NEON 指令**。
 
-### 2.3 构建与跨 OS 校验命令
+### 3.3 构建与跨 OS 校验命令
 
 ```bash
-# 一键验证全部 4 套构建（每套双清重编 + 零宿主泄漏 + 零输入导出 + 锁哈希比对）
+# 一键验证全部 6 套构建（每套双清重编 + 零宿主泄漏 + 零输入导出 + 锁哈希比对）
 python3 -B tools/verify_repro_build.py --all
 
 # 1) 稳定 9 件套（FW 2.02 & 2.03）-> src/zvc_boot/build/lcd-ui-icons-release/manual-install/
@@ -65,46 +85,57 @@ python3 -B tools/build_release.py
 #    -> src/zvc_boot/build/lcd-ui-icons-release/zoom-probe-203/manual-install/
 python3 -B tools/build_release.py --zoom-probe
 
-# 3) 实验加固版 10 件套（FW 2.03 only）
+# 3) 阶段 2 仅输入转发计数 10 件套（FW 2.03 only）
+#    -> src/zvc_boot/build/lcd-ui-icons-release/zoom-passthrough-203/manual-install/
+python3 -B tools/build_release.py --zoom-passthrough
+
+# 4) 阶段 3 仅拨盘显示演练 10 件套（FW 2.03 only，零机身写入）
+#    -> src/zvc_boot/build/lcd-ui-icons-release/zoom-dial-dryrun-203/manual-install/
+python3 -B tools/build_release.py --zoom-dial-dryrun
+
+# 5) 阶段 4 正式加固实验版 10 件套（FW 2.03 only，含 ZVL_DIAL_STILL_ONLY=1）
 #    -> src/zvc_boot/build/lcd-ui-icons-release/zoom-lever-203/manual-install/
 python3 -B tools/build_release.py --experimental-zoom-lever
 
-# 4) 实验加固 + Flight-Diag 10 件套（libzvc_preload.so > 64 KiB，安装时自动走分块上传+MD5 回读）
+# 6) 正式加固 + Flight-Diag 10 件套（libzvc_preload.so > 64 KiB，安装时自动分块上传+MD5 回读）
 #    -> src/zvc_boot/build/lcd-ui-icons-release/zoom-lever-203/flight-diag/manual-install/
 python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag
 ```
 
-### 2.4 锁定产物 SHA-256 对照表（`tools/repro_hashes.json`）
+### 3.4 锁定产物 SHA-256 对照表（同步自 `tools/repro_hashes.json`）
 
-- 全部 4 套共享的 7 个基础/UI 文件（与 `prebuilt/manifest.json` 一致）：
+- 全部 6 套共享的 7 个基础/UI 文件（与 `prebuilt/manifest.json` 逐字节一致）：
   - `zvc_fl4.ko` (`19,572 B`): `f82feb63a363d0613f5133d49074aaf319e0e8d8aff3580c858395793c58f601`
   - `style_menu.bin` (`4,064 B`): `4c1d78b073faeda52f0497fd955092437dd0dcc35d6d187f062666f3943374ec`
   - `lut_view.bin` (`200 B`): `2fdb1afee19d3734af2f5c4950ab800516eeb9f048bb95cbc992a5148b9a8798`
   - `zve10_looks.bin` (`39,696 B`): `4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773`
   - `zvc_lcd_ui.bin` (`6,564 B`): `65d4444e57fe09d48403d2f835963b069a7dcbbd83f964e8d4c12f736db5599c`
   - `zvc_lcd_icons.bin` (`17,692 B`): `0b12026f99cdc300cb890ec227f878bf81996ee0ebd8451acba72ccb3a59df10`
-  - `zvc_menu_touch.bin` (`4,642 B`，非 diag): `7ee6054460fa69b34df77dc66046c0add70c8459fa940198d1c4c6c8cc69e065`
-- 各档位专属产物：
+  - `zvc_menu_touch.bin` (`4,642 B`，非 diag): `7ee6054460fa69b34df77dc66046c0add70c8459fa940198d1c4c6c8cc69e065`（diag 版为 `4,834 B`: `74bd1d9eb7a68efc6c030f1c0d46fc29f85c21f92932de46fae51eeafac45f37`）
+
+- 全部 6 个档位专属产物：
 
 | 档位 | `zvc_boot.elf` | `libzvc_preload.so` | `zvc_zoom_lever.bin` | `manifest.json` SHA-256 |
 | --- | --- | --- | --- | --- |
 | `stable-release` (9 件) | `29,352 B`<br>`ceaf3a74c59d0dc2...` | `60,412 B` (余量 5,124 B)<br>`793a685158cb8ccd...` | — | `8f0feff10adfc3736681590185682739f3222437941591ec575ec40db1c5ddef` |
-| `zoom-probe-203` (10 件, `2.03`) | `29,340 B`<br>`55a043261a065e93...` | `64,156 B` (余量 1,380 B)<br>`9daccfb69940b91b...` | `26,700 B`<br>`a7434997377b0881...` | `f7e5221996afb5fdbfe02a32f51960b7c61ee48eeb1f5392308b1629d842c106` |
-| `zoom-lever-203` (10 件, `2.03`) | `29,352 B`<br>`73cda60efc3425e3...` | `64,468 B` (余量 1,068 B)<br>`da638bccd07e8c0e...` | `26,816 B`<br>`0acc85ee058b7a2d...` | `d615ef91ad5232aa5578076e91e227c0f3557d13f6caf98330c8336b7c0c2c2d` |
-| `zoom-lever-203-diag` (10 件, `2.03`) | `29,360 B`<br>`f8ed7d717242fd04...` | `68,164 B` (分块传输)<br>`6be96e16e2a17921...` | `27,272 B`<br>`9220604d47e2ea36...` | `69c5600d57b223f4159bbaccc3b1f6df22433fc788d909ea1eac00fe8b095d76` |
+| `zoom-probe-203` (10 件, `2.03`) | `29,348 B`<br>`c968f36240adf391...` | `64,380 B` (余量 1,156 B)<br>`780d64a9e59c923e...` | `27,104 B`<br>`5b9adba79962c305...` | `1f4c4d27da8a4a32635dd97b128bce3497453d4c87e72cf6c498771d417fcf6d` |
+| `zoom-passthrough-203` (10 件, `2.03`) | `32,716 B`<br>`2e935027f2d8347f...` | `64,524 B` (余量 1,012 B)<br>`89cec1b8b0ec954c...` | `25,678 B`<br>`484e3258aa2e2357...` | `f8c1c42363a136f5aa9ce9fe400c0c05b4e08b54f77a847a3c151cf15ebfc26a` |
+| `zoom-dial-dryrun-203` (10 件, `2.03`) | `32,716 B`<br>`2e935027f2d8347f...` | `64,524 B` (余量 1,012 B)<br>`89cec1b8b0ec954c...` | `28,782 B`<br>`9ec94935475d0524...` | `fa3993e51c7ee29c85f7610cdc309672f0941dccd475931a9f6a742afb9c44d7` |
+| **`zoom-lever-203` (10 件, `2.03`)** | **`32,716 B`**<br>`1fe5adabbfe87de2...` | **`64,740 B`** (余量 796 B)<br>`c6b25034bba286ef...` | **`27,314 B`**<br>`242f134ba076521f...` | **`78c495296a0964bf84d2d66faf457cc4e2ae7d703bb502fac092019b516eacf3`** |
+| `zoom-lever-203-diag` (10 件, `2.03`) | `32,724 B`<br>`554faa1879f6333b...` | `68,428 B` (分块传输)<br>`ac2358964a73bf0f...` | `27,778 B`<br>`ec7510994b378114...` | `af4c836ac6d513134c06ac429d850ba0c7f045c9aabc426122e1352643353edd` |
 
-完整 64 位 SHA-256 见 `tools/repro_hashes.json`。
+完整 64 位 SHA-256 见 [tools/repro_hashes.json](../tools/repro_hashes.json)。
 
 ---
 
-## 三、已实现功能与精确规格（与源码逐项对齐）
+## 四、已实现功能与精确规格（与源码逐项对齐）
 
-### 3.1 W/T 功能枚举（见 `src/zoom_lever/zoom_lever.h`）
+### 4.1 W/T 功能枚举（见 `src/zoom_lever/zoom_lever.h`）
 
 | 枚举值 | 名称 | FuncID | 备注 |
 | ---: | --- | --- | --- |
 | `0` | 原厂默认(变焦) / Stock (Zoom) | — | 原厂行为 |
-| `1` | 虚拟模式拨盘 / Virtual Mode Dial | — | 8 档圆盘 |
+| `1` | 虚拟模式拨盘 / Virtual Mode Dial | — | 8 档圆盘（`ZVL_DIAL_STILL_ONLY = 1`，仅拍照模式生效） |
 | `2` | 禁用变焦拨杆 / Disable Lever | — | 屏蔽变焦 |
 | `3` | 放大对焦 / Focus Magnifier | `0x1D` | C4 虚拟槽 |
 | `4` | 白平衡 / White Balance | `0x0B` | C4 虚拟槽 |
@@ -123,29 +154,57 @@ python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag
 | `17` | 人脸检测 / Face Detect | `0x07` | C4 虚拟槽 |
 | `18` | 对象跟踪 / Lock-on AF | `0x16` | C4 虚拟槽 |
 
-> **首期单槽约束**：`ZVL_ENABLE_VSLOT_B = 0`（默认关闭 `Focus Hold` 槽），仅使用无实体键的 `C4` (`0x150103A0`，静 `0x01070C15` / 视 `0x010719A7`)。支持“一端拨盘/禁用/原厂 + 另一端 C4 快捷键”或“两端同一快捷键共享 C4”；若两端选择不同快捷键将安全拒绝，绝不触碰镜头实体 `Focus Hold` 键。
+> **首期单槽约束**：`ZVL_ENABLE_VSLOT_B = 0`（默认关闭 `Focus Hold` 槽），仅使用无实体键的 `C4` (`0x150103A0`，静 `0x01070C15` / 视 `0x010719A7`)。支持“一端拨盘/禁用/原厂 + 另一端 C4 快捷键”或“两端同一快捷键共享 C4”；若两端选择不同快捷键将安全拒绝并弹出专用提示 `ZVC_TXT_ZOOM_FAILED`，绝不触碰镜头实体 `Focus Hold` 键。
 
-### 3.2 虚拟模式拨盘与安全交互约束
+### 4.2 虚拟模式拨盘与安全交互约束
 
+- **生效范围（`ZVL_DIAL_STILL_ONLY = 1`）**：仅在**拍照（Still）模式**下响应 W/T 唤起虚拟模式拨盘；视频模式与 S&Q 模式下 W/T 直接透传回原生变焦。
 - **8 档位**：`P` / `A` / `S` / `M` / `1` (`M + PP OFF`) / `2` (`M + PP7`) / `3` (`M + PP8`) / `AUTO`。
-- **交互与防误触**：按住 90°/s 旋转、按最后实际显示位姿过半吸附（150–240 ms）、松手后 600 ms 停留自动确认（晚松手 300 ms 保底）、OK 提前确认、MENU 取消、快门（S1/S2）取消候选且无条件放行正常拍摄、S&Q 自动灰显并跳过 `AUTO`、录像中禁止弹盘。
+- **交互与防误触**：按住 90°/s 旋转、按最后实际显示位姿过半吸附（150–240 ms）、松手后 600 ms 停留自动确认（晚松手 300 ms 保底）、OK 提前确认、MENU 取消、快门（S1/S2）取消候选且无条件放行正常拍摄。
 - **硬性安全门禁**：
   - **无有效呈现绝不提交**：只有本次手势内 `zvl_canvas_blit_tile()` 返回 `true` 并调用 `zvl_dial_note_presented()` 后，才允许提交机身设置。
   - **未知模式绝不猜测**：若当前曝光值既不是 `P/A/S/M` 也不是精确匹配的 `AUTO`，`zvl_dial_driver_read()` 直接返回 `false`，不弹盘、不映射为 `AUTO`。
   - **尊重外部状态变化**：确认前比对当前实读模式与手势起始 `start_mode`；若等待期间机身被外部切换，直接取消并保留外部新模式。
-  - **精准事件过滤**：已移除线程级 15 ms 无差别抑制，`createEvent` 仅过滤精确 `(keycode, edge)`，电源与快门永远放行；回放切换时保持按住态成对结束。
+  - **精准事件过滤与休眠恢复**：`createEvent` 仅过滤精确 `(keycode, edge)`，电源与快门永远放行；电源事件触发 `1000 ms` 非锁死静默窗口（`power_quiet_until_ms`），确保关机无干扰、Suspend-to-RAM 唤醒后立即恢复。
 
 ---
 
-## 四、底层架构与代码精确锚点
+## 五、底层架构与 FW 2.03 实机验证锚点
 
-### 4.1 二进制格式与存储边界
+### 5.1 二进制格式与存储边界
 
 - **配置文件**：`/setting/zvc/zoom_lever.cfg`，魔数 **`ZVLC`** (`0x434C565A`)，版本 `1`，固定 `32 B`（含 `bk_written_mask`、`bk_orig[4]`、`bk_applied[4]` 与 IEEE CRC32）。
 - **独立 PIC 模块**：`/setting/zvc/zvc_zoom_lever.bin`，魔数 **`ZVZL`** (`0x4C5A565A`)，ABI `1`，总长下限 `48 B`、上限 **`98,348 B`**（16 B 外头 + 28 B 入口表 + 最多 98,304 B 代码）。主机 `camera_install.py` 与设备 `zoom_lever_loader.c` 均校验：CRC32、6 个入口 Thumb 位与代码边界、`slot_state` 4 字节对齐且防溢出且全零、文件精确 EOF。
-- **渲染区域**：在 Sony 原生 `640×480` RGBA4444 `GEN_CacheInsImg` 透明覆盖层上局部绘制 **`272×288`** 瓦片（双缓冲差分上传，使用统一校验后的 `bmp_pitch`，默认保持 30 Hz 原厂节拍，`ZVL_ENABLE_WS_60HZ = 0`）。
+- **渲染区域**：在 Sony 原生 `640×480` RGBA4444 `GEN_CacheInsImg` 透明覆盖层上局部绘制 **`272×288`** 瓦片（双缓冲差分上传，使用 `GRM_bitmapGetRowPixelCount` 返回的实测 `pitch=1280`，保持 30 Hz 原厂节拍 `ZVL_ENABLE_WS_60HZ = 0`）。
 
-### 4.2 FW 2.03 `viewUnified2.so` 桥接签名表（精确摘自 `src/zoom_lever/zl_camera_203.c`）
+### 5.2 FW 2.03 `libObj.so` 字节门禁输入跳板表（实机捕获并验收，见 `src/zoom_lever/zoom_lever_gates.S` 与 `zvc_boot.c`）
+
+全部 8 个输入入口均位于 `libObj.so`，由 `zvc_boot.elf` 在 `im.elf` 冻结窗口内逐字节核对原始序言后写入跳板，休眠门控代码（404 B）装载于 `viewUnified2.so` 代码洞 `lv_base + 0x1300`（`ZVL_CAVE_OFFSET`）；若 `zvc_zoom_bridge.{on_snd,on_cb,on_create} == 0` 直接跳回原序言 thunk，任意一处校验失败全量原子回滚：
+
+| 序号 | 符号（均位于 `libObj.so`） | 偏移 | 补丁长度与对齐 | 特殊重定位处理 |
+| --- | --- | --- | --- | --- |
+| `INP[0]` | `snd_InfraInputEvent_to_InputServant` | `0x11C62C` | 8B (`4k`) | 恢复至 `+0x11C635` |
+| `INP[1]` | `InputService::callback_panel` | `0x11FAE0` | 8B (`4k`) | 原始 PC 相对常量（`libObj + 0x11FB98`）读出并回填 `zvl_lit_panel` |
+| `INP[2]` | `InputService::callback_direct` | `0x11FD46` | 10B (`4k+2`, NOP+`ldr.w pc`) | 原始 `bl libObj+0x11FBBC` 改写为 `blx zvl_target_direct` |
+| `INP[3]` | `InputService::callback_convert` | `0x11FE50` | 8B (`4k`) | 原始 `bl libObj+0x11FD58` 改写为 `blx zvl_target_convert` |
+| `INP[4]` | `InputService::callback_direct_not_user_operation_and_not_reload_mss` | `0x11FCF4` | 10B (`4k`) | 整函数尾调用跳转至 `zvl_target_direct`（`libObj+0x11FBBC`） |
+| `INP[5]` | `InputService::callback_convert_cap` | `0x11F32C` | 8B (`4k`) | 恢复至 `+0x11F335` |
+| `INP[6]` | `InputService::callback_convert_focus_mag` | `0x11E650` | 8B (`4k`) | 恢复至 `+0x11E659` |
+| `INP[7]` | `InputService::createEvent` | `0x11C89A` | 10B (`4k+2`, NOP+`ldr.w pc`) | 恢复至 `+0x11C8A5` |
+
+### 5.3 FW 2.03 `libObj.so` 精灵脏标辅助签名表（实机捕获并启用，见 `src/zoom_lever/zl_canvas.c`）
+
+`ZVL_ENABLE_UNEXPORTED_SPRITE = 1`，全部 5 个未导出偏移在运行时必须逐字节匹配阶段 1 真机捕获的机器码签名（实机 `spr_mask = 0x1f` 全中）：
+
+| 编号 | 用途 | `libObj.so` 偏移 | 运行时签名校验长度 |
+| --- | --- | --- | --- |
+| `SPR[0]` | `sprite_set_img` | `0x624DD4` | 16 字节 |
+| `SPR[1]` | `sprite_invalidate` | `0x624EB4` | 16 字节 |
+| `SPR[2]` | `element_invalidate` | `0x62798A` | 16 字节 |
+| `SPR[3]` | `element_mark_dirty` | `0x8646F0` | 16 字节 |
+| `SPR[4]` | `gfximg_set_dirty` | `0x6427C8` | 10 字节 |
+
+### 5.4 FW 2.03 `viewUnified2.so` 桥接签名表（精确摘自 `src/zoom_lever/zl_camera_203.c`）
 
 | 能力 | 符号 / `viewUnified2.so` 偏移 | 运行时校验门禁 |
 | --- | --- | --- |
@@ -156,13 +215,9 @@ python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag
 | PP Manager Util & Vtable | `CmnViewRemoteDataMgrUtil::C1/D1` @ `0x005CF938` / `0x005CF8E0`，vtable @ `0x00BAF6B8` | 构造/析构符号地址匹配 + 运行时 vtable 指针与 `vt[3]`/`vt[17]` 三重匹配 |
 | PP Getter / Setter | 未导出 @ `0x0048DAE8` / `0x0048D8CE` (Thumb `+1`) | 各 **24 字节**机器码全比对 |
 
-> **待阶段 1 真机 `zoom_probe.log` 核实后补充**：
-> 1. 8 个输入入口（`snd_InfraInputEvent_to_InputServant`、6 个 `InputService::callback_*`、`InputService::createEvent`）的真实所属 `.so`、偏移与前 16 字节机器码（用于阶段 2 在 `zvc_boot.elf` 实现字节门禁输入跳板）；
-> 2. 5 个 `libObj.so` 精灵脏标辅助偏移（`0x624DD4` / `0x624EB4` / `0x62798A` / `0x8646F0` / `0x6427C8`）的完整 16 字节机器码（当前默认 `ZVL_ENABLE_UNEXPORTED_SPRITE = 0` 关闭）。
-
 ---
 
-## 五、在另一台电脑上接续推进步骤
+## 六、在另一台电脑上完整复现步骤
 
 ```bash
 git clone <你的远端仓库地址> ZV-E10-Custom-LUT
@@ -172,7 +227,7 @@ git checkout feat/zoom-lever-debug
 # 1. 配置 xPack GNU Arm Embedded GCC 15.2.1-1.1
 export ZVC_ARM_TOOLCHAIN="<xpack-arm-none-eabi-gcc-15.2.1-1.1/bin>"
 
-# 2. 跨 OS 可复现构建校验（4 套构建 + 零泄漏 + 零输入符号导出 + 锁哈希比对）
+# 2. 跨 OS 可复现构建校验（全部 6 套构建 + 双清一致 + 零泄漏 + 零输入导出 + VFPv3-D16 + 锁哈希比对）
 python3 -B tools/verify_repro_build.py --all
 
 # 3. 宿主 C 单元测试（9 组全量安全回归）
@@ -186,18 +241,26 @@ gcc -std=c11 -DZVL_HOST_TEST -Wall -Wextra -Isrc/zoom_lever \
 # 4. 安装器与 FW 2.02/2.03 门禁测试（20 项）
 python3 -B tools/test_install.py
 
-# 5. 构建阶段 1 真机只读探针包，然后按 docs/zoom-lever-debug-plan.md 执行阶段 0 -> 阶段 1
-python3 -B tools/build_release.py --zoom-probe
+# 5. 构建最终 FW 2.03 正式加固实验包并执行离线跳板门禁校验
+python3 -B tools/build_release.py --experimental-zoom-lever
+python3 -B src/zoom_lever/test_zoom_gates_offline.py
 ```
 
-拿到真机阶段 1 产出的 `/setting/zvc/zoom_probe.log` 后，即可按以下顺序无痛推进：
-1. 依据 `zoom_probe.log` 中的 `INP[0..7]` 精确 `.so`、偏移与 16B 机器码，仿照 `src/menu_touch/menu_touch_gates.S` 编写 `zvc_boot.elf` 输入字节门禁跳板；
-2. 依据 `SPR[0..4]` 16B 字节升级 `zl_canvas.c` 的精灵脏标签名；
-3. 按 [zoom-lever-debug-plan.md](zoom-lever-debug-plan.md) 依次完成阶段 2（仅转发）→ 阶段 3（仅显示）→ 阶段 4A（C4 单槽）→ 阶段 4B（逐项拨盘写入）→ 阶段 4C（停用与降级恢复）；
-4. 全部验收通过并跨至少两个操作系统复验 `verify_repro_build.py --all` 后，再同步 `prebuilt/` 并合入 `main`。
+### 部署到 FW 2.03 真机（确保已有完整 eMMC 备份并启动已授权 `jiritsu` 会话）
+
+```bash
+python3 -B tools/install.py \
+  --session-dir "<你的 session-dir>" \
+  --toolkit-client "<你的 toolkit-client>" \
+  --python "<你的 toolkit python>" \
+  --payload-dir "src/zvc_boot/build/lcd-ui-icons-release/zoom-lever-203/manual-install" \
+  --no-seed-packs
+```
+
+安装完成后按 [zoom-lever-debug-plan.md](zoom-lever-debug-plan.md) 执行 10 项文件 MD5 回读、核对 `/etc/ld.so.preload`、安全关闭会话（确认 `state.json` 中 `loader_files_removed=true` 且 `service_returned=true`），再拔 USB、拔电池冷启动即可使用。
 
 ---
 
-## 六、开源许可说明
+## 七、开源许可说明
 
 本模块移植参考了 GPLv3 许可的 [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin)，版权与许可声明见 [licenses/ZVE10-Plugin-GPLv3-Notice.txt](../licenses/ZVE10-Plugin-GPLv3-Notice.txt)。

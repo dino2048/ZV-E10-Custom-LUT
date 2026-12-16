@@ -29,9 +29,26 @@ extern void *zvl_bound_state(void);
 #define ZVL_POLL_IDLE_MS         80u
 #define ZVL_GUARD_HEALTHY_MS     3000u
 #define ZVL_GUARD_MIN_FRAMES     30u
+#define ZVL_POWER_QUIET_MS       1000u
+/* Restrict Virtual Mode Dial to Photo (Still) mode by default so Video/S&Q keep stock zoom. */
+#ifndef ZVL_DIAL_STILL_ONLY
+#define ZVL_DIAL_STILL_ONLY      1
+#endif
 #define ZVL_GUARD_PATH           "/setting/zvc/zoom_lever.guard"
 #define ZVL_DIAG_LOG_PATH        "/setting/zvc/zoom_diag.log"
 #define ZVL_PROBE_LOG_PATH       "/setting/zvc/zoom_probe.log"
+#define ZVL_STAGE2_LOG_PATH      "/setting/zvc/zoom_stage2.log"
+#define ZVL_STAGE3_LOG_PATH      "/setting/zvc/zoom_stage3.log"
+
+#ifdef ZVL_STAGE_PASSTHROUGH
+#define ZVL_PT_MAX_CB            8u
+#define ZVL_PT_MAX_SAMPLES       32u
+typedef struct {
+    uint32_t kind;   /* 0=snd, 1..8=cb slot+1, 9=create */
+    uint32_t code;   /* ev->w0 or ev_id */
+    uint32_t val;    /* ev->w2 or flag */
+} ZvlPtSample;
+#endif
 
 typedef struct {
     uint32_t          initialized;
@@ -44,7 +61,7 @@ typedef struct {
     ZvlDialEventQueue queue;
 
     volatile long     key_dispatch_tid;
-    volatile uint32_t power_off_seen;
+    volatile uint32_t power_quiet_until_ms;
     volatile uint32_t in_anim;
     long              ui_tid;
 
@@ -74,6 +91,32 @@ typedef struct {
     uint64_t          leave_ms;
     uint64_t          leave_try_ms;
     uint8_t           leave_tries;
+#ifdef ZVL_STAGE_PASSTHROUGH
+    uint64_t          pt_init_ms;
+    uint64_t          pt_last_flush_ms;
+    uint32_t          pt_last_total;
+    uint32_t          pt_snd_cnt;
+    uint32_t          pt_create_cnt;
+    uint32_t          pt_cb_fn[ZVL_PT_MAX_CB];
+    uint32_t          pt_cb_cnt[ZVL_PT_MAX_CB];
+    uint32_t          pt_sample_cnt;
+    ZvlPtSample       pt_samples[ZVL_PT_MAX_SAMPLES];
+    volatile uint32_t pt_flushing;
+    uint32_t          pt_flush_seq;
+    uint32_t          pt_guard_cleared;
+#endif
+#ifdef ZVL_STAGE_DIAL_DRYRUN
+    uint32_t          dry_seq;
+    uint32_t          dry_blits;
+    uint32_t          dry_last_flushed_blits;
+    uint64_t          dry_last_flush_ms;
+    uint32_t          dry_raw_cnt;
+    int32_t           dry_last_raw;
+    uint32_t          dry_pp_cnt;
+    int32_t           dry_last_pp;
+    bool              dry_seen_live_exp;
+    bool              dry_seen_canvas;
+#endif
 } ZvlRuntimeState;
 
 _Static_assert(sizeof(ZvlRuntimeState) <= ZVL_STATE_BYTES, "ZvlRuntimeState exceeds host budget");
@@ -123,7 +166,7 @@ static void zl_hex8(char *out, uint32_t v)
     }
 }
 
-#if defined(ZVC_FLIGHT_DIAG) || defined(ZVL_STAGE_PROBE)
+#if defined(ZVC_FLIGHT_DIAG) || defined(ZVL_STAGE_PROBE) || defined(ZVL_STAGE_PASSTHROUGH) || defined(ZVL_STAGE_DIAL_DRYRUN)
 static void zl_write_str(long fd, const char *s)
 {
     uint32_t n = 0;
@@ -190,6 +233,31 @@ static void rt_zero(void *p, uint32_t n)
 {
     uint8_t *b = (uint8_t *)p;
     for (uint32_t i = 0; i < n; ++i) b[i] = 0;
+}
+
+/* Brief non-latching quiet window on power switch events so shutdown is never
+ * interfered with while suspend-to-RAM wake (power switch OFF->ON) resumes cleanly. */
+static void rt_note_power_event(ZvlRuntimeState *rt, uint64_t now)
+{
+    uint32_t until = (uint32_t)now + ZVL_POWER_QUIET_MS;
+    if (until == 0u) until = 1u;
+    __atomic_store_n(&rt->power_quiet_until_ms, until, __ATOMIC_RELEASE);
+    (void)zvl_dial_queue_push(&rt->queue, ZVL_DIAL_EV_CANCEL, now);
+    rt_zero(&rt->input.dial_w, (uint32_t)sizeof(rt->input.dial_w));
+    rt_zero(&rt->input.dial_t, (uint32_t)sizeof(rt->input.dial_t));
+    rt->input.zoom_w_is_down = false;
+    rt->input.zoom_t_is_down = false;
+    rt->input.enter_owned = false;
+    rt->input.menu_owned = false;
+}
+
+static bool rt_in_power_quiet(ZvlRuntimeState *rt, uint64_t now)
+{
+    uint32_t until = __atomic_load_n(&rt->power_quiet_until_ms, __ATOMIC_ACQUIRE);
+    if (until == 0u) return false;
+    if ((int32_t)(until - (uint32_t)now) > 0) return true;
+    __atomic_store_n(&rt->power_quiet_until_ms, 0u, __ATOMIC_RELEASE);
+    return false;
 }
 
 /* ---- Phase 1 Read-Only Diagnostic Probe (zero hooks, zero writes) ------- */
@@ -329,6 +397,221 @@ static void run_readonly_probe(ZvlRuntimeState *rt, const ZvlHost *host)
 }
 #endif
 
+/* ---- Phase 2 Count-Only Passthrough (zero consume/remap/canvas/writes) -- */
+#if defined(ZVL_STAGE_PASSTHROUGH) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+static uint32_t pt_cb_slot(ZvlRuntimeState *rt, uint32_t fn)
+{
+    for (uint32_t i = 0; i < ZVL_PT_MAX_CB; ++i) {
+        uint32_t cur = __atomic_load_n(&rt->pt_cb_fn[i], __ATOMIC_ACQUIRE);
+        if (cur == fn) return i;
+        if (cur == 0u) {
+            uint32_t expected = 0u;
+            if (__atomic_compare_exchange_n(&rt->pt_cb_fn[i], &expected, fn,
+                                            false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                return i;
+            if (expected == fn) return i;
+        }
+    }
+    return ZVL_PT_MAX_CB - 1u;
+}
+
+static void pt_record_sample(ZvlRuntimeState *rt, uint32_t kind, uint32_t code, uint32_t val)
+{
+    uint32_t idx = __atomic_fetch_add(&rt->pt_sample_cnt, 1u, __ATOMIC_RELAXED);
+    if (idx < ZVL_PT_MAX_SAMPLES) {
+        rt->pt_samples[idx].kind = kind;
+        rt->pt_samples[idx].code = code;
+        rt->pt_samples[idx].val  = val;
+    }
+}
+
+static uint32_t pt_total_events(const ZvlRuntimeState *rt)
+{
+    uint32_t total = __atomic_load_n(&rt->pt_snd_cnt, __ATOMIC_RELAXED) +
+                     __atomic_load_n(&rt->pt_create_cnt, __ATOMIC_RELAXED);
+    for (uint32_t i = 0; i < ZVL_PT_MAX_CB; ++i)
+        total += __atomic_load_n(&rt->pt_cb_cnt[i], __ATOMIC_RELAXED);
+    return total;
+}
+
+static void pt_maybe_flush(ZvlRuntimeState *rt, bool force)
+{
+    uint64_t now = rt_monotonic_ms();
+    uint32_t total = pt_total_events(rt);
+    if (!force) {
+        bool checkpoint = (total == 1u || total == 5u || total == 10u ||
+                           total == 25u || total == 60u || total == 120u);
+        bool periodic = (total > rt->pt_last_total) &&
+                        (now >= rt->pt_last_flush_ms + 3000ull);
+        if (!checkpoint && !periodic)
+            return;
+    }
+    if (__atomic_exchange_n(&rt->pt_flushing, 1u, __ATOMIC_ACQUIRE) != 0u)
+        return;
+
+    if (!rt->pt_guard_cleared && total >= 10u && now >= rt->pt_init_ms + ZVL_GUARD_HEALTHY_MS) {
+        if (rt_unlink_verified(ZVL_GUARD_PATH))
+            rt->pt_guard_cleared = 1u;
+    }
+
+    rt->pt_last_flush_ms = now;
+    rt->pt_last_total = total;
+    rt->pt_flush_seq++;
+
+    long fd = rt_sc3(5, (long)ZVL_STAGE2_LOG_PATH, 1 | 0x40 | 0x200, 0600);
+    if (fd >= 0) {
+        zl_write_str(fd, "=== ZVL_STAGE2_START seq=");
+        zl_write_hex32(fd, rt->pt_flush_seq);
+        zl_write_str(fd, " ts=");
+        zl_write_hex32(fd, (uint32_t)now);
+        zl_write_str(fd, " libobj=");
+        zl_write_hex32(fd, rt->host.libobj_base);
+        zl_write_str(fd, " view=");
+        zl_write_hex32(fd, rt->host.view_base);
+        zl_write_str(fd, " ===\nSND cnt=");
+        zl_write_hex32(fd, __atomic_load_n(&rt->pt_snd_cnt, __ATOMIC_RELAXED));
+        zl_write_str(fd, "\n");
+        for (uint32_t i = 0; i < ZVL_PT_MAX_CB; ++i) {
+            uint32_t fn = __atomic_load_n(&rt->pt_cb_fn[i], __ATOMIC_ACQUIRE);
+            uint32_t c  = __atomic_load_n(&rt->pt_cb_cnt[i], __ATOMIC_RELAXED);
+            if (!fn && !c) continue;
+            zl_write_str(fd, "CB[");
+            char idx_c = (char)('0' + i);
+            (void)rt_sc3(4, fd, (long)&idx_c, 1);
+            zl_write_str(fd, "] fn=");
+            zl_write_hex32(fd, fn);
+            zl_write_str(fd, " cnt=");
+            zl_write_hex32(fd, c);
+            zl_write_str(fd, "\n");
+        }
+        zl_write_str(fd, "CREATE cnt=");
+        zl_write_hex32(fd, __atomic_load_n(&rt->pt_create_cnt, __ATOMIC_RELAXED));
+        zl_write_str(fd, "\nSAMPLES total=");
+        uint32_t sc = __atomic_load_n(&rt->pt_sample_cnt, __ATOMIC_RELAXED);
+        zl_write_hex32(fd, sc);
+        zl_write_str(fd, "\n");
+        uint32_t shown = (sc < ZVL_PT_MAX_SAMPLES) ? sc : ZVL_PT_MAX_SAMPLES;
+        for (uint32_t i = 0; i < shown; ++i) {
+            char hdr[6] = { 'S', '[', (char)('0' + (i / 10u)), (char)('0' + (i % 10u)), ']', ' ' };
+            (void)rt_sc3(4, fd, (long)hdr, 6);
+            zl_write_str(fd, "k=");
+            zl_write_hex32(fd, rt->pt_samples[i].kind);
+            zl_write_str(fd, " c=");
+            zl_write_hex32(fd, rt->pt_samples[i].code);
+            zl_write_str(fd, " v=");
+            zl_write_hex32(fd, rt->pt_samples[i].val);
+            zl_write_str(fd, "\n");
+        }
+        zl_write_str(fd, "GUARD_CLEARED=");
+        zl_write_hex32(fd, rt->pt_guard_cleared);
+        zl_write_str(fd, "\n=== ZVL_STAGE2_END ===\n");
+        (void)rt_sc3(118, fd, 0, 0);
+        (void)rt_sc3(6, fd, 0, 0);
+    }
+    __atomic_store_n(&rt->pt_flushing, 0u, __ATOMIC_RELEASE);
+}
+#endif
+
+/* ---- Phase 3 Virtual Mode Dial Dry-Run Snapshot (zero camera writes) ---- */
+#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+static void dry_trace(ZvlRuntimeState *rt, const char *tag, uint32_t a, uint32_t b)
+{
+    if (!rt || rt->canvas.trace_lines >= 48u) return;
+    rt->canvas.trace_lines++;
+    char line[32];
+    unsigned n = 0;
+    for (unsigned i = 0; tag[i] && i < 6u; ++i) line[n++] = tag[i];
+    line[n++] = ' ';
+    zl_hex8(line + n, a); n += 8;
+    line[n++] = ' ';
+    zl_hex8(line + n, b); n += 8;
+    line[n++] = '\n';
+    long fd = rt_sc3(5, (long)"/setting/zvc/zoom_stage3_trace.log", 1 | 0x40 | 0x400, 0600);
+    if (fd >= 0) {
+        (void)rt_sc3(4, fd, (long)line, (long)n);
+        (void)rt_sc3(118, fd, 0, 0);
+        (void)rt_sc3(6, fd, 0, 0);
+    }
+}
+
+static void dry_flush_log(ZvlRuntimeState *rt, uint64_t now)
+{
+    rt->dry_seq++;
+    rt->dry_last_flush_ms = now;
+    rt->dry_last_flushed_blits = rt->dry_blits;
+
+    uint8_t cat = 0;
+    bool iauto = false;
+    int32_t raw = 0;
+    int pp = -1;
+    ZvlShootState sh;
+    bool cat_ok = zvl_cam_category_read(&rt->cam, &cat);
+    bool iauto_ok = cat_ok && zvl_cam_iauto_read(&rt->cam, cat, &iauto);
+    bool exp_ok = zvl_cam_exp_read(&rt->cam, &raw);
+    bool pp_ok = zvl_cam_pp_read(&rt->cam, &pp);
+    zvl_cam_read_shoot_state(&rt->cam, &sh);
+    uint32_t sh_bits = ((uint32_t)sh.valid << 4) | ((uint32_t)sh.camera_menu << 3) |
+                       ((uint32_t)sh.playback << 2) | ((uint32_t)sh.movie_mode << 1) |
+                       (uint32_t)sh.recording;
+
+    long fd = rt_sc3(5, (long)ZVL_STAGE3_LOG_PATH, 1 | 0x40 | 0x200, 0600);
+    if (fd < 0) return;
+    zl_write_str(fd, "=== ZVL_STAGE3_START seq=");
+    zl_write_hex32(fd, rt->dry_seq);
+    zl_write_str(fd, " ts=");
+    zl_write_hex32(fd, (uint32_t)now);
+    zl_write_str(fd, " ===\nTICKER ready=");
+    zl_write_hex32(fd, (uint32_t)rt->canvas.ticker_ready);
+    zl_write_str(fd, " slot=");
+    zl_write_hex32(fd, (uint32_t)rt->canvas.on_animate_slot);
+    zl_write_str(fd, " frames=");
+    zl_write_hex32(fd, rt->anim_frames);
+    zl_write_str(fd, " guard_cleared=");
+    zl_write_hex32(fd, (uint32_t)rt->guard_cleared);
+    zl_write_str(fd, "\nCANVAS ready=");
+    zl_write_hex32(fd, (uint32_t)rt->canvas.canvas_ready);
+    zl_write_str(fd, " failed=");
+    zl_write_hex32(fd, (uint32_t)rt->canvas.canvas_failed);
+    zl_write_str(fd, " pitch=");
+    zl_write_hex32(fd, (uint32_t)(uint16_t)rt->canvas.bmp_pitch);
+    zl_write_str(fd, " res_id=");
+    zl_write_hex32(fd, rt->canvas.res_id);
+    zl_write_str(fd, " spr_mask=");
+    zl_write_hex32(fd, zvl_canvas_sprite_mask(&rt->canvas));
+    zl_write_str(fd, "\nLIVE exp_ok=");
+    zl_write_hex32(fd, (uint32_t)exp_ok);
+    zl_write_str(fd, " raw=");
+    zl_write_hex32(fd, exp_ok ? (uint32_t)raw : 0xFFFFFFFFu);
+    zl_write_str(fd, " cat=");
+    zl_write_hex32(fd, cat_ok ? cat : 0xFFu);
+    zl_write_str(fd, " iauto=");
+    zl_write_hex32(fd, iauto_ok ? (uint32_t)iauto : 0xFFu);
+    zl_write_str(fd, " pp_ok=");
+    zl_write_hex32(fd, (uint32_t)pp_ok);
+    zl_write_str(fd, " pp=");
+    zl_write_hex32(fd, pp_ok ? (uint32_t)pp : 0xFFFFFFFFu);
+    zl_write_str(fd, " sh=");
+    zl_write_hex32(fd, sh_bits);
+    zl_write_str(fd, "\nDIAL ready=");
+    zl_write_hex32(fd, (uint32_t)rt->driver.ready);
+    zl_write_str(fd, " phase=");
+    zl_write_hex32(fd, (uint32_t)rt->driver.dial.phase);
+    zl_write_str(fd, " blits=");
+    zl_write_hex32(fd, rt->dry_blits);
+    zl_write_str(fd, " dry_raw=");
+    zl_write_hex32(fd, rt->dry_raw_cnt);
+    zl_write_str(fd, " last_raw=");
+    zl_write_hex32(fd, (uint32_t)rt->dry_last_raw);
+    zl_write_str(fd, " dry_pp=");
+    zl_write_hex32(fd, rt->dry_pp_cnt);
+    zl_write_str(fd, " last_pp=");
+    zl_write_hex32(fd, (uint32_t)rt->dry_last_pp);
+    zl_write_str(fd, "\n=== ZVL_STAGE3_END ===\n");
+    (void)rt_sc3(118, fd, 0, 0);
+    (void)rt_sc3(6, fd, 0, 0);
+}
+#endif
+
 /* ---- Driver camera callbacks (always run on Sony UI main thread) -------- */
 
 static bool drv_read_raw(void *user, int32_t *out_raw)
@@ -357,6 +640,14 @@ static bool drv_read_raw(void *user, int32_t *out_raw)
 static bool drv_apply_raw(void *user, int32_t raw)
 {
     ZvlRuntimeState *rt = (ZvlRuntimeState *)user;
+#ifdef ZVL_STAGE_DIAL_DRYRUN
+    rt->dry_raw_cnt++;
+    rt->dry_last_raw = raw;
+#if defined(__arm__) && !defined(ZVL_HOST_TEST)
+    dry_flush_log(rt, rt_monotonic_ms());
+#endif
+    return false;
+#else
     uint8_t category = ZVL_DIAL_CATEGORY_UNKNOWN;
     (void)zvl_cam_category_read(&rt->cam, &category);
 
@@ -397,6 +688,7 @@ static bool drv_apply_raw(void *user, int32_t raw)
         rt->commit_idle_ms = 0ull;
     }
     return true;
+#endif
 }
 
 static bool drv_read_category(void *user, uint8_t *out_category)
@@ -414,11 +706,24 @@ static bool drv_read_pp(void *user, int *out_pp)
 static bool drv_apply_pp(void *user, int pp)
 {
     ZvlRuntimeState *rt = (ZvlRuntimeState *)user;
+#ifdef ZVL_STAGE_DIAL_DRYRUN
+    rt->dry_pp_cnt++;
+    rt->dry_last_pp = pp;
+#if defined(__arm__) && !defined(ZVL_HOST_TEST)
+    dry_flush_log(rt, rt_monotonic_ms());
+#endif
+    return false;
+#else
     return zvl_cam_pp_apply(&rt->cam, pp);
+#endif
 }
 
 static void step_leave_iauto(ZvlRuntimeState *rt, uint64_t now, const ZvlDialEnv *env)
 {
+#ifdef ZVL_STAGE_DIAL_DRYRUN
+    (void)rt; (void)now; (void)env;
+    return;
+#else
     int32_t raw = rt->leave_raw;
     if (!raw) return;
     if (!env->enabled || !env->standby || env->category != rt->leave_category ||
@@ -445,11 +750,16 @@ static void step_leave_iauto(ZvlRuntimeState *rt, uint64_t now, const ZvlDialEnv
     if (rt->leave_tries < 255u) rt->leave_tries++;
     rt->leave_try_ms = now;
     (void)zvl_cam_exp_apply(&rt->cam, raw);
+#endif
 }
 
 static void step_deferred_still_commit(ZvlRuntimeState *rt, uint64_t now,
                                        const ZvlDialEnv *env, bool dial_busy)
 {
+#ifdef ZVL_STAGE_DIAL_DRYRUN
+    (void)rt; (void)now; (void)env; (void)dial_busy;
+    return;
+#else
     if (!rt->commit_raw) return;
     if (!env->enabled || !env->standby || env->category != ZVL_DIAL_CATEGORY_STILL ||
         rt->commit_gen != rt->driver.generation) {
@@ -477,6 +787,7 @@ static void step_deferred_still_commit(ZvlRuntimeState *rt, uint64_t now,
         rt->commit_raw = 0;
         rt->commit_idle_ms = 0ull;
     }
+#endif
 }
 
 /* ---- Sony UI main-thread frame callback (WidgetBase::onAnimate) --------- */
@@ -492,7 +803,11 @@ static void on_animate_trampoline(void *self)
     if (rt->ui_tid == 0L) rt->ui_tid = tid;
     else if (tid != rt->ui_tid) return;
 
-    if (__atomic_load_n(&rt->power_off_seen, __ATOMIC_ACQUIRE)) {
+    uint64_t t_start = rt_monotonic_ms();
+    if (rt_in_power_quiet(rt, t_start)) {
+        __atomic_store_n(&rt->input.mode_dial_ready, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&rt->input.mode_dial_visible, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&rt->input.mode_dial_applying, false, __ATOMIC_RELEASE);
         if (rt->canvas.visible)
             zvl_canvas_set_visible(&rt->canvas, false);
         return;
@@ -501,8 +816,6 @@ static void on_animate_trampoline(void *self)
     if (!__atomic_compare_exchange_n(&rt->in_anim, &(uint32_t){0u}, 1u, false,
                                      __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
         return;
-
-    uint64_t t_start = rt_monotonic_ms();
     /* Guard health check: requires BOTH >= 30 real animation frames AND >= 3000 ms
      * elapsed since the FIRST real animation frame, plus verified unlink (-ENOENT). */
     if (!rt->guard_cleared) {
@@ -516,6 +829,9 @@ static void on_animate_trampoline(void *self)
                 zl_diag_log("ZL_OK", (uint32_t)tid, rt->anim_frames,
                             (uint32_t)(t_start - rt->first_anim_ms),
                             (uint32_t)zvl_cam_exp_available(&rt->cam));
+#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+                dry_flush_log(rt, t_start);
+#endif
             }
         }
     }
@@ -569,10 +885,16 @@ static void on_animate_trampoline(void *self)
     uint8_t category = ZVL_DIAL_CATEGORY_UNKNOWN;
     (void)zvl_cam_category_read(&rt->cam, &category);
 
+#if ZVL_DIAL_STILL_ONLY
+    bool dial_category_ok = (category == ZVL_DIAL_CATEGORY_STILL) && !sh.movie_mode;
+#else
+    bool dial_category_ok = true;
+#endif
+
     ZvlDialEnv env;
-    env.enabled     = dial_enabled && zvl_cam_exp_available(&rt->cam) && !rt->canvas.canvas_failed;
-    env.standby     = sh.valid && !sh.camera_menu && !sh.playback && !sh.recording;
-    env.interrupted = !sh.valid || sh.camera_menu || sh.playback || sh.recording;
+    env.enabled     = dial_enabled && dial_category_ok && zvl_cam_exp_available(&rt->cam) && !rt->canvas.canvas_failed;
+    env.standby     = sh.valid && dial_category_ok && !sh.camera_menu && !sh.playback && !sh.recording;
+    env.interrupted = !sh.valid || !dial_category_ok || sh.camera_menu || sh.playback || sh.recording;
     env.category    = category;
 
     step_leave_iauto(rt, t_start, &env);
@@ -591,6 +913,9 @@ static void on_animate_trampoline(void *self)
 
     if (step.visible) {
         if (!rt->canvas.canvas_ready && !rt->canvas.canvas_failed) {
+#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+            dry_trace(rt, "D01", (uint32_t)rt->driver.dial.phase, (uint32_t)rt->driver.dial.actual);
+#endif
             (void)zvl_canvas_ensure_overlay(&rt->canvas);
             zl_diag_log("ZL_CANV", (uint32_t)rt->canvas.canvas_ready,
                         (uint32_t)(uint16_t)rt->canvas.bmp_pitch, rt->canvas.res_id, 0u);
@@ -605,11 +930,26 @@ static void on_animate_trampoline(void *self)
                              (int32_t)rt->driver.dial.actual != rt->last_drawn_actual ||
                              rt->driver.dial.writable != rt->last_drawn_writable;
                 if (dirty) {
+#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+                    if (!rt->drawn_once) dry_trace(rt, "R01", (uint32_t)layout.rotation_mdeg, (uint32_t)(uintptr_t)rt->canvas.tile_buf);
+#endif
                     if (zvl_dial_render_tile(&rt->driver.dial, &layout, rt->canvas.tile_buf)) {
+#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+                        if (!rt->drawn_once) dry_trace(rt, "R02", (uint32_t)rt->canvas.visible, 0u);
+#endif
                         zvl_canvas_set_visible(&rt->canvas, true);
+#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+                        if (!rt->drawn_once) dry_trace(rt, "R03", (uint32_t)(uintptr_t)rt->canvas.bmp_obj, (uint32_t)(uint16_t)rt->canvas.bmp_pitch);
+#endif
                         /* Only record presentation when VRAM lock/blit/unlock actually succeeded. */
                         if (zvl_canvas_blit_tile(&rt->canvas, rt->canvas.tile_buf)) {
+#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+                            if (!rt->drawn_once) dry_trace(rt, "R04", zvl_canvas_sprite_mask(&rt->canvas), rt->canvas.res_id);
+#endif
                             zvl_canvas_commit(&rt->canvas);
+#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+                            if (!rt->drawn_once) dry_trace(rt, "R05", 1u, 0u);
+#endif
                             zvl_dial_note_presented(&rt->driver.dial, layout.rotation_mdeg, t_start);
                             rt->last_drawn_angle    = layout.rotation_mdeg;
                             rt->last_drawn_phase    = (int32_t)rt->driver.dial.phase;
@@ -617,6 +957,9 @@ static void on_animate_trampoline(void *self)
                             rt->last_drawn_actual   = (int32_t)rt->driver.dial.actual;
                             rt->last_drawn_writable = rt->driver.dial.writable;
                             rt->drawn_once          = true;
+#ifdef ZVL_STAGE_DIAL_DRYRUN
+                            rt->dry_blits++;
+#endif
                         }
                     }
                 }
@@ -627,6 +970,29 @@ static void on_animate_trampoline(void *self)
         if (rt->canvas.visible)
             zvl_canvas_set_visible(&rt->canvas, false);
     }
+
+#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+    {
+        bool flush_now = false;
+        if (!rt->dry_seen_live_exp) {
+            int32_t live_raw = 0;
+            if (zvl_cam_exp_read(&rt->cam, &live_raw)) {
+                rt->dry_seen_live_exp = true;
+                flush_now = true;
+            }
+        }
+        if (!rt->dry_seen_canvas && (rt->canvas.canvas_ready || rt->canvas.canvas_failed)) {
+            rt->dry_seen_canvas = true;
+            flush_now = true;
+        }
+        if (rt->dry_blits > rt->dry_last_flushed_blits &&
+            (rt->dry_blits == 1u || t_start >= rt->dry_last_flush_ms + 2000ull)) {
+            flush_now = true;
+        }
+        if (flush_now)
+            dry_flush_log(rt, t_start);
+    }
+#endif
 
     __atomic_store_n(&rt->in_anim, 0u, __ATOMIC_RELEASE);
 }
@@ -666,6 +1032,13 @@ int zvl_init(const ZvlHost *host, const ZvlConfig *cfg)
     run_readonly_probe(rt, host);
 #endif
     return 1;
+#elif defined(ZVL_STAGE_PASSTHROUGH)
+    rt->pt_init_ms = rt_monotonic_ms();
+    rt->initialized = 1u;
+#if defined(__arm__) && !defined(ZVL_HOST_TEST)
+    pt_maybe_flush(rt, true);
+#endif
+    return 1;
 #else
     zvl_input_init(&rt->input);
     zvl_dial_queue_init(&rt->queue);
@@ -688,9 +1061,25 @@ int zvl_init(const ZvlHost *host, const ZvlConfig *cfg)
     zl_diag_log("ZL_CAM", (uint32_t)zvl_cam_exp_available(&rt->cam),
                 (uint32_t)zvl_cam_auto_available(&rt->cam),
                 (uint32_t)(rt->cam.pp_ctor != 0), (uint32_t)rt->canvas.ticker_ready);
-    if (!rt->canvas.ticker_ready)
+    if (!rt->canvas.ticker_ready) {
+#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+        dry_flush_log(rt, rt_monotonic_ms());
+#endif
         return -1;
+    }
 
+#ifdef ZVL_STAGE_DIAL_DRYRUN
+    /* Phase 3 display dry-run: in-memory Virtual Mode Dial on W/T, zero Backup/config writes. */
+    rt->cfg.w_func = ZVL_FUNC_MODE_DIAL;
+    rt->cfg.t_func = ZVL_FUNC_MODE_DIAL;
+    rt->cfg.dial_reverse = 0u;
+    zvl_input_apply_config(&rt->input, &rt->cfg);
+    rt->initialized = 1u;
+#if defined(__arm__) && !defined(ZVL_HOST_TEST)
+    dry_flush_log(rt, rt_monotonic_ms());
+#endif
+    return 1;
+#else
     if (sync_slots_and_save(rt) != 0)
         return -1;
 
@@ -698,12 +1087,13 @@ int zvl_init(const ZvlHost *host, const ZvlConfig *cfg)
     rt->initialized = 1u;
     return 1;
 #endif
+#endif
 }
 
 __attribute__((visibility("default")))
 int zvl_apply_config(const ZvlConfig *cfg, ZvlConfig *out_cfg)
 {
-#ifdef ZVL_STAGE_PROBE
+#if defined(ZVL_STAGE_PROBE) || defined(ZVL_STAGE_PASSTHROUGH) || defined(ZVL_STAGE_DIAL_DRYRUN)
     (void)cfg;
     (void)out_cfg;
     return -1;
@@ -749,7 +1139,8 @@ int zvl_apply_config(const ZvlConfig *cfg, ZvlConfig *out_cfg)
 static int dispatch_common(bool is_snd, void *real_fn, int dev, ZvlInfraEvent *ev)
 {
     ZvlRuntimeState *rt = (ZvlRuntimeState *)zvl_bound_state();
-    if (!rt || !rt->initialized || !ev || __atomic_load_n(&rt->power_off_seen, __ATOMIC_ACQUIRE)) {
+    uint64_t now = rt_monotonic_ms();
+    if (!rt || !rt->initialized || !ev || rt_in_power_quiet(rt, now)) {
         if (!real_fn) return 0;
         return is_snd ? ((int (*)(ZvlInfraEvent *))real_fn)(ev)
                       : ((int (*)(int, ZvlInfraEvent *))real_fn)(dev, ev);
@@ -765,14 +1156,16 @@ static int dispatch_common(bool is_snd, void *real_fn, int dev, ZvlInfraEvent *e
 
     uint32_t keycode = ev->w0;
     bool is_press = (ev->w2 != 0u);
-    uint64_t now = rt_monotonic_ms();
     uint32_t act = zvl_input_process_key(&rt->input, keycode, is_press);
 
     if (act & ZVL_ACT_POWER_OFF) {
-        __atomic_store_n(&rt->power_off_seen, 1u, __ATOMIC_RELEASE);
+        rt_note_power_event(rt, now);
     }
     if (act & (ZVL_ACT_MODE_DIAL_W | ZVL_ACT_MODE_DIAL_T)) {
         int dir = (act & ZVL_ACT_MODE_DIAL_W) ? -1 : 1;
+#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+        if (rt->canvas.trace_lines < 2u) dry_trace(rt, "K01", keycode, (uint32_t)is_press);
+#endif
         (void)zvl_dial_queue_rocker(&rt->queue, dir, is_press, now);
     }
     if (act & ZVL_ACT_MODE_DIAL_CONFIRM)
@@ -814,26 +1207,70 @@ static int dispatch_common(bool is_snd, void *real_fn, int dev, ZvlInfraEvent *e
 __attribute__((visibility("default")))
 int zvl_on_snd(int (*real_fn)(ZvlInfraEvent *), ZvlInfraEvent *ev)
 {
+#ifdef ZVL_STAGE_PASSTHROUGH
+    ZvlRuntimeState *rt = (ZvlRuntimeState *)zvl_bound_state();
+    uint32_t w0 = ev ? ev->w0 : 0u;
+    uint32_t w2 = ev ? ev->w2 : 0u;
+    int ret = real_fn ? real_fn(ev) : 0;
+    if (rt && rt->initialized) {
+        __atomic_fetch_add(&rt->pt_snd_cnt, 1u, __ATOMIC_RELAXED);
+#if defined(__arm__) && !defined(ZVL_HOST_TEST)
+        pt_record_sample(rt, 0u, w0, w2);
+        pt_maybe_flush(rt, false);
+#endif
+    }
+    return ret;
+#else
     return dispatch_common(true, (void *)real_fn, 0, ev);
+#endif
 }
 
 __attribute__((visibility("default")))
 int zvl_on_cb(int (*real_fn)(int, ZvlInfraEvent *), int dev, ZvlInfraEvent *ev)
 {
+#ifdef ZVL_STAGE_PASSTHROUGH
+    ZvlRuntimeState *rt = (ZvlRuntimeState *)zvl_bound_state();
+    uint32_t w0 = ev ? ev->w0 : 0u;
+    uint32_t w2 = ev ? ev->w2 : 0u;
+    int ret = real_fn ? real_fn(dev, ev) : 0;
+    if (rt && rt->initialized) {
+#if defined(__arm__) && !defined(ZVL_HOST_TEST)
+        uint32_t slot = pt_cb_slot(rt, (uint32_t)(uintptr_t)real_fn);
+        __atomic_fetch_add(&rt->pt_cb_cnt[slot], 1u, __ATOMIC_RELAXED);
+        pt_record_sample(rt, 1u + slot, w0, w2);
+        pt_maybe_flush(rt, false);
+#endif
+    }
+    return ret;
+#else
     return dispatch_common(false, (void *)real_fn, dev, ev);
+#endif
 }
 
 __attribute__((visibility("default")))
 void *zvl_on_create(void *(*real_fn)(void *, unsigned long, unsigned char),
                     void *self, unsigned long ev_id, unsigned char flag)
 {
+#ifdef ZVL_STAGE_PASSTHROUGH
     ZvlRuntimeState *rt = (ZvlRuntimeState *)zvl_bound_state();
-    if (!rt || !rt->initialized || __atomic_load_n(&rt->power_off_seen, __ATOMIC_ACQUIRE))
+    void *ret = real_fn ? real_fn(self, ev_id, flag) : 0;
+    if (rt && rt->initialized) {
+        __atomic_fetch_add(&rt->pt_create_cnt, 1u, __ATOMIC_RELAXED);
+#if defined(__arm__) && !defined(ZVL_HOST_TEST)
+        pt_record_sample(rt, 9u, (uint32_t)ev_id, (uint32_t)flag);
+        pt_maybe_flush(rt, false);
+#endif
+    }
+    return ret;
+#else
+    ZvlRuntimeState *rt = (ZvlRuntimeState *)zvl_bound_state();
+    uint64_t now = rt_monotonic_ms();
+    if (!rt || !rt->initialized || rt_in_power_quiet(rt, now))
         return real_fn ? real_fn(self, ev_id, flag) : 0;
 
     uint32_t ev32 = (uint32_t)ev_id;
     if (zvl_is_power_event(ev32)) {
-        __atomic_store_n(&rt->power_off_seen, 1u, __ATOMIC_RELEASE);
+        rt_note_power_event(rt, now);
         return real_fn ? real_fn(self, ev_id, flag) : 0;
     }
 
@@ -849,6 +1286,7 @@ void *zvl_on_create(void *(*real_fn)(void *, unsigned long, unsigned char),
     }
     if (drop) return 0;
     return real_fn ? real_fn(self, ev_id, flag) : 0;
+#endif
 }
 
 __attribute__((visibility("default")))

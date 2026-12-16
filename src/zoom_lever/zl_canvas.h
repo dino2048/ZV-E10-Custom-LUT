@@ -28,9 +28,9 @@
 #define ZVL_ENABLE_WS_60HZ 0
 #endif
 
-/* Unexported 2-byte-checked sprite helpers stay off until full FW 2.03 signatures are verified. */
+/* Unexported FW 2.03 sprite helpers verified with full 16B/10B machine-code signatures (Phase 1). */
 #ifndef ZVL_ENABLE_UNEXPORTED_SPRITE
-#define ZVL_ENABLE_UNEXPORTED_SPRITE 0
+#define ZVL_ENABLE_UNEXPORTED_SPRITE 1
 #endif
 
 typedef struct {
@@ -99,6 +99,7 @@ typedef struct {
     /* Lazily mmap'd 272x288 RGBA4444 tile + shadow diff buffer */
     uint16_t *tile_buf;
     uint16_t *shadow_buf;
+    uint32_t  trace_lines;
 
     /* Embedded aligned Sony widget storage (no malloc/calloc needed) */
     uintptr_t cloned_vtable[68];
@@ -113,3 +114,4 @@ void zvl_canvas_set_fast_cadence(ZvlCanvas *cv, bool fast);
 bool zvl_canvas_blit_tile(ZvlCanvas *cv, const uint16_t *tile_rgba4444);
 void zvl_canvas_commit(ZvlCanvas *cv);
 void zvl_canvas_stop_ticker(ZvlCanvas *cv);
+uint32_t zvl_canvas_sprite_mask(const ZvlCanvas *cv);

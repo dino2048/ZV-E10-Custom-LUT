@@ -268,16 +268,16 @@ static int mock_bk_read(uint32_t id, void *buf)
 {
     int i = bk_idx(id);
     if (i < 0) return -1;
-    *(uint32_t *)buf = g_bk.bk[i];
-    return 0;
+    *(uint8_t *)buf = (uint8_t)(g_bk.bk[i] & 0xFFu); /* Mirrors real FW 2.03 1-byte Backup_read */
+    return 1;
 }
 static int mock_bk_write(uint32_t subsys, uint32_t id, const void *buf)
 {
     (void)subsys;
     int i = bk_idx(id);
     if (i < 0) return -1;
-    g_bk.bk[i] = *(const uint32_t *)buf;
-    return 0;
+    g_bk.bk[i] = *(const uint8_t *)buf;
+    return 1;
 }
 
 static int g_save_calls;
@@ -502,6 +502,14 @@ static void test_elf_resolver_and_canvas_guardrails(void)
     cv.widget_system = fake_ws;
     zvl_canvas_set_fast_cadence(&cv, true);
     assert(fake_ws[16] == 0xAAu && fake_ws[0x480] == 0xAAu && !cv.ws_fast_active);
+    /* Sprite helper mask starts 0 and tracks all 5 verified FW 2.03 helpers */
+    assert(zvl_canvas_sprite_mask(&cv) == 0u);
+    cv.sprite_set_img = (void (*)(void *, uint32_t, uint32_t))1;
+    cv.sprite_invalidate = (void (*)(void *))1;
+    cv.element_invalidate = (void (*)(void *, int))1;
+    cv.element_mark_dirty = (void (*)(void *))1;
+    cv.gfximg_set_dirty = (void (*)(void *))1;
+    assert(zvl_canvas_sprite_mask(&cv) == 0x1Fu);
     printf("[PASS] ELF resolver (PT_DYNAMIC first + dual PT_LOAD) & canvas guardrails\n");
 }
 

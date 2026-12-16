@@ -18,14 +18,66 @@ static long cv_mmap_rw(uint32_t size)
     __asm__ volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5), "r"(r7) : "memory");
     return r0;
 }
+#ifdef ZVL_STAGE_DIAL_DRYRUN
+static inline long cv_sc3(long n, long a, long b, long c)
+{
+    register long r0 __asm__("r0") = a;
+    register long r1 __asm__("r1") = b;
+    register long r2 __asm__("r2") = c;
+    register long r7 __asm__("r7") = n;
+    __asm__ volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r7) : "memory");
+    return r0;
+}
+
+static void cv_hex8(char *out, uint32_t v)
+{
+    for (int i = 7; i >= 0; --i) {
+        unsigned d = v & 0xfu;
+        out[i] = (char)(d < 10u ? ('0' + d) : ('a' + d - 10u));
+        v >>= 4;
+    }
+}
+
+static void cv_trace(ZvlCanvas *cv, const char *tag, uint32_t a, uint32_t b)
+{
+    if (!cv || cv->trace_lines >= 48u) return;
+    cv->trace_lines++;
+    char line[32];
+    unsigned n = 0;
+    for (unsigned i = 0; tag[i] && i < 6u; ++i) line[n++] = tag[i];
+    line[n++] = ' ';
+    cv_hex8(line + n, a); n += 8;
+    line[n++] = ' ';
+    cv_hex8(line + n, b); n += 8;
+    line[n++] = '\n';
+    long fd = cv_sc3(5, (long)"/setting/zvc/zoom_stage3_trace.log", 1 | 0x40 | 0x400, 0600);
+    if (fd >= 0) {
+        (void)cv_sc3(4, fd, (long)line, (long)n);
+        (void)cv_sc3(118, fd, 0, 0);
+        (void)cv_sc3(6, fd, 0, 0);
+    }
+}
+#else
+#define cv_trace(cv, tag, a, b) ((void)0)
+#endif
 #else
 static long cv_mmap_rw(uint32_t size) { (void)size; return -1; }
+#define cv_trace(cv, tag, a, b) ((void)0)
 #endif
 
 static void cv_zero(void *p, uint32_t n)
 {
     uint8_t *b = (uint8_t *)p;
     for (uint32_t i = 0; i < n; ++i) b[i] = 0;
+}
+
+static bool cv_bytes_eq(const void *a, const uint8_t *b, uint32_t n)
+{
+    const uint8_t *p = (const uint8_t *)a;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (p[i] != b[i]) return false;
+    }
+    return true;
 }
 
 static int resolve_libobj(ZvlCanvas *cv, uintptr_t libobj_base)
@@ -82,17 +134,41 @@ static int resolve_libobj(ZvlCanvas *cv, uintptr_t libobj_base)
 #undef SYM_OPT
 
 #if ZVL_ENABLE_UNEXPORTED_SPRITE
-    /* Optional unexported sprite/element dirty helpers (disabled until full FW 2.03 sigs verified) */
+    /* Full machine-code signatures captured on real FW 2.03 libObj.so (Phase 1 zoom_probe.log). */
+    static const uint8_t k_spr0_sig[16] = {
+        0xb1u, 0xf1u, 0xffu, 0x3fu, 0x2du, 0xe9u, 0xf0u, 0x43u,
+        0x85u, 0xb0u, 0x04u, 0x46u, 0x04u, 0xafu, 0x0du, 0x46u,
+    };
+    static const uint8_t k_spr1_sig[16] = {
+        0xf0u, 0xb5u, 0x00u, 0xf1u, 0x48u, 0x04u, 0x85u, 0xb0u,
+        0x06u, 0x46u, 0x20u, 0x46u, 0x00u, 0xafu, 0xe3u, 0xf6u,
+    };
+    static const uint8_t k_spr2_sig[16] = {
+        0xb0u, 0xb5u, 0x04u, 0x46u, 0x00u, 0xafu, 0x09u, 0xb1u,
+        0xffu, 0xf7u, 0x05u, 0xffu, 0x20u, 0x46u, 0xe6u, 0xf6u,
+    };
+    static const uint8_t k_spr3_sig[16] = {
+        0x80u, 0xb5u, 0x04u, 0x30u, 0x00u, 0xafu, 0x01u, 0x21u,
+        0xbdu, 0xe8u, 0x80u, 0x40u, 0x08u, 0xf0u, 0x91u, 0xb9u,
+    };
+    static const uint8_t k_spr4_sig[10] = {
+        0x80u, 0xb5u, 0x01u, 0x23u, 0x00u, 0xafu, 0x43u, 0x84u, 0x80u, 0xbdu,
+    };
     uintptr_t s_set = libobj_base + (ZVL_OFF_SPRITE_SET_IMG & ~1u);
     uintptr_t s_inv = libobj_base + (ZVL_OFF_SPRITE_INVALIDATE & ~1u);
     uintptr_t e_inv = libobj_base + (ZVL_OFF_ELEMENT_INVALIDATE & ~1u);
     uintptr_t e_drt = libobj_base + (ZVL_OFF_ELEMENT_MARK_DIRTY & ~1u);
     uintptr_t g_drt = libobj_base + (ZVL_OFF_GFXIMG_SET_DIRTY & ~1u);
-    if (*(const uint16_t *)s_set == 0xF1B1u) cv->sprite_set_img     = (void (*)(void *, uint32_t, uint32_t))(s_set | 1u);
-    if (*(const uint16_t *)s_inv == 0xB5F0u) cv->sprite_invalidate  = (void (*)(void *))(s_inv | 1u);
-    if (*(const uint16_t *)e_inv == 0xB5B0u) cv->element_invalidate = (void (*)(void *, int))(e_inv | 1u);
-    if (*(const uint16_t *)e_drt == 0xB580u) cv->element_mark_dirty = (void (*)(void *))(e_drt | 1u);
-    if (*(const uint16_t *)g_drt == 0xB580u) cv->gfximg_set_dirty   = (void (*)(void *))(g_drt | 1u);
+    if (cv_bytes_eq((const void *)s_set, k_spr0_sig, sizeof(k_spr0_sig)))
+        cv->sprite_set_img     = (void (*)(void *, uint32_t, uint32_t))(s_set | 1u);
+    if (cv_bytes_eq((const void *)s_inv, k_spr1_sig, sizeof(k_spr1_sig)))
+        cv->sprite_invalidate  = (void (*)(void *))(s_inv | 1u);
+    if (cv_bytes_eq((const void *)e_inv, k_spr2_sig, sizeof(k_spr2_sig)))
+        cv->element_invalidate = (void (*)(void *, int))(e_inv | 1u);
+    if (cv_bytes_eq((const void *)e_drt, k_spr3_sig, sizeof(k_spr3_sig)))
+        cv->element_mark_dirty = (void (*)(void *))(e_drt | 1u);
+    if (cv_bytes_eq((const void *)g_drt, k_spr4_sig, sizeof(k_spr4_sig)))
+        cv->gfximg_set_dirty   = (void (*)(void *))(g_drt | 1u);
 #endif
 
     cv->symbols_resolved = true;
@@ -255,6 +331,7 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
     if (cv->canvas_failed) return -1;
     if (!cv->symbols_resolved) return -1;
 
+    cv_trace(cv, "O01", (uint32_t)(uintptr_t)cv->ws_get_instance, 0u);
     void *ws = cv->ws_get_instance();
     if (!ws) return -1;
 
@@ -262,6 +339,7 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
     cv->overlay_layer_id = lid;
     void *layer = cv->ws_get_layer(ws, &lid);
     if (!layer) layer = cv->ws_create_layer(ws, &lid);
+    cv_trace(cv, "O02", lid, (uint32_t)(uintptr_t)layer);
     if (!layer) {
         cv->canvas_failed = true;
         return -1;
@@ -272,7 +350,9 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
 
     void *cw = cv->canvas_widget;
     cv_zero(cw, ZVL_CACHEIMG_SIZE);
+    cv_trace(cv, "O03", (uint32_t)(uintptr_t)cw, (uint32_t)(uintptr_t)cv->cacheimg_ctor);
     cv->cacheimg_ctor(cw);
+    cv_trace(cv, "O04", (uint32_t)(uintptr_t)cw, 0u);
     if (cv->widget_set_passive) cv->widget_set_passive(cw, true);
     cv->widget_set_layer(cw, &lid);
     const float xy[2] = { 0.0f, 0.0f };
@@ -281,6 +361,7 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
     cv->cacheimg_set_size(cw, (float)ZVL_SCREEN_W, (float)ZVL_SCREEN_H);
     *((uint8_t *)cw + ZVL_CACHEIMG_OFF_INIT_FLAG1) = 1u;
 
+    cv_trace(cv, "O05", (uint32_t)(uintptr_t)cv->widget_get_arena, (uint32_t)(uintptr_t)cv->create_param_arena);
     uint32_t param[16];
     cv_zero(param, (uint32_t)sizeof(param));
     cv->create_param_ctor(param, ZVL_SCREEN_W, ZVL_SCREEN_H, ZVL_PIXEL_FMT_RGBA4444);
@@ -294,6 +375,7 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
         cv->create_param_ctor(param, ZVL_SCREEN_W, ZVL_SCREEN_H, ZVL_PIXEL_FMT_RGBA4444);
         created = cv->resmgr_create_img(param, img_data);
     }
+    cv_trace(cv, "O06", (uint32_t)created, (uint32_t)(uintptr_t)img_data);
     if (!created) {
         cv->canvas_failed = true;
         return -1;
@@ -301,6 +383,7 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
 
     void *gfx_img = cv->img_sys_get(img_data);
     void *bmp = gfx_img ? cv->gfx_get_internal(gfx_img) : 0;
+    cv_trace(cv, "O07", (uint32_t)(uintptr_t)gfx_img, (uint32_t)(uintptr_t)bmp);
     if (!bmp) {
         cv->canvas_failed = true;
         return -1;
@@ -308,6 +391,7 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
 
     uint32_t rid = cv->img_get_resid(img_data);
     void *sprite = (uint8_t *)cw + ZVL_CACHEIMG_OFF_SPRITE;
+    cv_trace(cv, "O08", rid, (uint32_t)(uintptr_t)cv->sprite_set_img);
     if (cv->sprite_set_img)
         cv->sprite_set_img(sprite, rid, 0x80u);
     else if (cv->cacheimg_clear)
@@ -316,21 +400,18 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
     *((uint8_t *)cw + ZVL_CACHEIMG_OFF_INIT_DONE) = 1u;
     *((uint8_t *)cw + ZVL_CACHEIMG_OFF_INIT_FLAG2) = 1u;
 
-    /* Validate stride from one consistent source before writing any VRAM pixels. */
+    /* Prefer Sony's exported GRM_bitmapGetRowPixelCount; never dereference bmp vtable
+     * when the exported C API already supplies a valid row pixel count. */
+    cv_trace(cv, "O09", (uint32_t)(uintptr_t)cv->grm_row_pixels, (uint32_t)(uintptr_t)bmp);
     int16_t pitch = 0;
     uint16_t row_px = 0;
     bool have_row_px = (cv->grm_row_pixels && cv->grm_row_pixels(bmp, &row_px) == 0 && row_px >= ZVL_SCREEN_W);
-    int16_t vt_pitch = detect_bmp_pitch(bmp);
     if (have_row_px) {
-        int32_t px_bytes = (int32_t)row_px * 2;
-        if (vt_pitch > 0 && vt_pitch != px_bytes) {
-            cv->canvas_failed = true;
-            return -1;
-        }
-        pitch = (int16_t)px_bytes;
+        pitch = (int16_t)((int32_t)row_px * 2);
     } else {
-        pitch = vt_pitch;
+        pitch = detect_bmp_pitch(bmp);
     }
+    cv_trace(cv, "O10", (uint32_t)have_row_px, (uint32_t)(uint16_t)pitch);
     if (pitch < (int16_t)(ZVL_SCREEN_W * 2) || pitch > (int16_t)(ZVL_SCREEN_W * 4) || (pitch & 1) != 0) {
         cv->canvas_failed = true;
         return -1;
@@ -338,6 +419,7 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
 
     /* Clear full 640x480 bitmap once to transparent using the validated pitch. */
     void *bits = 0;
+    cv_trace(cv, "O11", (uint32_t)(uintptr_t)cv->grm_lock_bits, (uint32_t)(uint16_t)pitch);
     if (cv->grm_lock_bits(bmp, -1, &bits) != 0 || !bits) {
         cv->canvas_failed = true;
         return -1;
@@ -353,6 +435,7 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
     }
 
     /* Lazily mmap tile + shadow buffers (2 x 272 x 288 x 2 = 313344 B) */
+    cv_trace(cv, "O12", (uint32_t)(uintptr_t)bits, 0u);
     const uint32_t tile_bytes = (uint32_t)ZVL_TILE_W * (uint32_t)ZVL_TILE_H * 2u;
     long mem = cv_mmap_rw(tile_bytes * 2u);
     if ((uint32_t)mem >= (uint32_t)-4095) {
@@ -367,11 +450,13 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
     cv->gfx_img = gfx_img;
     cv->res_id = rid;
     cv->bmp_pitch = pitch;
+    cv_trace(cv, "O13", (uint32_t)mem, rid);
     cv->cacheimg_set_size(cw, 0.0f, 0.0f);
     cv->widget_set_anim(cw, false);
     if (cv->sprite_invalidate) cv->sprite_invalidate(sprite);
 
     cv->canvas_ready = true;
+    cv_trace(cv, "O14", (uint32_t)(uint16_t)pitch, rid);
     return 0;
 }
 
@@ -464,4 +549,14 @@ void zvl_canvas_commit(ZvlCanvas *cv)
     }
     if (cv->sprite_set_img) cv->sprite_set_img(sprite, cv->res_id, 0x80u);
     if (cv->sprite_invalidate) cv->sprite_invalidate(sprite);
+}
+
+uint32_t zvl_canvas_sprite_mask(const ZvlCanvas *cv)
+{
+    if (!cv) return 0u;
+    return ((cv->sprite_set_img     != 0) ? 1u  : 0u) |
+           ((cv->sprite_invalidate  != 0) ? 2u  : 0u) |
+           ((cv->element_invalidate != 0) ? 4u  : 0u) |
+           ((cv->element_mark_dirty != 0) ? 8u  : 0u) |
+           ((cv->gfximg_set_dirty   != 0) ? 16u : 0u);
 }

@@ -158,6 +158,10 @@ ZL_THUMB static int load_zoom_module(void)
     if (zl_code) return 1;
     if (!zvc_ui_binding.libobj_base || !zvc_ui_binding.view_base) return 0;
     if (!is_fw_203()) return 0;
+#ifndef ZVC_ZOOM_PROBE
+    if (__atomic_load_n(&zvc_zoom_bridge.ready, __ATOMIC_ACQUIRE) != ZVL_BRIDGE_READY)
+        return 0;
+#endif
     if (check_absent_strict(ZL_DISABLE_PATH) != 0) return 0;
     if (check_absent_strict(ZL_GUARD_PATH) != 0) return 0;
 
@@ -267,6 +271,12 @@ ZL_THUMB void zvc_zoom_lever_on_boot(void)
     load_cfg_once();
     (void)load_zoom_module();
     return;
+#elif defined(ZVC_ZOOM_PASSTHROUGH) || defined(ZVC_ZOOM_DIAL_DRYRUN)
+    /* Phase 2 passthrough / Phase 3 dial dry-run: activates module through boot gates. */
+    load_cfg_once();
+    if (load_zoom_module())
+        publish_zoom_hooks(1);
+    return;
 #else
     load_cfg_once();
     if (!zoom_active(&zl_cfg) && !zl_cfg.bk_written_mask)
@@ -284,7 +294,7 @@ ZL_THUMB const ZvlConfig *zvc_zoom_lever_config(void)
 
 ZL_THUMB static int commit_zoom_cfg(ZvlConfig next)
 {
-#ifdef ZVC_ZOOM_PROBE
+#if defined(ZVC_ZOOM_PROBE) || defined(ZVC_ZOOM_PASSTHROUGH) || defined(ZVC_ZOOM_DIAL_DRYRUN)
     (void)next;
     return -1;
 #else

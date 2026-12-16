@@ -56,6 +56,14 @@ PROFILES = {
         ["--zoom-probe"],
         "src/zvc_boot/build/lcd-ui-icons-release/zoom-probe-203/manual-install",
     ),
+    "zoom-passthrough-203": (
+        ["--zoom-passthrough"],
+        "src/zvc_boot/build/lcd-ui-icons-release/zoom-passthrough-203/manual-install",
+    ),
+    "zoom-dial-dryrun-203": (
+        ["--zoom-dial-dryrun"],
+        "src/zvc_boot/build/lcd-ui-icons-release/zoom-dial-dryrun-203/manual-install",
+    ),
     "zoom-lever-203": (
         ["--experimental-zoom-lever"],
         "src/zvc_boot/build/lcd-ui-icons-release/zoom-lever-203/manual-install",

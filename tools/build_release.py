@@ -63,6 +63,10 @@ def main() -> None:
                    help="Opt into the experimental FW 2.03-only 10-file zoom lever build")
     p.add_argument("--zoom-probe", action="store_true",
                    help="Build Phase 1 zero-hook read-only probe (implies --experimental-zoom-lever)")
+    p.add_argument("--zoom-passthrough", action="store_true",
+                   help="Build Phase 2 count-only input passthrough build (implies --experimental-zoom-lever)")
+    p.add_argument("--zoom-dial-dryrun", action="store_true",
+                   help="Build Phase 3 display-only virtual mode dial build (implies --experimental-zoom-lever)")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--flight-diag", action="store_true",
                       help="Build with flight/crash logging in a separate flight-diag directory")
@@ -70,7 +74,9 @@ def main() -> None:
                       help="Verify manifest and copy the stable 9-file release set into prebuilt/")
     args = p.parse_args()
 
-    zoom = args.experimental_zoom_lever or args.zoom_probe
+    if sum(bool(x) for x in (args.zoom_probe, args.zoom_passthrough, args.zoom_dial_dryrun)) > 1:
+        p.error("--zoom-probe, --zoom-passthrough, and --zoom-dial-dryrun are mutually exclusive")
+    zoom = args.experimental_zoom_lever or args.zoom_probe or args.zoom_passthrough or args.zoom_dial_dryrun
     if args.sync_prebuilt and zoom:
         p.error("--sync-prebuilt cannot be combined with experimental zoom lever flags")
 
@@ -91,6 +97,10 @@ def main() -> None:
         boot_cmd.append("--zoom-lever")
     if args.zoom_probe:
         boot_cmd.append("--zoom-probe")
+    elif args.zoom_passthrough:
+        boot_cmd.append("--zoom-passthrough")
+    elif args.zoom_dial_dryrun:
+        boot_cmd.append("--zoom-dial-dryrun")
     if args.flight_diag:
         boot_cmd.append("--flight-diag")
     run(boot_cmd)
