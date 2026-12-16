@@ -1,0 +1,97 @@
+{
+  "toolchain": "xPack GNU Arm Embedded GCC 15.2.1-1.1",
+  "profiles": {
+    "release": {
+      "generation": "e572995b5e1e57f31d047cd0",
+      "manifest_sha256": "a6f817826384097afcb278f3264fd7596390ec0bffe1b96c70475335eceb0426",
+      "files": {
+        "zvc_fl4.ko": {
+          "bytes": 19572,
+          "sha256": "f82feb63a363d0613f5133d49074aaf319e0e8d8aff3580c858395793c58f601"
+        },
+        "style_menu.bin": {
+          "bytes": 4064,
+          "sha256": "4c1d78b073faeda52f0497fd955092437dd0dcc35d6d187f062666f3943374ec"
+        },
+        "lut_view.bin": {
+          "bytes": 200,
+          "sha256": "2fdb1afee19d3734af2f5c4950ab800516eeb9f048bb95cbc992a5148b9a8798"
+        },
+        "zve10_looks.bin": {
+          "bytes": 39696,
+          "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
+        },
+        "zvc_boot.elf": {
+          "bytes": 29352,
+          "sha256": "e89130d233c7d9786e920f17ae46d219dfa40ce22a28170811029050d79e1f03"
+        },
+        "libzvc_preload.so": {
+          "bytes": 64912,
+          "sha256": "fdbe6cfdd5e5e37a1e5f888b130f6c7378d408a71c259830d0a2db07c6fdcb50"
+        },
+        "zvc_lcd_ui.bin": {
+          "bytes": 6564,
+          "sha256": "65d4444e57fe09d48403d2f835963b069a7dcbbd83f964e8d4c12f736db5599c"
+        },
+        "zvc_lcd_icons.bin": {
+          "bytes": 17692,
+          "sha256": "0b12026f99cdc300cb890ec227f878bf81996ee0ebd8451acba72ccb3a59df10"
+        },
+        "zvc_menu_touch.bin": {
+          "bytes": 4642,
+          "sha256": "7ee6054460fa69b34df77dc66046c0add70c8459fa940198d1c4c6c8cc69e065"
+        },
+        "zvc_zoom_lever.bin": {
+          "bytes": 28288,
+          "sha256": "e92581e28d1019d28de911cfd08e7535e2b79eaea543c743f690629498a09f63"
+        }
+      }
+    },
+    "flight-diag": {
+      "generation": "e572995b5e1e57f31d047cd0",
+      "manifest_sha256": "215d8ed3ab9f3a4cc678fa25cf63d8546f3d64add620c74a5ed59de8fc5417fb",
+      "files": {
+        "zvc_fl4.ko": {
+          "bytes": 19572,
+          "sha256": "f82feb63a363d0613f5133d49074aaf319e0e8d8aff3580c858395793c58f601"
+        },
+        "style_menu.bin": {
+          "bytes": 4064,
+          "sha256": "4c1d78b073faeda52f0497fd955092437dd0dcc35d6d187f062666f3943374ec"
+        },
+        "lut_view.bin": {
+          "bytes": 200,
+          "sha256": "2fdb1afee19d3734af2f5c4950ab800516eeb9f048bb95cbc992a5148b9a8798"
+        },
+        "zve10_looks.bin": {
+          "bytes": 39696,
+          "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
+        },
+        "zvc_boot.elf": {
+          "bytes": 29352,
+          "sha256": "1946dddd728804307cfd0789ca1bed7eb40e0548d89ae615ca675b7c5afb4676"
+        },
+        "libzvc_preload.so": {
+          "bytes": 68608,
+          "sha256": "dc109451ab78cbf0e328e53ce3630defa35d707c6e87a45ab9f538383cc23b21"
+        },
+        "zvc_lcd_ui.bin": {
+          "bytes": 6564,
+          "sha256": "65d4444e57fe09d48403d2f835963b069a7dcbbd83f964e8d4c12f736db5599c"
+        },
+        "zvc_lcd_icons.bin": {
+          "bytes": 17692,
+          "sha256": "0b12026f99cdc300cb890ec227f878bf81996ee0ebd8451acba72ccb3a59df10"
+        },
+        "zvc_menu_touch.bin": {
+          "bytes": 4834,
+          "sha256": "74bd1d9eb7a68efc6c030f1c0d46fc29f85c21f92932de46fae51eeafac45f37"
+        },
+        "zvc_zoom_lever.bin": {
+          "bytes": 28752,
+          "sha256": "a413b26a6422e3ae9c713638f4e105957f99d97e992446f9e333d990779a3f24"
+        }
+      }
+    }
+  }
+}

@@ -3,6 +3,8 @@
 > [!WARNING]
 > **当前为未经过实机验证的不稳定 Debug 版本**，仅面向 **第一代 Sony ZV-E10 固件 2.03**（`/version.txt` 为 `30110_06.2026060501`，`jiritsu` 后端）。
 > 未完成全部阶段实机验收前，**不要覆盖仓库 `prebuilt/`**，也不要跳过前置备份和分阶段验证。
+>
+> 完整功能说明、架构实现、跨 OS 字节级一致构建环境配置与预期 SHA-256 哈希见：[zoom-lever-handoff.md](zoom-lever-handoff.md)。
 
 ---
 

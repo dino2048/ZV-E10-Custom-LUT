@@ -12,9 +12,10 @@ import tempfile
 import zlib
 
 HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent.parent
 OUT = HERE / "build"
 sys.path.insert(0, str(HERE.parent))
-from arm_toolchain import arm_tool
+from arm_toolchain import arm_tool, reproducible_env
 
 ENTRY_NAMES = ("init", "apply_config", "on_snd", "on_cb", "on_create", "func_name")
 BIND_NAMES = ("state_slot",)
@@ -40,8 +41,13 @@ SOURCES = (
 )
 
 
-def run(tool, *args):
-    return subprocess.check_output([str(arm_tool(tool)), *map(str, args)], text=True)
+def run(tool, *args, cwd=None):
+    return subprocess.check_output(
+        [str(arm_tool(tool)), *map(str, args)],
+        cwd=cwd,
+        env=reproducible_env(),
+        text=True,
+    )
 
 
 def build_zoom_lever(out_path: Path | None = None, flight_diag: bool = False) -> bytes:
@@ -53,15 +59,23 @@ def build_zoom_lever(out_path: Path | None = None, flight_diag: bool = False) ->
     with tempfile.TemporaryDirectory(dir=OUT) as temp:
         tmp = Path(temp)
         script, elf, binary = (tmp / n for n in ("zl.ld", "zl.elf", "zl.raw"))
-        script.write_text(LINK, encoding="ascii")
-        srcs = [HERE / s for s in SOURCES]
+        script.write_text(LINK, encoding="ascii", newline="\n")
         extra = ["-DZVC_FLIGHT_DIAG"] if flight_diag else []
+        repro_flags = [
+            "-frandom-seed=zvc_zoom_lever",
+            f"-ffile-prefix-map={REPO_ROOT.as_posix()}=.",
+            f"-ffile-prefix-map={REPO_ROOT}=.",
+            f"-fdebug-prefix-map={REPO_ROOT.as_posix()}=.",
+            f"-fdebug-prefix-map={REPO_ROOT}=.",
+        ]
         run("gcc", "-march=armv7-a", "-mthumb", "-mfpu=vfpv3", "-mfloat-abi=softfp",
             "-Os", "-fPIC", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
             "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fvisibility=hidden",
             "-Wall", "-Wextra", "-Wno-unused-function",
             "-nostdlib", "-Wl,-z,noexecstack", "-Wl,--no-undefined", "-Wl,--build-id=none",
-            f"-Wl,-T,{script}", "-Wl,-e,zvl_init", *extra, *srcs, "-lgcc", "-o", elf)
+            *repro_flags,
+            f"-Wl,-T,{script}", "-Wl,-e,zvl_init", *extra, *SOURCES, "-lgcc", "-o", elf,
+            cwd=HERE)
 
         undef = run("nm", "-u", elf).strip()
         relocs = run("readelf", "-Wr", elf)
@@ -103,7 +117,7 @@ def build_zoom_lever(out_path: Path | None = None, flight_diag: bool = False) ->
             "entries_thumb": {k: hex(v) for k, v in entries.items()},
             "binding_slots": {k: hex(v) for k, v in slots.items()},
         }
-        (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="ascii")
+        (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="ascii", newline="\n")
         print(f"{target}: {len(framed)} bytes (code={len(image)} B, ZVZL), sha256={manifest['sha256']}")
         return framed
 

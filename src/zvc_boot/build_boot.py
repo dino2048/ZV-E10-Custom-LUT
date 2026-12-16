@@ -11,18 +11,20 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from arm_toolchain import arm_tool
+from arm_toolchain import arm_tool, reproducible_env
 from lut_view.build_lcd_ui import LCD_UI_NAME, build_lcd_ui
 from lcd_icons.build_icons import COMPARE_NAME, ICONS_NAME, PREVIEW_NAME, build as build_icons
 BASE = HERE.parent
+REPO_ROOT = BASE.parent
 OUT = HERE / "build"
 INSTALL_DIR = OUT / "manual-install"
 COMPANION_NAMES = ("zvc_fl4.ko", "style_menu.bin", "lut_view.bin")
 INSTALL_NAMES = (*COMPANION_NAMES, "zve10_looks.bin", "zvc_boot.elf", "libzvc_preload.so")
 
 
-def run(cmd):
-    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+def run(cmd, cwd=None):
+    r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=reproducible_env(),
+                       capture_output=True, text=True)
     if r.returncode != 0:
         print("STDOUT:", r.stdout)
         print("STDERR:", r.stderr)
@@ -94,7 +96,7 @@ def write_install_set(files, directory):
         for name in files:
             (stage / name).write_bytes(files[name])
         (stage / "manifest.json").write_text(
-            json.dumps(install_manifest(files), indent=2) + "\n", encoding="utf-8")
+            json.dumps(install_manifest(files), indent=2) + "\n", encoding="utf-8", newline="\n")
         for name in (*files, "manifest.json"):
             (stage / name).replace(directory / name)
 
@@ -234,16 +236,24 @@ def main():
         link_flags = ["-flto=1", "-flto-partition=one", "-fno-strict-aliasing",
                       *(f"-Wl,-u,{symbol}" for symbol in roots)]
     preload_so = out / "libzvc_preload.so"
+    repro_flags = [
+        f"-ffile-prefix-map={REPO_ROOT.as_posix()}=.",
+        f"-ffile-prefix-map={REPO_ROOT}=.",
+        f"-fdebug-prefix-map={REPO_ROOT.as_posix()}=.",
+        f"-fdebug-prefix-map={REPO_ROOT}=.",
+    ]
     run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-mfpu=vfpv3", "-mfloat-abi=softfp",
          "-fPIC", "-fvisibility=hidden", "-Os", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-nostdlib", "-shared", "-Wl,-z,text",
          "-Wl,-init,zvc_preload_init", "-Wl,-soname,libzvc_preload.so",
-         "-Wl,--build-id=none", "-DZVC_SHARED_CRC", *diagnostic_flags, *link_flags,
-         HERE / "libzvc_preload.c", HERE / "sd_update.c", HERE / "pack_store.c",
-         HERE / "lcd_cal.c", HERE / "lcd_cal_store.c", HERE / "lcd_cal_runtime.c",
-         HERE / "menu_touch_loader.c", HERE / "zoom_lever_loader.c",
-         BASE / "lut_view/lut_view.c",
-         BASE / "lut_view/lcd_ui_loader.c", "-o", preload_so])
+         "-Wl,--build-id=none", "-frandom-seed=libzvc_preload", *repro_flags,
+         "-DZVC_SHARED_CRC", *diagnostic_flags, *link_flags,
+         "src/zvc_boot/libzvc_preload.c", "src/zvc_boot/sd_update.c",
+         "src/zvc_boot/pack_store.c", "src/zvc_boot/lcd_cal.c",
+         "src/zvc_boot/lcd_cal_store.c", "src/zvc_boot/lcd_cal_runtime.c",
+         "src/zvc_boot/menu_touch_loader.c", "src/zvc_boot/zoom_lever_loader.c",
+         "src/lut_view/lut_view.c", "src/lut_view/lcd_ui_loader.c",
+         "-o", preload_so.relative_to(REPO_ROOT).as_posix()], cwd=REPO_ROOT)
 
     # Verify dynamic header of libzvc_preload.so has INIT and ZERO NEEDED libs!
     dyn = run([arm_tool("readelf"), "-d", preload_so])
@@ -257,8 +267,8 @@ def main():
     # Boot needs internal symbol offsets. The camera only needs the dynamic
     # symbol table, so strip the upload copy after recording those offsets.
     preload_syms = nm_syms(preload_so)
-    strip_extra = ["--remove-section=.comment", "--remove-section=.ARM.attributes"] if args.lcd_ui_icons else []
-    run([arm_tool("objcopy"), "--strip-unneeded", *strip_extra, preload_so])
+    run([arm_tool("objcopy"), "--strip-unneeded",
+         "--remove-section=.comment", "--remove-section=.ARM.attributes", preload_so])
     preload_data = preload_so.read_bytes()
     preload_cap = 81920 if args.flight_diag else 65536
     if len(preload_data) > preload_cap:
@@ -369,14 +379,21 @@ def main():
             cfg += f"#define TOUCH_{name.upper()} {tg_syms['zvt_' + name] & ~1:#x}u\n"
         tg_bytes = ", ".join(hex(byte) for byte in tg_data)
         cfg += f"static const uint8_t touch_gates[] = {{ {tg_bytes} }};\n"
-    (out / "boot_cfg.h").write_text(cfg, encoding="utf-8")
+    (out / "boot_cfg.h").write_text(cfg, encoding="utf-8", newline="\n")
 
     # 1) Build freestanding static ARM zvc_boot.elf
     boot_elf = out / "zvc_boot.elf"
     run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-Os", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-nostdlib", "-static", "-Wl,-e,_start",
-         "-Wl,--build-id=none", "-DZVC_BOOT_STORAGE", "-DZVC_SHARED_CRC", "-I", out, HERE / "zvc_boot.c",
-         HERE / "pack_store.c", "-o", boot_elf])
+         "-Wl,--build-id=none", "-frandom-seed=zvc_boot", *repro_flags,
+         "-DZVC_BOOT_STORAGE", "-DZVC_SHARED_CRC",
+         "-I", out.relative_to(REPO_ROOT).as_posix(),
+         "src/zvc_boot/zvc_boot.c", "src/zvc_boot/pack_store.c",
+         "-o", boot_elf.relative_to(REPO_ROOT).as_posix()], cwd=REPO_ROOT)
+    # Strip host-dependent compiler metadata (.comment contains x86_64/arm64)
+    # and static symbol tables so zvc_boot.elf is byte-identical across OSes.
+    run([arm_tool("objcopy"), "--strip-all",
+         "--remove-section=.comment", "--remove-section=.ARM.attributes", boot_elf])
 
     files["zvc_boot.elf"] = boot_elf.read_bytes()
     files["libzvc_preload.so"] = preload_data
@@ -403,7 +420,7 @@ def main():
         run(zl_cmd)
         files["zvc_zoom_lever.bin"] = zl_out.read_bytes()
     write_install_set(files, install_dir)
-    (out / "release.json").write_text(json.dumps({"generation": release}, indent=2) + "\n", encoding="ascii")
+    (out / "release.json").write_text(json.dumps({"generation": release}, indent=2) + "\n", encoding="ascii", newline="\n")
     print(f"Manual install: copy the {len(files)} payload files from {install_dir} to /setting/zvc/")
 
     for f in (boot_elf, preload_so):
