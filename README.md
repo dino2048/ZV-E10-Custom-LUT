@@ -145,7 +145,7 @@
 | [色彩科学、硬件四管道与插件架构](docs/technical.md) | 对色彩科学、BIONZ X 四管道原理、三代／四代机差异与 LUT 拟合误差感兴趣的读者可以看 |
 | [四管道滤镜训练与前向标定流水线](training/README.md) | 完整的 ZV-E10 四管道标定与 `.cube` / `.dcp` / 调色图 → `.zvelook` 训练工具（纯 NumPy/SciPy，不含照片素材） |
 | [BIONZ X 成像与菜单开发笔记](docs/bionz-x-dev-notes.md) | 面向想了解固件底层实现细节，或计划移植到 A6400 / A7 III 等其他 BIONZ X 机型的开发者 |
-| [构建与离线验证](CONTRIBUTING.md) | 从源码编译六件套、运行离线单测与 ARM 仿真测试的方法 |
+| [构建与离线验证](CONTRIBUTING.md) | 构建稳定版九件套、运行离线单测与 ARM 仿真测试的方法 |
 
 ### 给 AI Agent（辅助安装规范）
 

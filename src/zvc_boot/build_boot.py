@@ -11,18 +11,20 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from arm_toolchain import arm_tool
+from arm_toolchain import arm_tool, reproducible_env
 from lut_view.build_lcd_ui import LCD_UI_NAME, build_lcd_ui
 from lcd_icons.build_icons import COMPARE_NAME, ICONS_NAME, PREVIEW_NAME, build as build_icons
 BASE = HERE.parent
+REPO_ROOT = BASE.parent
 OUT = HERE / "build"
 INSTALL_DIR = OUT / "manual-install"
 COMPANION_NAMES = ("zvc_fl4.ko", "style_menu.bin", "lut_view.bin")
 INSTALL_NAMES = (*COMPANION_NAMES, "zve10_looks.bin", "zvc_boot.elf", "libzvc_preload.so")
 
 
-def run(cmd):
-    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+def run(cmd, cwd=None):
+    r = subprocess.run([str(c) for c in cmd], cwd=cwd, env=reproducible_env(),
+                       capture_output=True, text=True)
     if r.returncode != 0:
         print("STDOUT:", r.stdout)
         print("STDERR:", r.stderr)
@@ -70,14 +72,17 @@ def install_generation(files):
     return hashlib.sha256(b"".join(files[name] for name in COMPANION_NAMES)).hexdigest()[:24]
 
 
-def install_manifest(files):
-    return {
+def install_manifest(files, target_firmware=None):
+    mf = {
         "generation": install_generation(files),
         "files": {
             name: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
             for name, data in files.items()
         },
     }
+    if target_firmware is not None:
+        mf["target_firmware"] = target_firmware
+    return mf
 
 
 def read_install_set():
@@ -87,14 +92,15 @@ def read_install_set():
     return files
 
 
-def write_install_set(files, directory):
+def write_install_set(files, directory, target_firmware=None):
     directory.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=directory.parent) as temporary:
         stage = Path(temporary)
         for name in files:
             (stage / name).write_bytes(files[name])
         (stage / "manifest.json").write_text(
-            json.dumps(install_manifest(files), indent=2) + "\n", encoding="utf-8")
+            json.dumps(install_manifest(files, target_firmware=target_firmware), indent=2) + "\n",
+            encoding="utf-8", newline="\n")
         for name in (*files, "manifest.json"):
             (stage / name).replace(directory / name)
 
@@ -122,7 +128,19 @@ def main():
                         help="omit ZVC_LCD_WRITE_TRACE for a compact release build")
     parser.add_argument("--menu-touch", action="store_true",
                         help="bundle optional menu-touch module and dormant boot gates")
+    parser.add_argument("--zoom-lever", action="store_true",
+                        help="bundle experimental FW 2.03-only zoom lever module (zero LD_PRELOAD input exports)")
+    parser.add_argument("--zoom-probe", action="store_true",
+                        help="Phase 1 read-only diagnostic probe mode for zoom lever (implies --zoom-lever)")
+    parser.add_argument("--zoom-passthrough", action="store_true",
+                        help="Phase 2 count-only input passthrough mode for zoom lever (implies --zoom-lever)")
+    parser.add_argument("--zoom-dial-dryrun", action="store_true",
+                        help="Phase 3 display-only virtual mode dial dry-run (implies --zoom-lever)")
     args = parser.parse_args()
+    if sum(bool(x) for x in (args.zoom_probe, args.zoom_passthrough, args.zoom_dial_dryrun)) > 1:
+        parser.error("--zoom-probe, --zoom-passthrough, and --zoom-dial-dryrun are mutually exclusive")
+    if args.zoom_probe or args.zoom_passthrough or args.zoom_dial_dryrun:
+        args.zoom_lever = True
     OUT.mkdir(exist_ok=True)
     out = OUT
     diagnostic_flags = []
@@ -141,6 +159,19 @@ def main():
                             else ["-DZVC_LCD_WRITE_TRACE", "-DZVC_LCD_ICONS", "-Oz"])
     if args.menu_touch:
         diagnostic_flags = [*diagnostic_flags, "-DZVC_MENU_TOUCH"]
+    if args.zoom_lever:
+        diagnostic_flags = [*diagnostic_flags, "-DZVC_ZOOM_LEVER"]
+        if args.zoom_probe:
+            diagnostic_flags = [*diagnostic_flags, "-DZVC_ZOOM_PROBE"]
+            out = out / "zoom-probe-203"
+        elif args.zoom_passthrough:
+            diagnostic_flags = [*diagnostic_flags, "-DZVC_ZOOM_PASSTHROUGH"]
+            out = out / "zoom-passthrough-203"
+        elif args.zoom_dial_dryrun:
+            diagnostic_flags = [*diagnostic_flags, "-DZVC_ZOOM_DIAL_DRYRUN"]
+            out = out / "zoom-dial-dryrun-203"
+        else:
+            out = out / "zoom-lever-203"
     if args.flight_diag:
         diagnostic_flags.append("-DZVC_FLIGHT_DIAG")
         out = out / "flight-diag"
@@ -215,21 +246,32 @@ def main():
         roots.extend(("zvc_ui_binding", "g_lv", "zvc_lcd_boot_restore", "zvc_icon_bridge"))
         if args.menu_touch:
             roots.append("zvc_touch_bridge")
+        if args.zoom_lever:
+            roots.append("zvc_zoom_bridge")
         link_flags = ["-flto=1", "-flto-partition=one", "-fno-strict-aliasing",
                       *(f"-Wl,-u,{symbol}" for symbol in roots)]
     preload_so = out / "libzvc_preload.so"
+    repro_flags = [
+        f"-ffile-prefix-map={REPO_ROOT.as_posix()}=.",
+        f"-ffile-prefix-map={REPO_ROOT}=.",
+        f"-fdebug-prefix-map={REPO_ROOT.as_posix()}=.",
+        f"-fdebug-prefix-map={REPO_ROOT}=.",
+    ]
     run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-mfpu=vfpv3", "-mfloat-abi=softfp",
          "-fPIC", "-fvisibility=hidden", "-Os", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-nostdlib", "-shared", "-Wl,-z,text",
          "-Wl,-init,zvc_preload_init", "-Wl,-soname,libzvc_preload.so",
-         "-Wl,--build-id=none", "-DZVC_SHARED_CRC", *diagnostic_flags, *link_flags,
-         HERE / "libzvc_preload.c", HERE / "sd_update.c", HERE / "pack_store.c",
-         HERE / "lcd_cal.c", HERE / "lcd_cal_store.c", HERE / "lcd_cal_runtime.c",
-         HERE / "menu_touch_loader.c",
-         BASE / "lut_view/lut_view.c",
-         BASE / "lut_view/lcd_ui_loader.c", "-o", preload_so])
+         "-Wl,--build-id=none", "-frandom-seed=libzvc_preload", *repro_flags,
+         "-DZVC_SHARED_CRC", *diagnostic_flags, *link_flags,
+         "src/zvc_boot/libzvc_preload.c", "src/zvc_boot/sd_update.c",
+         "src/zvc_boot/pack_store.c", "src/zvc_boot/lcd_cal.c",
+         "src/zvc_boot/lcd_cal_store.c", "src/zvc_boot/lcd_cal_runtime.c",
+         "src/zvc_boot/menu_touch_loader.c", "src/zvc_boot/zoom_lever_loader.c",
+         "src/lut_view/lut_view.c", "src/lut_view/lcd_ui_loader.c",
+         "-o", preload_so.relative_to(REPO_ROOT).as_posix()], cwd=REPO_ROOT)
 
-    # Verify dynamic header of libzvc_preload.so has INIT and ZERO NEEDED libs!
+    # Verify dynamic header of libzvc_preload.so has INIT, ZERO NEEDED libs,
+    # and ZERO exported Sony input interposition symbols!
     dyn = run([arm_tool("readelf"), "-d", preload_so])
     print("=== libzvc_preload.so DYNAMIC ===")
     print(dyn)
@@ -237,16 +279,20 @@ def main():
     assert "(NEEDED)" not in dyn, "Unexpected external library dependency!"
     assert not run([arm_tool("nm"), "-u", preload_so]).strip(), "Unresolved preload symbol"
     assert "R_ARM_" not in run([arm_tool("readelf"), "-Wr", preload_so]), "Unexpected preload relocation"
+    dyn_syms = run([arm_tool("readelf"), "--dyn-syms", "-W", preload_so])
+    for forbidden in ("snd_InfraInputEvent_to_InputServant", "InputService"):
+        assert forbidden not in dyn_syms, f"Forbidden LD_PRELOAD input symbol exported: {forbidden}"
 
     # Boot needs internal symbol offsets. The camera only needs the dynamic
     # symbol table, so strip the upload copy after recording those offsets.
     preload_syms = nm_syms(preload_so)
-    strip_extra = ["--remove-section=.comment", "--remove-section=.ARM.attributes"] if args.lcd_ui_icons else []
-    run([arm_tool("objcopy"), "--strip-unneeded", *strip_extra, preload_so])
+    run([arm_tool("objcopy"), "--strip-unneeded",
+         "--remove-section=.comment", "--remove-section=.ARM.attributes", preload_so])
     preload_data = preload_so.read_bytes()
-    if len(preload_data) > 65536:
-        raise SystemExit(f"libzvc_preload.so exceeds the 64 KiB fast upload limit ({len(preload_data)} B)")
-    print(f"libzvc_preload.so headroom: {65536 - len(preload_data)} B below 65536 B cap")
+    preload_cap = 81920 if args.flight_diag else 65536
+    if len(preload_data) > preload_cap:
+        raise SystemExit(f"libzvc_preload.so exceeds the {preload_cap // 1024} KiB upload limit ({len(preload_data)} B)")
+    print(f"libzvc_preload.so headroom: {preload_cap - len(preload_data)} B below {preload_cap} B cap")
 
     cfg = f"""#pragma once
 #include <stdint.h>
@@ -352,14 +398,44 @@ def main():
             cfg += f"#define TOUCH_{name.upper()} {tg_syms['zvt_' + name] & ~1:#x}u\n"
         tg_bytes = ", ".join(hex(byte) for byte in tg_data)
         cfg += f"static const uint8_t touch_gates[] = {{ {tg_bytes} }};\n"
-    (out / "boot_cfg.h").write_text(cfg, encoding="utf-8")
+    if args.zoom_lever and not args.zoom_probe:
+        zg_elf, zg_bin = out / "zoom_gates.elf", out / "zoom_gates.bin"
+        run([arm_tool("gcc"), "-march=armv7-a", "-mthumb", "-nostdlib", "-static",
+             "-Wl,-Ttext=0", "-Wl,-e,zvl_gate_snd", "-Wl,--build-id=none",
+             BASE / "zoom_lever/zoom_lever_gates.S", "-o", zg_elf])
+        zg_syms = nm_syms(zg_elf)
+        run([arm_tool("objcopy"), "-O", "binary", "-j", ".text", zg_elf, zg_bin])
+        zg_data = zg_bin.read_bytes()
+        if not 0 < len(zg_data) <= 1024:
+            raise SystemExit(f"Zoom lever gates exceed reserved cave ({len(zg_data)} B)")
+        cfg += f"#define ZOOM_BRIDGE_SO {preload_syms['zvc_zoom_bridge']:#x}u\n"
+        for name in (
+            "gate_snd", "gate_cb_panel", "gate_cb_direct", "gate_cb_convert",
+            "gate_cb_direct_nu", "gate_cb_cap", "gate_cb_fmag", "gate_create",
+            "orig_snd", "orig_cb_panel", "orig_cb_direct", "orig_cb_convert",
+            "orig_cb_direct_nu", "orig_cb_cap", "orig_cb_fmag", "orig_create",
+            "bridge_ptr", "resume_snd", "resume_panel", "lit_panel",
+            "target_direct", "resume_direct", "target_convert", "resume_convert",
+            "resume_cap", "resume_fmag", "resume_create",
+        ):
+            cfg += f"#define ZOOM_{name.upper()} {zg_syms['zvl_' + name] & ~1:#x}u\n"
+        zg_bytes = ", ".join(hex(byte) for byte in zg_data)
+        cfg += f"static const uint8_t zoom_gates[] = {{ {zg_bytes} }};\n"
+    (out / "boot_cfg.h").write_text(cfg, encoding="utf-8", newline="\n")
 
     # 1) Build freestanding static ARM zvc_boot.elf
     boot_elf = out / "zvc_boot.elf"
     run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-Os", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-nostdlib", "-static", "-Wl,-e,_start",
-         "-Wl,--build-id=none", "-DZVC_BOOT_STORAGE", "-DZVC_SHARED_CRC", "-I", out, HERE / "zvc_boot.c",
-         HERE / "pack_store.c", "-o", boot_elf])
+         "-Wl,--build-id=none", "-frandom-seed=zvc_boot", *repro_flags,
+         "-DZVC_BOOT_STORAGE", "-DZVC_SHARED_CRC",
+         "-I", out.relative_to(REPO_ROOT).as_posix(),
+         "src/zvc_boot/zvc_boot.c", "src/zvc_boot/pack_store.c",
+         "-o", boot_elf.relative_to(REPO_ROOT).as_posix()], cwd=REPO_ROOT)
+    # Strip host-dependent compiler metadata (.comment contains x86_64/arm64)
+    # and static symbol tables so zvc_boot.elf is byte-identical across OSes.
+    run([arm_tool("objcopy"), "--strip-all",
+         "--remove-section=.comment", "--remove-section=.ARM.attributes", boot_elf])
 
     files["zvc_boot.elf"] = boot_elf.read_bytes()
     files["libzvc_preload.so"] = preload_data
@@ -378,8 +454,21 @@ def main():
             touch_cmd.append("--flight-diag")
         run(touch_cmd)
         files["zvc_menu_touch.bin"] = touch_out.read_bytes()
-    write_install_set(files, install_dir)
-    (out / "release.json").write_text(json.dumps({"generation": release}, indent=2) + "\n", encoding="ascii")
+    if args.zoom_lever:
+        zl_out = out / "zvc_zoom_lever.bin"
+        zl_cmd = [sys.executable, "-B", BASE / "zoom_lever/build_zoom_lever.py", "--out", zl_out]
+        if args.zoom_probe:
+            zl_cmd.append("--probe")
+        elif args.zoom_passthrough:
+            zl_cmd.append("--passthrough")
+        elif args.zoom_dial_dryrun:
+            zl_cmd.append("--dial-dryrun")
+        if args.flight_diag:
+            zl_cmd.append("--flight-diag")
+        run(zl_cmd)
+        files["zvc_zoom_lever.bin"] = zl_out.read_bytes()
+    write_install_set(files, install_dir, target_firmware=("2.03" if args.zoom_lever else None))
+    (out / "release.json").write_text(json.dumps({"generation": release}, indent=2) + "\n", encoding="ascii", newline="\n")
     print(f"Manual install: copy the {len(files)} payload files from {install_dir} to /setting/zvc/")
 
     for f in (boot_elf, preload_so):

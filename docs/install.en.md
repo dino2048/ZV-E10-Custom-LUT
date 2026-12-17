@@ -2,6 +2,8 @@
 
 [中文](install.md) | English
 
+**Default installation** uses the nine files in `prebuilt/` without the experimental dial or diagnostic logging. The optional [FW 2.03 dial build](zoom-lever-handoff.md#33-构建与跨-os-校验命令) also ships with logging off. If the installer reports `diagnostic logging`, select the standard package.
+
 For **first-generation Sony ZV-E10 (ILCE-ZVE10)** running firmware **2.02** (`terminal` backend) or **2.03** (`jiritsu` backend). Both firmware versions are verified on-device for installation and Custom menu activation. [2.03 on-camera report](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
 
 The commands below use Windows PowerShell (macOS / Linux users can follow [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) to start the matching firmware session, then run `tools/install.py` with the same arguments).
@@ -49,10 +51,10 @@ At the client prompt, run `cat /version.txt`. Continue **only** if it matches th
 - **Full eMMC system backup (strongly recommended)**. If you already have a complete [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) backup from this same camera, verify the user area and B0/B1 backup files against their checksum records and reuse them. For a first backup, follow the toolkit guide to read each region twice and verify the hashes.
 - **Cameras with 5 GHz Wi-Fi Unlock installed**: You can install this plugin directly. The two projects touch completely disjoint targets (this plugin never modifies `CautionConfig.so`, Backup properties, or `/usr`), so installing or removing it will not affect 5 GHz Wi-Fi.
 - Save the original contents of `/etc/ld.so.preload` on your PC, or note that the file does not exist. When upgrading, also back up the installed payloads and any existing `zve10_looks.bin`, `zvc.cfg`, `packs/`, `last-sd-lut`, and `look_adj.bin` under `/setting/zvc/`. Verify the backed-up files or their hashes.
-- `prebuilt/manifest.json` records the byte length and SHA-256 of all six release files. Run from the repository root to verify all six match before installing:
+- Verify the nine files against `prebuilt/manifest.json` from the repository root. This check also rejects diagnostic builds.
 
 ```powershell
-python -B -c "import hashlib,json,pathlib; p=pathlib.Path('prebuilt'); m=json.loads((p/'manifest.json').read_text(encoding='utf-8'))['files']; bad=[n for n,x in m.items() if (p/n).stat().st_size!=x['bytes'] or hashlib.sha256((p/n).read_bytes()).hexdigest()!=x['sha256']]; print(bad or 'All payloads match'); raise SystemExit(bool(bad) or len(m)!=6)"
+python -B -c "import sys,pathlib; sys.path.insert(0,'tools'); from camera_install import read_payloads,reject_diagnostic_payloads; p=read_payloads(pathlib.Path('prebuilt')); reject_diagnostic_payloads(p); print('Verified',len(p),'payloads'); raise SystemExit(len(p)!=9 or 'zvc_zoom_lever.bin' in p)"
 ```
 
 | File | Purpose |
@@ -63,6 +65,9 @@ python -B -c "import hashlib,json,pathlib; p=pathlib.Path('prebuilt'); m=json.lo
 | `lut_view.bin` | Look selector and adjustment panel |
 | `style_menu.bin` | Seventh main-menu tab (`Custom`) |
 | `zve10_looks.bin` | Bundled default 18-look package |
+| `zvc_lcd_ui.bin` | LCD calibration interface |
+| `zvc_lcd_icons.bin` | LCD interface icons |
+| `zvc_menu_touch.bin` | Menu touch controls |
 
 ## 3. Install and verify
 
@@ -80,11 +85,11 @@ The installer checks firmware, session state, and local SHA-256 hashes, backs up
 After installation, run in the toolkit client prompt:
 
 ```sh
-cd /setting/zvc && busybox md5sum zvc_fl4.ko style_menu.bin lut_view.bin zve10_looks.bin zvc_boot.elf libzvc_preload.so
+cd /setting/zvc && busybox md5sum zvc_fl4.ko style_menu.bin lut_view.bin zve10_looks.bin zvc_boot.elf libzvc_preload.so zvc_lcd_ui.bin zvc_lcd_icons.bin zvc_menu_touch.bin
 cat /etc/ld.so.preload
 ```
 
-The MD5 hashes of the newly written files should match `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` locally. `/etc/ld.so.preload` should contain `/setting/zvc/libzvc_preload.so`. If a disconnect, missing reply, or hash mismatch occurs, stop writing immediately. Keep the session open if still alive, inspect the live files and backup directory printed by the script, and follow the [recovery guide](recovery.en.md) if `zvc.disable` or `.maintenance-lock` remains.
+The MD5 hashes of the newly written files should match `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` locally. Compare a retained look pack against its pre-upgrade backup. `/etc/ld.so.preload` should contain `/setting/zvc/libzvc_preload.so`. If a disconnect, missing reply, or hash mismatch occurs, stop writing immediately. Keep the session open if still alive, inspect the live files and backup directory printed by the script, and follow the [recovery guide](recovery.en.md) if `zvc.disable` or `.maintenance-lock` remains.
 
 Once verified, type `exit` in the toolkit client and confirm in `state.json` that the service session closed cleanly (when using the `jiritsu` backend, confirm both `loader_files_removed` and `service_returned` are `true`). Unplug USB, power off the camera, remove the battery for 5–10 seconds, reinsert it, and power back on. Open the seventh tab (`Custom`) in the main menu to find `Custom LUT` and `Import LUT from SD`. Select a look, confirm live-view changes, take a JPEG and verify playback. Test modifying an adjustment and canceling with `MENU`, then modify and save with a half-press of the shutter and reopen to confirm persistence. See the [recovery guide](recovery.en.md) to disable or remove the plugin.
 
