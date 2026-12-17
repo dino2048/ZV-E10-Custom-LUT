@@ -58,6 +58,7 @@ void zvl_input_apply_config(ZvlInputState *st, const ZvlConfig *cfg)
     ZvlFunc tf = (cfg->t_func < ZVL_FUNC_COUNT) ? (ZvlFunc)cfg->t_func : ZVL_FUNC_STOCK;
     __atomic_store_n(&st->w_func, wf, __ATOMIC_RELEASE);
     __atomic_store_n(&st->t_func, tf, __ATOMIC_RELEASE);
+    __atomic_store_n(&st->lever_disabled, cfg->lever_disabled == 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&st->dial_reverse, cfg->dial_reverse != 0u, __ATOMIC_RELEASE);
 }
 
@@ -215,6 +216,8 @@ uint32_t zvl_input_process_key(ZvlInputState *st, uint32_t keycode, bool is_pres
         bool is_aux = (keycode == ZVL_KEY_ZOOM_W_AUX || keycode == ZVL_KEY_ZOOM_T_AUX);
         ZvlFunc func = is_w ? __atomic_load_n(&st->w_func, __ATOMIC_ACQUIRE)
                             : __atomic_load_n(&st->t_func, __ATOMIC_ACQUIRE);
+        /* Keep configured slot IDs intact for a pending shortcut release. */
+        if (__atomic_load_n(&st->lever_disabled, __ATOMIC_ACQUIRE)) func = ZVL_FUNC_DISABLE;
         bool dial_ready = (func == ZVL_FUNC_MODE_DIAL) &&
                           __atomic_load_n(&st->mode_dial_ready, __ATOMIC_ACQUIRE) &&
                           !__atomic_load_n(&st->playback_active, __ATOMIC_ACQUIRE);
@@ -271,6 +274,8 @@ bool zvl_input_filter_create_event(ZvlInputState *st, uint32_t ev_id, uint32_t *
     }
 
     /* Suppress zoom bypass events ONLY for the zoom lever itself when disabled/owned/remapped. */
+    if ((base == ZVL_KEY_ZOOM_W || base == ZVL_KEY_ZOOM_T) &&
+        __atomic_load_n(&st->lever_disabled, __ATOMIC_ACQUIRE)) return true;
     if (base == ZVL_KEY_ZOOM_W) {
         if (wf == ZVL_FUNC_DISABLE) return true;
         if (wf == ZVL_FUNC_MODE_DIAL && st->dial_w.owned) return true;

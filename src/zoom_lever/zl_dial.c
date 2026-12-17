@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Virtual mode dial state machine (W/T rocker: 90 deg/s continuous motion,
- * half-detent snap from last presented frame, 600 ms settle, OK confirm,
+/* Virtual mode dial state machine (W/T rocker: 60/90/120 deg/s continuous motion,
+ * half-detent snap from last presented frame, configurable settle, OK confirm,
  * MENU/shutter cancel, background readback with late-readback recovery).
  *
  * Adapted from nolan2628/ZVE10-Plugin (src/zvp_mode_dial.c, GPLv3).
@@ -9,13 +9,11 @@
 
 enum {
     ROCKER_LEVEL       = ZVL_DIAL_LEVER_MAX_LEVEL + 1,
-    ROCKER_MDEG_PER_MS = 90,
     FULL_TURN_MDEG     = ZVL_DIAL_STEP_MDEG * ZVL_DIAL_MODE_COUNT,
-    ROCKER_CYCLE_MS    = FULL_TURN_MDEG / ROCKER_MDEG_PER_MS,
+    ROCKER_PERIOD_MS   = 12000, /* Common multiple of the 3, 4 and 6 second turns. */
 };
 
-_Static_assert(ROCKER_CYCLE_MS * ROCKER_MDEG_PER_MS == FULL_TURN_MDEG,
-               "a complete turn must take an integral number of milliseconds");
+_Static_assert(FULL_TURN_MDEG == 360000, "rocker speeds use millidegrees");
 
 void zvl_dial_check_cadence(ZvlDialCadence *c, uint64_t interval_ms,
                             uint64_t work_ms, bool fast_active)
@@ -124,6 +122,7 @@ void zvl_dial_init(ZvlDial *dial)
 {
     for (unsigned i = 0; i < sizeof(*dial); ++i)
         ((uint8_t *)dial)[i] = 0;
+    dial->settle_ms = zvl_settle_ms(ZVL_SPEED_NORMAL);
     dial->actual = ZVL_DIAL_MODE_UNKNOWN;
     dial->start_mode = ZVL_DIAL_MODE_UNKNOWN;
     dial->candidate = ZVL_DIAL_MODE_UNKNOWN;
@@ -203,7 +202,12 @@ static int32_t nearest_center(const ZvlDial *dial, int direction)
 static void advance_rocker(ZvlDial *dial, int direction, uint64_t elapsed)
 {
     uint64_t crossed = 0;
-    uint64_t cycles = elapsed / ROCKER_CYCLE_MS;
+    /* Bound the multiplication and keep divisors constant on ARM. */
+    uint8_t speed = __atomic_load_n(&dial->rotation_speed, __ATOMIC_ACQUIRE);
+    uint32_t rate = speed == ZVL_SPEED_FAST ? 120u : speed == ZVL_SPEED_SLOW ? 60u : 90u;
+    uint32_t partial = (uint32_t)(elapsed % ROCKER_PERIOD_MS) * rate;
+    uint64_t cycles = (elapsed / ROCKER_PERIOD_MS) * (ROCKER_PERIOD_MS * rate / FULL_TURN_MDEG)
+                    + partial / FULL_TURN_MDEG;
     if (cycles) {
         uint8_t writable = dial->writable;
         while (writable) {
@@ -211,7 +215,7 @@ static void advance_rocker(ZvlDial *dial, int direction, uint64_t elapsed)
             crossed += cycles;
         }
     }
-    int32_t travel = (int32_t)(elapsed % ROCKER_CYCLE_MS) * ROCKER_MDEG_PER_MS;
+    int32_t travel = (int32_t)(partial % FULL_TURN_MDEG);
     int32_t angle = dial->position_mdeg + direction * travel;
     int32_t center = nearest_center(dial, direction);
     for (int32_t next = next_center(dial->writable, center, direction);
@@ -407,7 +411,7 @@ void zvl_dial_release(ZvlDial *dial, int direction, uint64_t now_ms)
             if (dial->moving)
                 snap_motion(dial, now_ms);
             dial->repeat_direction = 0;
-            dial->released_at_ms = now_ms;
+            dial->confirm_at_ms = now_ms + __atomic_load_n(&dial->settle_ms, __ATOMIC_ACQUIRE);
             dial->released = true;
         } else if (dial->repeat_direction == direction) {
             bool other_continuous = dial->lever_level[direction < 0] != 0;
@@ -459,7 +463,7 @@ bool zvl_dial_confirm(ZvlDial *dial, const ZvlDialBackend *backend,
         if (was_moving) {
             stop_motion(dial);
             dial->released = true;
-            dial->released_at_ms = now_ms;
+            dial->confirm_at_ms = now_ms + __atomic_load_n(&dial->settle_ms, __ATOMIC_ACQUIRE);
             return false;
         }
         hide(dial);
@@ -499,7 +503,7 @@ bool zvl_dial_tick(ZvlDial *dial, const ZvlDialBackend *backend,
         dial->repeat_at_ms = now_ms + ZVL_DIAL_REPEAT_MS;
     }
     if (dial->phase == ZVL_DIAL_SELECTING && dial->released &&
-        elapsed_ms(now_ms, dial->released_at_ms) >= ZVL_DIAL_SETTLE_MS) {
+        now_ms >= dial->confirm_at_ms) {
         return zvl_dial_confirm(dial, backend, now_ms, request);
     }
     if (dial->phase == ZVL_DIAL_APPLYING &&

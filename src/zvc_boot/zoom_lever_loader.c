@@ -83,34 +83,55 @@ ZL_THUMB static int arm_guard_strict(void)
 
 ZL_THUMB const char *zvc_zoom_lever_func_name(uint8_t func, int lang)
 {
-    int cn = (lang == 7 || lang == 8);
-    switch (func) {
-    case ZVL_FUNC_STOCK:           return cn ? "原厂默认(变焦)" : "Stock (Zoom)";
-    case ZVL_FUNC_MODE_DIAL:       return cn ? "虚拟模式拨盘"   : "Virtual Mode Dial";
-    case ZVL_FUNC_DISABLE:         return cn ? "禁用变焦拨杆"   : "Disable Lever";
-    case ZVL_FUNC_EXP_FOCUS:       return cn ? "放大对焦"       : "Focus Magnifier";
-    case ZVL_FUNC_WB:              return cn ? "白平衡"         : "White Balance";
-    case ZVL_FUNC_AEL:             return cn ? "AE锁定"         : "AEL Toggle";
-    case ZVL_FUNC_AF_MF:           return cn ? "AF/MF切换"      : "AF/MF Toggle";
-    case ZVL_FUNC_PEAKING:         return cn ? "峰值"           : "Peaking";
-    case ZVL_FUNC_ZEBRA:           return cn ? "斑马纹"         : "Zebra";
-    case ZVL_FUNC_ISO:             return cn ? "ISO感光度"      : "ISO";
-    case ZVL_FUNC_EXP_COMP:        return cn ? "曝光补偿"       : "Exposure Comp";
-    case ZVL_FUNC_METERING:        return cn ? "测光模式"       : "Metering Mode";
-    case ZVL_FUNC_DRIVE_MODE:      return cn ? "驱动模式"       : "Drive Mode";
-    case ZVL_FUNC_CREATIVE_STYLE:  return cn ? "创意风格"       : "Creative Style";
-    case ZVL_FUNC_PICTURE_PROFILE: return cn ? "图像配置文件"   : "Picture Profile";
-    case ZVL_FUNC_FOCUS_MODE:      return cn ? "对焦模式"       : "Focus Mode";
-    case ZVL_FUNC_FOCUS_AREA:      return cn ? "对焦区域"       : "Focus Area";
-    case ZVL_FUNC_FACE_DETECT:     return cn ? "人脸检测"       : "Face Detect";
-    case ZVL_FUNC_LOCK_ON_AF:      return cn ? "对象跟踪"       : "Lock-on AF";
-    case 100u:                     return cn ? "W 端: "         : "W: ";
-    case 101u:                     return cn ? "T 端: "         : "T: ";
-    case 102u:                     return cn ? "拨盘转向: "     : "Dial Dir: ";
-    case 103u:                     return cn ? "默认(W逆/T顺)"  : "Normal (W-/T+)";
-    case 104u:                     return cn ? "反转(W顺/T逆)"  : "Rev (W+/T-)";
-    default:                       return "--";
+    /* Packed CN/EN pairs avoid pointer relocations and keep the preload under 64 KiB.
+     * Order: ZvlFunc 0..18, followed by menu labels 100..115. */
+    static const char labels[] =
+        "原厂默认(变焦)\0" "Stock (Zoom)\0" /* ZVL_FUNC_STOCK */
+        "虚拟模式拨盘\0" "Virtual Mode Dial\0" /* ZVL_FUNC_MODE_DIAL */
+        "禁用变焦拨杆\0" "Disable Lever\0" /* ZVL_FUNC_DISABLE */
+        "放大对焦\0" "Focus Magnifier\0" /* ZVL_FUNC_EXP_FOCUS */
+        "白平衡\0" "White Balance\0" /* ZVL_FUNC_WB */
+        "AE锁定\0" "AEL Toggle\0" /* ZVL_FUNC_AEL */
+        "AF/MF切换\0" "AF/MF Toggle\0" /* ZVL_FUNC_AF_MF */
+        "峰值\0" "Peaking\0" /* ZVL_FUNC_PEAKING */
+        "斑马纹\0" "Zebra\0" /* ZVL_FUNC_ZEBRA */
+        "ISO感光度\0" "ISO\0" /* ZVL_FUNC_ISO */
+        "曝光补偿\0" "Exposure Comp\0" /* ZVL_FUNC_EXP_COMP */
+        "测光模式\0" "Metering Mode\0" /* ZVL_FUNC_METERING */
+        "驱动模式\0" "Drive Mode\0" /* ZVL_FUNC_DRIVE_MODE */
+        "创意风格\0" "Creative Style\0" /* ZVL_FUNC_CREATIVE_STYLE */
+        "图像配置文件\0" "Picture Profile\0" /* ZVL_FUNC_PICTURE_PROFILE */
+        "对焦模式\0" "Focus Mode\0" /* ZVL_FUNC_FOCUS_MODE */
+        "对焦区域\0" "Focus Area\0" /* ZVL_FUNC_FOCUS_AREA */
+        "人脸检测\0" "Face Detect\0" /* ZVL_FUNC_FACE_DETECT */
+        "对象跟踪\0" "Lock-on AF\0" /* ZVL_FUNC_LOCK_ON_AF */
+        "W 端: \0" "W: \0" /* 100u */
+        "T 端: \0" "T: \0" /* 101u */
+        "拨盘转向: \0" "Dial Dir: \0" /* ZL_DIRECTION */
+        "默认(W逆/T顺)\0" "Normal (W-/T+)\0" /* 103u */
+        "反转(W顺/T逆)\0" "Rev (W+/T-)\0" /* 104u */
+        "禁用拨杆: \0" "Disable Lever: \0" /* ZL_DISABLE */
+        "关\0" "Off\0" /* 106u */
+        "开\0" "On\0" /* 107u */
+        "确认速度: \0" "Confirm Speed: \0" /* ZL_CONFIRM */
+        "中 (600 ms)\0" "Normal (600 ms)\0" /* 109u */
+        "快 (300 ms)\0" "Fast (300 ms)\0" /* 110u */
+        "慢 (900 ms)\0" "Slow (900 ms)\0" /* 111u */
+        "旋转速度: \0" "Rotation Speed: \0" /* ZL_ROTATION */
+        "中\0" "Normal\0" /* 113u */
+        "快\0" "Fast\0" /* 114u */
+        "慢\0" "Slow\0" /* 115u */;
+    _Static_assert(ZVL_FUNC_COUNT == 19, "update packed zoom labels");
+    unsigned index = func;
+    if (func >= 100u && func <= 115u) index = ZVL_FUNC_COUNT + func - 100u;
+    else if (func >= ZVL_FUNC_COUNT) return "--";
+    unsigned skip = index * 2u + (lang != 7 && lang != 8);
+    const char *label = labels;
+    while (skip--) {
+        while (*label) ++label;
+        ++label;
     }
+    return label;
 }
 
 /* ---- Config persistence & strict module loader -------------------------- */
@@ -140,6 +161,7 @@ ZL_THUMB static void load_cfg_once(void)
     if (n == (int)sizeof(c) && c.magic == ZVL_CFG_MAGIC && c.version == ZVL_CFG_VERSION &&
         c.crc32 == zvc_crc32(&c, (uint32_t)(sizeof(c) - sizeof(c.crc32))) &&
         c.w_func < ZVL_FUNC_COUNT && c.t_func < ZVL_FUNC_COUNT) {
+        zvl_normalize_options(&c);
         zl_cfg = c;
         return;
     }
@@ -260,7 +282,7 @@ ZL_THUMB static void publish_zoom_hooks(int enable)
 
 ZL_THUMB static int zoom_active(const ZvlConfig *c)
 {
-    return c->w_func != ZVL_FUNC_STOCK || c->t_func != ZVL_FUNC_STOCK;
+    return c->lever_disabled || c->w_func != ZVL_FUNC_STOCK || c->t_func != ZVL_FUNC_STOCK;
 }
 
 ZL_THUMB void zvc_zoom_lever_on_boot(void)
@@ -343,11 +365,17 @@ ZL_THUMB int zvc_zoom_lever_set_func(int is_w, uint8_t func)
     return commit_zoom_cfg(next);
 }
 
-ZL_THUMB int zvc_zoom_lever_toggle_dir(void)
+ZL_THUMB int zvc_zoom_lever_cycle_option(uint8_t option)
 {
     load_cfg_once();
     ZvlConfig next = zl_cfg;
-    next.dial_reverse = next.dial_reverse ? 0u : 1u;
+    if (option == ZL_DISABLE) next.lever_disabled = !next.lever_disabled;
+    else if (option == ZL_DIRECTION) next.dial_reverse = !next.dial_reverse;
+    else {
+        if (option != ZL_ROTATION && option != ZL_CONFIRM) return -1;
+        uint8_t *speed = option == ZL_ROTATION ? &next.rotation_speed : &next.settle_speed;
+        if (++*speed >= ZVL_SPEED_COUNT) *speed = ZVL_SPEED_NORMAL;
+    }
     return commit_zoom_cfg(next);
 }
 #endif

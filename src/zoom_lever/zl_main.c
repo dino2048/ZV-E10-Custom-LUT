@@ -3,7 +3,7 @@
  * - Phase 1 (-DZVL_STAGE_PROBE): 100% read-only diagnostic probe (zero hooks, zero writes).
  * - Full hardened runtime:
  *   - C4 single-slot transactional shortcut remapping (Focus Hold untouched in v1)
- *   - Virtual Mode Dial (90 deg/s rotation, half-detent snap, 600 ms settle, OK confirm,
+ *   - Virtual Mode Dial (adjustable rotation, half-detent snap, configurable settle, OK confirm,
  *     MENU/shutter cancel, pure-C RGBA4444 overlay, FW 2.03 bridge, 30 Hz stock cadence)
  *   - Strict guard clearance (real repeated frames + verified unlink)
  *   - Zero thread-wide 15 ms suppression (exact key/edge filtering; shutter & power always pass)
@@ -838,8 +838,9 @@ static void on_animate_trampoline(void *self)
 
     ZvlFunc wf = __atomic_load_n(&rt->input.w_func, __ATOMIC_ACQUIRE);
     ZvlFunc tf = __atomic_load_n(&rt->input.t_func, __ATOMIC_ACQUIRE);
-    bool dial_enabled = (wf == ZVL_FUNC_MODE_DIAL || tf == ZVL_FUNC_MODE_DIAL);
-    bool remap_enabled = (wf >= ZVL_FUNC_EXP_FOCUS || tf >= ZVL_FUNC_EXP_FOCUS);
+    bool disabled = __atomic_load_n(&rt->input.lever_disabled, __ATOMIC_ACQUIRE);
+    bool dial_enabled = !disabled && (wf == ZVL_FUNC_MODE_DIAL || tf == ZVL_FUNC_MODE_DIAL);
+    bool remap_enabled = !disabled && (wf >= ZVL_FUNC_EXP_FOCUS || tf >= ZVL_FUNC_EXP_FOCUS);
 
     bool busy = __atomic_load_n(&rt->input.mode_dial_visible, __ATOMIC_ACQUIRE) ||
                 rt->driver.dial.phase != ZVL_DIAL_HIDDEN ||
@@ -999,6 +1000,13 @@ static void on_animate_trampoline(void *self)
 
 /* ---- Module exported entry points --------------------------------------- */
 
+static void publish_input_config(ZvlRuntimeState *rt)
+{
+    __atomic_store_n(&rt->driver.dial.rotation_speed, rt->cfg.rotation_speed, __ATOMIC_RELEASE);
+    __atomic_store_n(&rt->driver.dial.settle_ms, zvl_settle_ms(rt->cfg.settle_speed), __ATOMIC_RELEASE);
+    zvl_input_apply_config(&rt->input, &rt->cfg);
+}
+
 static int sync_slots_and_save(ZvlRuntimeState *rt)
 {
     ZvlBackupOps bops;
@@ -1073,7 +1081,10 @@ int zvl_init(const ZvlHost *host, const ZvlConfig *cfg)
     rt->cfg.w_func = ZVL_FUNC_MODE_DIAL;
     rt->cfg.t_func = ZVL_FUNC_MODE_DIAL;
     rt->cfg.dial_reverse = 0u;
-    zvl_input_apply_config(&rt->input, &rt->cfg);
+    rt->cfg.lever_disabled = 0u;
+    rt->cfg.rotation_speed = ZVL_SPEED_NORMAL;
+    rt->cfg.settle_speed = ZVL_SPEED_NORMAL;
+    publish_input_config(rt);
     rt->initialized = 1u;
 #if defined(__arm__) && !defined(ZVL_HOST_TEST)
     dry_flush_log(rt, rt_monotonic_ms());
@@ -1083,7 +1094,7 @@ int zvl_init(const ZvlHost *host, const ZvlConfig *cfg)
     if (sync_slots_and_save(rt) != 0)
         return -1;
 
-    zvl_input_apply_config(&rt->input, &rt->cfg);
+    publish_input_config(rt);
     rt->initialized = 1u;
     return 1;
 #endif
@@ -1107,6 +1118,10 @@ int zvl_apply_config(const ZvlConfig *cfg, ZvlConfig *out_cfg)
     next.w_func       = (cfg->w_func < ZVL_FUNC_COUNT) ? cfg->w_func : ZVL_FUNC_STOCK;
     next.t_func       = (cfg->t_func < ZVL_FUNC_COUNT) ? cfg->t_func : ZVL_FUNC_STOCK;
     next.dial_reverse = cfg->dial_reverse ? 1u : 0u;
+    next.lever_disabled = cfg->lever_disabled;
+    next.rotation_speed = cfg->rotation_speed;
+    next.settle_speed = cfg->settle_speed;
+    zvl_normalize_options(&next);
 
     /* Reject unsupported dual-slot combinations cleanly before mutating Backup or input state. */
     ZvlSlotPlan plan;
@@ -1117,7 +1132,9 @@ int zvl_apply_config(const ZvlConfig *cfg, ZvlConfig *out_cfg)
     ZvlBackupOps bops;
     zvl_cam_backup_ops(&rt->cam, &bops);
     bool changed = false;
-    int rc = zvl_sync_vslots(&bops, &next, rt->host.save_config, &changed);
+    /* Menu-only changes must not rewrite C4. Boot still reconciles all slots. */
+    bool mapping_changed = next.w_func != rt->cfg.w_func || next.t_func != rt->cfg.t_func;
+    int rc = mapping_changed ? zvl_sync_vslots(&bops, &next, rt->host.save_config, &changed) : 0;
     if (rc != 0) {
         /* Propagate any recovery-mask state to caller so failed restore is never lost. */
         rt->cfg.bk_written_mask = next.bk_written_mask;
@@ -1130,7 +1147,7 @@ int zvl_apply_config(const ZvlConfig *cfg, ZvlConfig *out_cfg)
     }
 
     rt->cfg = next;
-    zvl_input_apply_config(&rt->input, &rt->cfg);
+    publish_input_config(rt);
     if (out_cfg) *out_cfg = rt->cfg;
     return 0;
 #endif

@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "zoom_lever.h"
+#include "../zvc_boot/zvc_guard.h"
 #include "zl_dial.h"
 #include "zl_dial_layout.h"
 #include "zl_dial_driver.h"
@@ -161,6 +162,145 @@ static void test_hold_over_half_commits_after_600ms(void)
     r = step_at(&m, &drv, &q, 1450);
     assert(r.confirmed && m.raw == ZVL_EXP_RAW_A);
     printf("[PASS] hold >50%% snaps to A, settles 600ms, commits & confirms silently\n");
+}
+
+static void test_rotation_speeds(void)
+{
+    const int rates[] = {90, 120, 60};
+    for (unsigned i = 0; i < ZVL_SPEED_COUNT; ++i) {
+        for (int dir = -1; dir <= 1; dir += 2) {
+            MockCam m; ZvlDialDriver drv; ZvlDialEventQueue q;
+            init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, ZVL_EXP_RAW_P, 0);
+            drv.dial.rotation_speed = i;
+            step_at(&m, &drv, &q, 100);
+            zvl_dial_queue_rocker(&q, dir, true, 200);
+            step_at(&m, &drv, &q, 200);
+            unsigned slots = 0;
+            for (unsigned bits = drv.dial.writable; bits; bits &= bits - 1) ++slots;
+            uint32_t turn = 360000 / rates[i];
+            step_at(&m, &drv, &q, 200 + turn);
+            assert(drv.dial.position_mdeg == 0 && drv.dial.detents == slots);
+            uint64_t now = 200 + turn + 24000 + 100;
+            step_at(&m, &drv, &q, now);
+            assert(drv.dial.detents == slots * (1 + 24000 / turn));
+            assert(drv.dial.position_mdeg == dir * rates[i] * 100);
+            assert(m.apply_raw_calls == 0);
+        }
+        for (unsigned j = 0; j < ZVL_SPEED_COUNT; ++j) {
+            MockCam m; ZvlDialDriver drv; ZvlDialEventQueue q;
+            init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, ZVL_EXP_RAW_P, 0);
+            drv.dial.rotation_speed = i;
+            drv.dial.settle_ms = zvl_settle_ms(j);
+            step_at(&m, &drv, &q, 100);
+            zvl_dial_queue_rocker(&q, 1, true, 200);
+            step_at(&m, &drv, &q, 200);
+            step_at(&m, &drv, &q, 500);
+            assert(drv.dial.position_mdeg == rates[i] * 300);
+            zvl_dial_note_presented(&drv.dial, drv.dial.position_mdeg, 500);
+            /* Slow has not crossed halfway in the last frame, even though it has at release. */
+            zvl_dial_queue_rocker(&q, 1, false, 600);
+            step_at(&m, &drv, &q, 600);
+            assert(drv.dial.candidate == (i == ZVL_SPEED_SLOW ? ZVL_DIAL_P : ZVL_DIAL_A));
+            assert(drv.dial.confirm_at_ms == 600 + zvl_settle_ms(j));
+        }
+    }
+    printf("[PASS] rotation rates, both directions, multiple turns, displayed snap and 9 speed pairs\n");
+}
+
+static void test_settle_speeds(void)
+{
+    const uint32_t delays[] = {600, 300, 900};
+    for (unsigned i = 0; i < ZVL_SPEED_COUNT; ++i) {
+        for (unsigned late = 0; late <= 1; ++late) {
+            MockCam m; ZvlDialDriver drv; ZvlDialEventQueue q;
+            init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, ZVL_EXP_RAW_P, 0);
+            drv.dial.settle_ms = zvl_settle_ms(i);
+            step_at(&m, &drv, &q, 100);
+            zvl_dial_queue_rocker(&q, 1, true, 200);
+            step_at(&m, &drv, &q, 200);
+            step_at(&m, &drv, &q, 480);
+            zvl_dial_note_presented(&drv.dial, zvl_dial_rotation(&drv.dial, 480), 480);
+            zvl_dial_queue_rocker(&q, 1, false, 500);
+            uint64_t processed = late ? 500 + delays[i] + 1 : 500;
+            uint64_t due = processed + (late ? 300 : delays[i]);
+            step_at(&m, &drv, &q, processed);
+            assert(drv.dial.confirm_at_ms == due);
+            step_at(&m, &drv, &q, due - 1);
+            assert(m.apply_raw_calls == 0);
+            step_at(&m, &drv, &q, due);
+            assert(m.apply_raw_calls == 1);
+        }
+    }
+    printf("[PASS] three settle deadlines and delayed release protection\n");
+}
+
+static void test_v1_config(void)
+{
+    /* Legacy little-endian image with C4 backup, prior to adding P0 options. */
+    const uint8_t legacy[32] = {
+        'Z','V','L','C', 1,0,0,0, 9,1,1,1, 59,162,0,0,
+        12,13,0,0, 0,0,0,0, 0,0,0,0, 130,59,171,64
+    };
+    ZvlConfig c;
+    memcpy(&c, legacy, sizeof(c));
+    assert(c.magic == ZVL_CFG_MAGIC && c.version == ZVL_CFG_VERSION);
+    assert(zvc_crc32(&c, 28) == c.crc32);
+    zvl_normalize_options(&c);
+    assert(!memcmp(&c, legacy, sizeof(c)));
+    assert(c.w_func == ZVL_FUNC_ISO && c.t_func == ZVL_FUNC_MODE_DIAL && c.dial_reverse);
+    c.lever_disabled = 1;
+    c.settle_speed = ZVL_SPEED_SLOW;
+    c.crc32 = zvc_crc32(&c, 28);
+    assert(!memcmp(&c, legacy, 20));
+    assert(((uint8_t *)&c)[20] == 1 && ((uint8_t *)&c)[21] == 2);
+    assert(c.rotation_speed == ZVL_SPEED_NORMAL);
+    c.rotation_speed = ZVL_SPEED_FAST;
+    assert(((uint8_t *)&c)[22] == 1 && c.settle_speed == ZVL_SPEED_SLOW);
+    assert(zvc_crc32(&c, 28) != c.crc32);
+    c.crc32 = zvc_crc32(&c, 28);
+    c.settle_speed ^= 1;
+    assert(zvc_crc32(&c, 28) != c.crc32);
+    printf("[PASS] v1 binary compatibility and CRC coverage of new fields\n");
+}
+
+static void test_master_disable(void)
+{
+    ZvlConfig c = {0};
+    ZvlInputState st;
+    zvl_input_init(&st);
+    assert(!c.lever_disabled && zvl_settle_ms(c.settle_speed) == 600);
+    c.lever_disabled = c.rotation_speed = c.settle_speed = 255;
+    zvl_normalize_options(&c);
+    assert(!c.lever_disabled && c.settle_speed == ZVL_SPEED_NORMAL && c.rotation_speed == ZVL_SPEED_NORMAL);
+    c.lever_disabled = 1;
+    zvl_input_apply_config(&st, &c);
+    const uint32_t keys[] = {ZVL_KEY_ZOOM_W, ZVL_KEY_ZOOM_T, ZVL_KEY_ZOOM_W_AUX, ZVL_KEY_ZOOM_T_AUX};
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        st.playback_active = pass;
+        st.mode_dial_ready = true;
+        for (unsigned k = 0; k < 4; ++k) {
+            uint32_t act = 0;
+            assert(zvl_input_process_key(&st, keys[k], true) == ZVL_ACT_CONSUME_SYS);
+            assert(zvl_input_filter_create_event(&st, keys[k] | 2u, &act));
+            assert(zvl_input_process_key(&st, keys[k], false) == ZVL_ACT_CONSUME_SYS);
+            assert(zvl_input_filter_create_event(&st, keys[k], &act));
+            assert(!zvl_input_filter_create_event(&st, ZVL_KEY_S1 | 2u, &act));
+        }
+        c.w_func = ZVL_FUNC_ISO;
+        c.t_func = ZVL_FUNC_MODE_DIAL;
+        zvl_input_apply_config(&st, &c);
+    }
+    st.playback_active = false;
+    c.lever_disabled = 0;
+    zvl_input_apply_config(&st, &c);
+    assert(st.w_func == ZVL_FUNC_ISO && st.t_func == ZVL_FUNC_MODE_DIAL);
+    assert(zvl_input_process_key(&st, ZVL_KEY_ZOOM_W, true) & ZVL_ACT_ZOOM_W_REMAP);
+    uint32_t slot = zvl_input_remap_keycode(&st, true);
+    c.lever_disabled = 1;
+    zvl_input_apply_config(&st, &c);
+    assert(zvl_input_process_key(&st, ZVL_KEY_ZOOM_W, false) & ZVL_ACT_ZOOM_W_REMAP);
+    assert(slot && slot == zvl_input_remap_keycode(&st, true));
+    printf("[PASS] master disable, playback, legacy defaults and paired shortcut release\n");
 }
 
 static void test_menu_cancel_and_ok_confirm(void)
@@ -574,6 +714,10 @@ int main(int argc, char **argv)
 {
     test_accidental_bump_snaps_back();
     test_hold_over_half_commits_after_600ms();
+    test_rotation_speeds();
+    test_settle_speeds();
+    test_v1_config();
+    test_master_disable();
     test_menu_cancel_and_ok_confirm();
     test_memory_preset_and_sq_skips_auto();
     test_timeout_reject_and_late_readback();

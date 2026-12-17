@@ -7,7 +7,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define ZVL_DIAL_SETTLE_MS       600u
+#include "zoom_lever.h"
+
+static inline uint32_t zvl_settle_ms(uint8_t speed)
+{
+    return speed == ZVL_SPEED_FAST ? 300u : speed == ZVL_SPEED_SLOW ? 900u : 600u;
+}
+
 #define ZVL_DIAL_LATE_SETTLE_MS  300u
 #define ZVL_DIAL_ANIMATION_MS    190u
 #define ZVL_DIAL_HOLD_MS         400u
@@ -110,7 +116,9 @@ typedef struct {
     uint32_t       detents;
     uint32_t       apply_timeout_ms;
     uint64_t       repeat_at_ms;
-    uint64_t       released_at_ms;
+    uint64_t       confirm_at_ms;
+    uint32_t       settle_ms;
+    uint8_t        rotation_speed;
     uint64_t       phase_at_ms;
     uint64_t       animated_at_ms;
     uint64_t       motion_at_ms;

@@ -824,7 +824,7 @@ enum PackPage {
 enum RowAction {
     PACK, IMPORT_ALL, DELETE, CANCEL, CONFIRM, ACK, LCD_TOGGLE, LCD_EDIT, LCD_OPEN,
     LCD_PICK_PRESET, LCD_APPLY, LCD_EXECUTE, LCD_RESET, MENU_TOUCH,
-    ZOOM_OPEN_PICK, ZOOM_SELECT_FUNC, ZOOM_TOGGLE_DIR
+    ZOOM_OPEN_PICK, ZOOM_SELECT_FUNC, ZOOM_CYCLE_OPTION
 };
 
 typedef struct {
@@ -1161,15 +1161,16 @@ static const char *row_text(PackRow row, char active[NAME_BYTES + 2])
         row.text_id == ZVC_TXT_IMPORT_FAILED)
         return format_count(row.text_id, browser.notice_count);
 #ifdef ZVC_ZOOM_LEVER
-    if (row.action == ZOOM_OPEN_PICK || row.action == ZOOM_TOGGLE_DIR) {
+    if (row.action == ZOOM_OPEN_PICK || row.action == ZOOM_CYCLE_OPTION) {
         const ZvlConfig *zc = zvc_zoom_lever_config();
         int lang = ui_lang_mode();
         const char *prefix = zvc_zoom_lever_func_name((uint8_t)row.text_id, lang);
-        const char *val = zvc_zoom_lever_func_name(
-            row.action == ZOOM_TOGGLE_DIR
-                ? (uint8_t)(zc->dial_reverse ? 104u : 103u)
-                : (row.index == 0 ? zc->w_func : zc->t_func),
-            lang);
+        uint8_t value = row.index == 0 ? zc->w_func : zc->t_func;
+        if (row.text_id == ZL_DIRECTION) value = zc->dial_reverse ? 104u : 103u;
+        if (row.text_id == ZL_DISABLE) value = 106u + zc->lever_disabled;
+        if (row.text_id == ZL_CONFIRM) value = 109u + zc->settle_speed;
+        if (row.text_id == ZL_ROTATION) value = 113u + zc->rotation_speed;
+        const char *val = zvc_zoom_lever_func_name(value, lang);
         u32 n = 0;
         while (*prefix && n < sizeof(count_text) - 1) count_text[n++] = *prefix++;
         while (*val && n < sizeof(count_text) - 1) count_text[n++] = *val++;
@@ -1337,9 +1338,12 @@ static void make_lcd_list(PageFrame *current)
         break;
 #ifdef ZVC_ZOOM_LEVER
     case ZOOM:
+        append_row(ZOOM_CYCLE_OPTION, 0, ZL_DISABLE);
         append_row(ZOOM_OPEN_PICK, 0, 100u);
         append_row(ZOOM_OPEN_PICK, 1, 101u);
-        append_row(ZOOM_TOGGLE_DIR, 0, 102u);
+        append_row(ZOOM_CYCLE_OPTION, 0, ZL_DIRECTION);
+        append_row(ZOOM_CYCLE_OPTION, 0, ZL_ROTATION);
+        append_row(ZOOM_CYCLE_OPTION, 0, ZL_CONFIRM);
         break;
     case ZOOM_PICK: {
         u32 total = ZVL_FUNC_COUNT;
@@ -1607,8 +1611,8 @@ static void choose_row(u32 index)
         else
             go_back();
         break;
-    case ZOOM_TOGGLE_DIR:
-        if (zvc_zoom_lever_toggle_dir())
+    case ZOOM_CYCLE_OPTION:
+        if (zvc_zoom_lever_cycle_option((uint8_t)row.text_id))
             notice(ZVC_TXT_ZOOM_FAILED, 0);
         break;
 #endif

@@ -68,6 +68,7 @@ typedef struct {
     ZvlFunc      w_func;
     ZvlFunc      t_func;
     bool         dial_reverse;
+    bool         lever_disabled;
     bool         playback_active;
     bool         mode_dial_ready;
     bool         mode_dial_visible;

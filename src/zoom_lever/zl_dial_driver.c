@@ -420,8 +420,8 @@ void zvl_dial_driver_step(ZvlDialDriver *drv, const ZvlDialEnv *env,
     }
 
     if (release_last && drv->dial.phase == ZVL_DIAL_SELECTING && drv->dial.released &&
-        now_ms >= drv->dial.released_at_ms + ZVL_DIAL_SETTLE_MS) {
-        drv->dial.released_at_ms = now_ms + ZVL_DIAL_LATE_SETTLE_MS - ZVL_DIAL_SETTLE_MS;
+        now_ms >= drv->dial.confirm_at_ms) {
+        drv->dial.confirm_at_ms = now_ms + ZVL_DIAL_LATE_SETTLE_MS;
     }
     if (release_last && drv->dial.phase == ZVL_DIAL_SELECTING && drv->dial.released &&
         drv->dial.snapping && now_ms - drv->dial.animated_at_ms > 33u) {

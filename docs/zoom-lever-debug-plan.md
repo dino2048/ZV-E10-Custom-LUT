@@ -1,6 +1,8 @@
 # W/T 变焦拨杆与虚拟模式拨盘 — FW 2.03 分阶段真机安全验证与回退方案（方案 B）
 
 > [!NOTE]
+> **2026-12-17 实机更新**　机主确认 P0 禁用拨杆、确认速度及重启正常，升级 P1 后反馈全部功能正常。阶段 5、6 的记录见下文。
+>
 > **实机验证状态（2026-12-16）**：本实验分支（`feat/zoom-lever-debug`）已在第一代 Sony ZV-E10 **固件 2.03**（`/version.txt` = `30110_06.2026060501`，`jiritsu` 后端）上完整通过 **阶段 0 → 阶段 1 → 阶段 2 → 阶段 3 → 阶段 4A → 阶段 4B → 阶段 4C** 全部实机验收。
 > - 安装器已强制校验：含 `zvc_zoom_lever.bin` 或 `target_firmware == "2.03"` 的实验包在 FW 2.02 会话上会在**零写入前直接拒绝**。
 > - 跨 OS 复验 `verify_repro_build.py --all` 与正式发版决策前，**保持 `prebuilt/`（稳定 9 件套）与 `main` 原样未改动**。
@@ -16,7 +18,7 @@
 3. **浏览菜单不加载模块、不修改 `WidgetSystem`**：第 7 标签文案由宿主只读返回，不会绕过 `zoom_lever.guard` 或触发 `zvl_init()`。
 4. **首期收敛高风险面**：
    - 虚拟快捷槽仅允许 **C4 单槽**（`ZVL_ENABLE_VSLOT_B = 0`，不触碰镜头实体 `Focus Hold`），单槽冲突拒绝时弹出专用提示 `ZVC_TXT_ZOOM_FAILED`（「无法应用变焦拨杆设置(仅支持单快捷键)」）；
-   - **虚拟模式拨盘默认仅在拍照（Still）模式下生效（`ZVL_DIAL_STILL_ONLY = 1`）**，视频与 S&Q 模式下 W/T 直接透传回原厂变焦；
+   - **虚拟模式拨盘默认仅在拍照（Still）模式下生效（`ZVL_DIAL_STILL_ONLY = 1`）**，总禁用关闭时，配置为拨盘的方向在视频与 S&Q 模式透传回原厂变焦；
    - **关闭全局 60 Hz 刷新率修改**（`ZVL_ENABLE_WS_60HZ = 0`，保持 30 Hz 原厂节拍）；
    - 5 个 `libObj.so` 精灵脏标辅助函数（`SPR[0..4]`）均锁定 FW 2.03 实机捕获的完整 16B/10B 机器码签名后启用（`ZVL_ENABLE_UNEXPORTED_SPRITE = 1`）。
 5. **BIONZ X 硬件浮点约束（VFPv3-D16）**：ZV-E10 的 BIONZ X CPU 仅实现 **VFPv3-D16**（仅有 `d0..d15`，无 `d16..d31` 及 NEON）。`src/zoom_lever/build_zoom_lever.py` 已强制使用 `-mfpu=vfpv3-d16`，并在构建期通过 `objdump -d` 正则门禁自动拦截任何 `d16..d31` / `q0..q15` 指令，防止运行时触发 `SIGILL` 重启。
@@ -33,11 +35,11 @@
 | 构建命令 | 输出目录（`src/zvc_boot/build/lcd-ui-icons-release/...`） | `libzvc_preload.so` 尺寸与传输 | 用途与实机状态 |
 | --- | --- | --- | --- |
 | `python3 -B tools/build_release.py` | `manual-install/`（9 件） | `60,412 B`（余量 `5,124 B`） | 稳定版基线（FW 2.02 & 2.03，与 `prebuilt/` 0-bit 漂移） |
-| `python3 -B tools/build_release.py --zoom-probe` | `zoom-probe-203/manual-install/`（10 件） | `64,380 B`（余量 `1,156 B`） | **阶段 1 只读探针**（零输入 Hook、零写入）— **实机 PASS** |
-| `python3 -B tools/build_release.py --zoom-passthrough` | `zoom-passthrough-203/manual-install/`（10 件） | `64,524 B`（余量 `1,012 B`） | **阶段 2 仅转发计数**（字节门禁跳板、零消费、零写入）— **实机 PASS** |
-| `python3 -B tools/build_release.py --zoom-dial-dryrun` | `zoom-dial-dryrun-203/manual-install/`（10 件） | `64,524 B`（余量 `1,012 B`） | **阶段 3 仅拨盘显示演练**（30 Hz 渲染、零机身写入）— **实机 PASS** |
-| `python3 -B tools/build_release.py --experimental-zoom-lever` | `zoom-lever-203/manual-install/`（10 件） | `64,740 B`（余量 `796 B`） | **阶段 4 正式加固实验版**（单槽 C4 + 拍照专用虚拟波轮）— **实机 PASS** |
-| `python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag` | `zoom-lever-203/flight-diag/manual-install/`（10 件） | `68,428 B`（自动分块上传） | 带 `flight.log` / `crash.log` / `zoom_diag.log` 诊断版 |
+| `python3 -B tools/build_release.py --zoom-probe` | `zoom-probe-203/manual-install/`（10 件） | `64,280 B`（余量 `1,256 B`） | **阶段 1 只读探针**（零输入 Hook、零写入）— 基线实机通过 |
+| `python3 -B tools/build_release.py --zoom-passthrough` | `zoom-passthrough-203/manual-install/`（10 件） | `64,424 B`（余量 `1,112 B`） | **阶段 2 仅转发计数**（字节门禁跳板、零消费、零写入）— 基线实机通过 |
+| `python3 -B tools/build_release.py --zoom-dial-dryrun` | `zoom-dial-dryrun-203/manual-install/`（10 件） | `64,424 B`（余量 `1,112 B`） | **阶段 3 仅拨盘显示演练**（30 Hz 渲染、零机身写入）— 基线实机通过 |
+| `python3 -B tools/build_release.py --experimental-zoom-lever` | `zoom-lever-203/manual-install/`（10 件） | `64,852 B`（余量 `684 B`） | **正式实验版**（单槽 C4、拍照专用虚拟拨盘、独立旋转与确认速度）— P1 实机通过 |
+| `python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag` | `zoom-lever-203/flight-diag/manual-install/`（10 件） | `68,548 B`（自动分块上传） | 带 `flight.log` / `crash.log` / `zoom_diag.log` 诊断版 |
 
 ---
 
@@ -96,6 +98,40 @@
 - **二期可选（未纳入首轮）**：`Focus Hold` 双槽（`ZVL_ENABLE_VSLOT_B`）与全局 60 Hz 节拍（`ZVL_ENABLE_WS_60HZ`）保持默认关闭，后续视需求独立评估。
 
 ---
+
+### 阶段 5：P0 禁用拨杆与确认速度（核心功能实机通过）
+
+机主确认启动正常、禁用和确认速度有效、重启后运行正常。安装前后 35 个文件中仅三个组件变化。下表保留专项覆盖范围，未单独反馈的场景不视为通过。
+
+Windows 离线记录：宿主 12 组、安装器 20 项、FW 2.03 跳板 8 处通过。六档各两次干净构建一致，稳定版哈希未变。实机使用 `zoom-lever-203` 正式实验包，按阶段 0 重新核对授权会话、同机备份和机内现状，额外备份 `zoom_lever.cfg`，按阶段 4 安装、回读、关闭会话后冷启动。不要用强制拨盘中档的阶段 3 包验收设置。
+
+| 项目 | 验收方法与预期 | 结果 |
+| --- | --- | --- |
+| 升级 | 原 W/T、方向和滤镜不变，禁用关、确认中。检查中英文标签及触摸、按键操作 | 未逐项确认 |
+| 总禁用 | 双端原厂和双端拨盘各测试一次。开启后拍照、视频待机与录制、S&Q、回放均不响应 W/T，快门、MENU、录像、电源正常 | 禁用正常，场景未逐项确认 |
+| 恢复 | 关闭总禁用后各方向恢复。单端快捷键在开关前后保持映射，双端拨盘在视频与 S&Q 恢复原厂变焦 | 未逐项确认 |
+| 确认速度 | 拍照 P 档拨至 A，分别记录松手至提交的时间，快约 300、中约 600、慢约 900 ms，另计帧间隔与机身响应。旋转速度不变 | 功能正常，未计时 |
+| 中断 | 慢档等待中再拨重计时，OK 提前确认，MENU 或半按快门取消。检查快档吸附及 iAuto 进出 | 未逐项确认 |
+| 持久化 | 禁用开、确认慢，冷启动后检查两项和原映射，再关闭禁用复验。检查 LUT、触控和正常回放 | 重启正常，未逐项确认 |
+
+出现误切模式、卡键、重启或校验异常时停止后续测试，记录档位、场景和操作顺序，按下节处理。
+
+### 阶段 6：P1 旋转速度与六行菜单（实机通过）
+
+2026-12-17，第一代 ZV-E10 在 FW 2.03 上由 P0 升级至 P1。机主冷启动测试后反馈全部功能正常。以下转速和等待时间为设计值，未记录逐帧计时。
+
+- 使用 `zoom-lever-203` 十件套，`manifest.json` 的 SHA-256 为 `49525e6cdd73b6ba3278c7033e570a15586f3c43d3cd85ce92750163bf75293f`。
+- 升级前后核对 35 个文件，仅 `zvc_boot.elf`、`libzvc_preload.so` 和 `zvc_zoom_lever.bin` 发生变化。三个正式文件匹配本地 P1 包，机内回退副本匹配 P0。配置、滤镜包、微调及预加载文件的 MD5 保持不变。
+- 正常关闭唯一的 `jiritsu` 会话，确认 `state=closed`、`loader_files_removed=true`、`service_returned=true` 后再进行实机测试。
+
+Windows 离线验证通过。宿主 13 组覆盖三档双向转动、多圈、显示吸附和九种速度组合。另核验 35 对双语文案、安装器 20 项和 8 处跳板。六档各两次干净构建一致。
+
+复测时按阶段 5 的检查和升级流程保留当前配置、组件和滤镜。完成回读、正常关闭会话并冷启动后执行以下测试。
+
+1. 确认禁用开关、W/T、方向和确认速度沿用 P0，旋转速度默认中。检查中英文菜单及第六行的触摸、方向键操作。
+2. 关闭总禁用，双端选模式拨盘，在拍照 P 档固定确认中。持续向 T 拨动，观察转一周用时约为中 4 秒、快 3 秒、慢 6 秒。用 MENU 取消，向 W 重复，试反转方向和跨圈松手。
+3. 快转慢确认、慢转快确认各一次。检查吸附以最后可见帧为准、OK 提交、MENU 和半按快门取消。检查视频和 S&Q 原厂透传及总禁用优先级。
+4. 设定两个不同的非默认档位，关机重启验证持久化，并检查 LUT、回放和正常拍摄。记录异常发生前的档位及动作。
 
 ## 四、异常分级与回退原则
 

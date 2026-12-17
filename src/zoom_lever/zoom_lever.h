@@ -40,6 +40,8 @@ typedef enum {
     ZVL_FUNC_COUNT           = 19,
 } ZvlFunc;
 
+enum { ZVL_SPEED_NORMAL, ZVL_SPEED_FAST, ZVL_SPEED_SLOW, ZVL_SPEED_COUNT };
+
 /* Persisted configuration stored in /setting/zvc/zoom_lever.cfg (32 bytes, CRC32-checked). */
 #define ZVL_CFG_MAGIC   0x434C565Au /* "ZVLC" */
 #define ZVL_CFG_VERSION 1u
@@ -54,9 +56,23 @@ typedef struct {
     uint8_t  bk_written_mask;    /* bit 0: C4 written, bit 1: Focus Hold written (reserved) */
     uint8_t  bk_orig[ZVL_VSLOT_COUNT * 2];    /* [slot*2 + 0]=Still, [slot*2 + 1]=Movie */
     uint8_t  bk_applied[ZVL_VSLOT_COUNT * 2]; /* Last values written by plugin (to detect user edits) */
-    uint32_t reserved[2];
+    uint8_t  lever_disabled; /* v1 reserved bytes, zero preserves legacy behavior */
+    uint8_t  settle_speed;
+    uint8_t  rotation_speed;
+    uint8_t  reserved[5];
     uint32_t crc32;
 } ZvlConfig;
+
+_Static_assert(__builtin_offsetof(ZvlConfig, lever_disabled) == 20u &&
+               __builtin_offsetof(ZvlConfig, rotation_speed) == 22u &&
+               __builtin_offsetof(ZvlConfig, crc32) == 28u, "v1 config offsets");
+
+static inline void zvl_normalize_options(ZvlConfig *c)
+{
+    c->lever_disabled = c->lever_disabled == 1u;
+    if (c->rotation_speed >= ZVL_SPEED_COUNT) c->rotation_speed = ZVL_SPEED_NORMAL;
+    if (c->settle_speed >= ZVL_SPEED_COUNT) c->settle_speed = ZVL_SPEED_NORMAL;
+}
 
 _Static_assert(sizeof(ZvlConfig) == 32u, "ZvlConfig ABI size");
 
