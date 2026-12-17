@@ -84,7 +84,7 @@ ZL_THUMB static int arm_guard_strict(void)
 ZL_THUMB const char *zvc_zoom_lever_func_name(uint8_t func, int lang)
 {
     /* Packed CN/EN pairs avoid pointer relocations and keep the preload under 64 KiB.
-     * Order: ZvlFunc 0..18, followed by menu labels 100..115. */
+     * Order: ZvlFunc 0..18, followed by menu labels 100..112. */
     static const char labels[] =
         "原厂默认(变焦)\0" "Stock (Zoom)\0" /* ZVL_FUNC_STOCK */
         "虚拟模式拨盘\0" "Virtual Mode Dial\0" /* ZVL_FUNC_MODE_DIAL */
@@ -105,25 +105,23 @@ ZL_THUMB const char *zvc_zoom_lever_func_name(uint8_t func, int lang)
         "对焦区域\0" "Focus Area\0" /* ZVL_FUNC_FOCUS_AREA */
         "人脸检测\0" "Face Detect\0" /* ZVL_FUNC_FACE_DETECT */
         "对象跟踪\0" "Lock-on AF\0" /* ZVL_FUNC_LOCK_ON_AF */
-        "W 端: \0" "W: \0" /* 100u */
-        "T 端: \0" "T: \0" /* 101u */
+        "拨杆功能: \0" "Function: \0" /* ZL_FUNCTION */
+        "旧版分向设置\0" "Legacy W/T\0" /* ZL_LEGACY */
         "拨盘转向: \0" "Dial Dir: \0" /* ZL_DIRECTION */
         "默认(W逆/T顺)\0" "Normal (W-/T+)\0" /* 103u */
         "反转(W顺/T逆)\0" "Rev (W+/T-)\0" /* 104u */
-        "禁用拨杆: \0" "Disable Lever: \0" /* ZL_DISABLE */
-        "关\0" "Off\0" /* 106u */
-        "开\0" "On\0" /* 107u */
         "确认速度: \0" "Confirm Speed: \0" /* ZL_CONFIRM */
-        "中 (600 ms)\0" "Normal (600 ms)\0" /* 109u */
-        "快 (300 ms)\0" "Fast (300 ms)\0" /* 110u */
-        "慢 (900 ms)\0" "Slow (900 ms)\0" /* 111u */
+        "中 (600 ms)\0" "Normal (600 ms)\0"
+        "快 (300 ms)\0" "Fast (300 ms)\0"
+        "慢 (900 ms)\0" "Slow (900 ms)\0"
         "旋转速度: \0" "Rotation Speed: \0" /* ZL_ROTATION */
-        "中\0" "Normal\0" /* 113u */
-        "快\0" "Fast\0" /* 114u */
-        "慢\0" "Slow\0" /* 115u */;
+        "中\0" "Normal\0"
+        "快\0" "Fast\0"
+        "慢\0" "Slow\0";
     _Static_assert(ZVL_FUNC_COUNT == 19, "update packed zoom labels");
     unsigned index = func;
-    if (func >= 100u && func <= 115u) index = ZVL_FUNC_COUNT + func - 100u;
+    if (func >= ZL_FUNCTION && func <= ZL_ROTATION + ZVL_SPEED_COUNT)
+        index = ZVL_FUNC_COUNT + func - ZL_FUNCTION;
     else if (func >= ZVL_FUNC_COUNT) return "--";
     unsigned skip = index * 2u + (lang != 7 && lang != 8);
     const char *label = labels;
@@ -355,13 +353,12 @@ ZL_THUMB static int commit_zoom_cfg(ZvlConfig next)
 #endif
 }
 
-ZL_THUMB int zvc_zoom_lever_set_func(int is_w, uint8_t func)
+ZL_THUMB int zvc_zoom_lever_set_func(uint8_t func)
 {
     if (func >= ZVL_FUNC_COUNT) return -1;
     load_cfg_once();
     ZvlConfig next = zl_cfg;
-    if (is_w) next.w_func = func;
-    else      next.t_func = func;
+    zvc_zoom_assign(&next, func);
     return commit_zoom_cfg(next);
 }
 
@@ -369,8 +366,7 @@ ZL_THUMB int zvc_zoom_lever_cycle_option(uint8_t option)
 {
     load_cfg_once();
     ZvlConfig next = zl_cfg;
-    if (option == ZL_DISABLE) next.lever_disabled = !next.lever_disabled;
-    else if (option == ZL_DIRECTION) next.dial_reverse = !next.dial_reverse;
+    if (option == ZL_DIRECTION) next.dial_reverse = !next.dial_reverse;
     else {
         if (option != ZL_ROTATION && option != ZL_CONFIRM) return -1;
         uint8_t *speed = option == ZL_ROTATION ? &next.rotation_speed : &next.settle_speed;

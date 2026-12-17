@@ -8,6 +8,7 @@
 
 #include "zoom_lever.h"
 #include "../zvc_boot/zvc_guard.h"
+#include "../zvc_boot/zoom_lever_loader.h"
 #include "zl_dial.h"
 #include "zl_dial_layout.h"
 #include "zl_dial_driver.h"
@@ -263,6 +264,32 @@ static void test_v1_config(void)
     c.settle_speed ^= 1;
     assert(zvc_crc32(&c, 28) != c.crc32);
     printf("[PASS] v1 binary compatibility and CRC coverage of new fields\n");
+}
+
+static void test_unified_function(void)
+{
+    ZvlConfig c = { .w_func = ZVL_FUNC_ISO, .t_func = ZVL_FUNC_MODE_DIAL,
+                    .dial_reverse = 1, .rotation_speed = ZVL_SPEED_SLOW,
+                    .settle_speed = ZVL_SPEED_FAST, .bk_written_mask = 1 };
+    ZvlConfig before = c;
+    assert(zvc_zoom_selected(&c) == ZL_LEGACY && !memcmp(&before, &c, sizeof(c)));
+    c.lever_disabled = 1;
+    assert(zvc_zoom_selected(&c) == ZVL_FUNC_DISABLE);
+    for (unsigned i = 0; i < ZVL_FUNC_COUNT; ++i) {
+        zvc_zoom_assign(&c, i);
+        assert(c.w_func == i && c.t_func == i && !c.lever_disabled);
+        assert(zvc_zoom_selected(&c) == i);
+        assert(c.dial_reverse && c.rotation_speed == ZVL_SPEED_SLOW &&
+               c.settle_speed == ZVL_SPEED_FAST && c.bk_written_mask == 1);
+        ZvlSlotPlan plan;
+        zvl_build_slot_plan(c.w_func, c.t_func, &plan);
+        assert(!plan.slot_overflow && plan.w_keycode == plan.t_keycode);
+        if (i >= ZVL_FUNC_EXP_FOCUS)
+            assert(plan.vslot_used == 1 && plan.w_keycode == ZVL_KEY_CUSTOM4);
+        else
+            assert(!plan.vslot_used);
+    }
+    printf("[PASS] unified W/T assignment, legacy settings and single C4 slot\n");
 }
 
 static void test_master_disable(void)
@@ -844,6 +871,7 @@ int main(int argc, char **argv)
     test_rotation_speeds();
     test_settle_speeds();
     test_v1_config();
+    test_unified_function();
     test_master_disable();
     test_menu_cancel_and_ok_confirm();
     test_memory_preset_and_sq_skips_auto();

@@ -12,6 +12,7 @@
 | --- | --- |
 | **开发分支** | `feat/zoom-lever-debug`（`main` 与 `prebuilt/` 9 件稳定版保持原样，与 `stable-release` 0-bit 漂移） |
 | **目标机型与固件** | 实验功能**仅限**第一代 Sony ZV-E10 **FW 2.03**（`/version.txt` = `30110_06.2026060501`，`jiritsu` 后端）；稳定版 9 件套继续兼容 FW 2.02 与 2.03 |
+| **P3 统一拨杆功能** | 四行菜单，W/T 共用一个功能，禁用并入功能列表。机主确认升级后在 FW 2.03 上工作正常，见[阶段 8 验收记录](zoom-lever-debug-plan.md#阶段-8p3-统一拨杆功能实机通过)。 |
 | **P2 图像配置文件（PP）恢复** | 已通过宿主模拟和 FW 2.03 实机验收。机主确认连续切换预设、切回 M、经 AUTO 返回和手动更改 PP 等场景均符合预期。 |
 | **P0 / P1 实机验收** | 2026-12-17，机主确认 FW 2.03 上禁用拨杆、确认速度、重启及 P1 旋转速度与六行菜单功能正常。见[阶段 5、6 验收记录](zoom-lever-debug-plan.md)。 |
 | **基线实机验收** | **阶段 0 / 1 / 2 / 3 / 4A / 4B / 4C 全部在 FW 2.03 真机通过**（含拍照专用波轮 `ZVL_DIAL_STILL_ONLY=1`、单槽拒收提示 `ZVC_TXT_ZOOM_FAILED`、电源开关休眠唤醒、C4 原值 `0x3B/0xA2` 事务恢复与 `zoom_lever.disable` L1 隔离恢复） |
@@ -33,10 +34,10 @@
 3. **FW 2.03 `Backup_read` 成功返回值为字节数 `1`**：
    - 真机实测 C4 静/视属性（`0x01070C15` / `0x010719A7`）均为 1 字节（实机原值 `0x3B` / `0xA2`），`Backup_read` 成功返回 `1` 而非 `0`。`src/zoom_lever/zl_input.c` 的回滚校验已对齐 `>= 0` 语义（宿主机单测 `test_zoom_lever_host.c` 同步覆盖）。
 4. **虚拟模式拨盘默认仅拍照模式启用（`ZVL_DIAL_STILL_ONLY = 1`）**：
-   - `src/zoom_lever/zl_main.c` 默认定义 `ZVL_DIAL_STILL_ONLY = 1`，仅在 `category == ZVL_DIAL_CATEGORY_STILL && !sh.movie_mode` 时拦截 W/T 弹出虚拟波轮；总禁用关闭且 W/T 均为拨盘时，视频与 S&Q 模式透传原生变焦，规避视频模式叠加层动画卡顿并保留拍视频时的电动变焦手感。
+   - `src/zoom_lever/zl_main.c` 默认定义 `ZVL_DIAL_STILL_ONLY = 1`，仅在 `category == ZVL_DIAL_CATEGORY_STILL && !sh.movie_mode` 时拦截 W/T 弹出虚拟波轮；选择虚拟模式拨盘时，视频与 S&Q 模式透传原生变焦，规避视频模式叠加层动画卡顿并保留拍视频时的电动变焦手感。
 5. **稳定版 0-bit 隔离与 `jiritsu` 64 KiB 传输边界**：
    - 所有实验菜单文案（如 `ZVC_TXT_ZOOM_FAILED`）均用 `#ifdef ZVC_ZOOM_LEVER` 严格包裹，确保 `stable-release` 与 `prebuilt/` 零字节变化。
-   - `zoom-lever-203` 的 `libzvc_preload.so` 尺寸为 `64,852 B`（距离 `jiritsu` 单次 `SET_FILE2` 65,536 B 上限余量 `684 B`）；若需通过 `jiritsu` shell 只读拉取 > 32 KiB 的文件，需分块读取，参见 [jiritsu-64k-output-limit.md](jiritsu-64k-output-limit.md)。
+   - `zoom-lever-203` 的 `libzvc_preload.so` 尺寸为 `64,664 B`（距离 `jiritsu` 单次 `SET_FILE2` 65,536 B 上限余量 `872 B`）；若需通过 `jiritsu` shell 只读拉取 > 32 KiB 的文件，需分块读取，参见 [jiritsu-64k-output-limit.md](jiritsu-64k-output-limit.md)。
 
 ---
 
@@ -120,11 +121,11 @@ python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag
 | 档位 | `zvc_boot.elf` | `libzvc_preload.so` | `zvc_zoom_lever.bin` | `manifest.json` SHA-256 |
 | --- | --- | --- | --- | --- |
 | `stable-release` | `29352 B`<br>`ceaf3a74c59d0dc2…` | `60412 B`<br>`793a685158cb8ccd…` | — | `8f0feff10adfc3736681590185682739f3222437941591ec575ec40db1c5ddef` |
-| `zoom-probe-203` | `29352 B`<br>`dbf3608e5893a62e…` | `64280 B`<br>`313f61b58f14c680…` | `27456 B`<br>`53fb971a90411496…` | `3b2362dbf582c04c1a2dee99f1c0bc5bbefc58ca64bf57eeccd76a695c0ea9f0` |
-| `zoom-passthrough-203` | `32716 B`<br>`39c93a1d28ad44c8…` | `64424 B`<br>`8c0d7c75d885f4b1…` | `26046 B`<br>`7a810a964f2db580…` | `df30c3fb7b63aa93ee795103cef4f094b2667614af486fec251d90119303d879` |
-| `zoom-dial-dryrun-203` | `32716 B`<br>`39c93a1d28ad44c8…` | `64424 B`<br>`8c0d7c75d885f4b1…` | `29214 B`<br>`8fdd50fb13545d46…` | `ff0009c700b44bccf2c4263ab7a895250d5204342630e0f03690252e251bc1e1` |
-| `zoom-lever-203` | `32716 B`<br>`093f4a9eeb1f5bda…` | `64852 B`<br>`819e310792ab08c5…` | `27826 B`<br>`358b14a7d0bc9c8c…` | `31480da6e52e882604044c2657a8b1cb9cd4462267fb7978056716cc67b921c6` |
-| `zoom-lever-203-diag` | `32724 B`<br>`4a55e37b1aca874f…` | `68548 B`<br>`927b5306017336cd…` | `28290 B`<br>`36aa814a7bed97f3…` | `72d968dfe7744a746450a5d4c90a89875ec38214ed9d2977585e7e043697ccd9` |
+| `zoom-probe-203` | `29352 B`<br>`a1d9f1ba1595c869…` | `64144 B`<br>`57fd2261dd67a310…` | `27456 B`<br>`53fb971a90411496…` | `c763d3d43d00defab81e8a7f34c7f3372d62be3394477ad77cd2bfb077974db4` |
+| `zoom-passthrough-203` | `32716 B`<br>`d977dea745df7b40…` | `64296 B`<br>`9a66453fb3ed8ee2…` | `26046 B`<br>`7a810a964f2db580…` | `3824e33582b55ee1250ece241824c5c6f13539d72c83f20e3f5b6149cd93ce7a` |
+| `zoom-dial-dryrun-203` | `32716 B`<br>`d977dea745df7b40…` | `64296 B`<br>`9a66453fb3ed8ee2…` | `29214 B`<br>`8fdd50fb13545d46…` | `59086ee80d10219f9c66bb14e477cab543219eaaddf68d3aa71f09f90e00b919` |
+| `zoom-lever-203` | `32712 B`<br>`a5d643293181b1e8…` | `64664 B`<br>`ba4fb0cdb0b57758…` | `27826 B`<br>`358b14a7d0bc9c8c…` | `d4baf5499a24bcda47a17525eab9e4080aff6d96dfd904756d1f6822c9473e99` |
+| `zoom-lever-203-diag` | `32720 B`<br>`75f1cfa805e10c79…` | `68360 B`<br>`66306d9dc4ab88c6…` | `28290 B`<br>`36aa814a7bed97f3…` | `309cecd6ed135b614f444c2426d86d4d9ecab4c8e1ec6d9afe4048d277d4f929` |
 
 完整 64 位 SHA-256 见 [tools/repro_hashes.json](../tools/repro_hashes.json)。
 
@@ -132,11 +133,18 @@ python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag
 
 ## 四、已实现功能与精确规格（与源码逐项对齐）
 
-### P0 / P1 菜单与兼容性
+### P3 菜单与旧配置兼容性
 
-P0 → P1 已在一代 ZV-E10 固件 2.03 上完成升级和功能验收。下表列出设计值，两个速度可以自由组合。
+第 7 标签「变焦拨杆」固定显示四行。选择一次「拨杆功能」即可同时设置 W 和 T。
 
-第 7 标签「变焦拨杆」单页依次显示禁用拨杆、W 端、T 端、拨盘转向、旋转速度和确认速度。两个速度项独立循环，中 → 快 → 慢 → 中。
+| 菜单项 | 操作 |
+| --- | --- |
+| 拨杆功能 | 选择原厂变焦、虚拟模式拨盘、禁用变焦拨杆或一个快捷功能。快捷功能向任一方向拨动均可触发。 |
+| 拨盘转向 | 默认 W 逆时针、T 顺时针，也可反转。 |
+| 旋转速度 | 调节按住拨杆时的转速。 |
+| 确认速度 | 调节松手后的自动确认时间。 |
+
+后三项只影响虚拟模式拨盘。切换功能时保留这三项设置。两项速度独立循环，中 → 快 → 慢 → 中。
 
 | 档位 | 按住旋转 | 一周耗时 | 松手确认 |
 | --- | ---: | ---: | ---: |
@@ -146,9 +154,10 @@ P0 → P1 已在一代 ZV-E10 固件 2.03 上完成升级和功能验收。下�
 
 - 「旋转速度」只影响按住时的角速度。按 12 秒公倍周期统计完整圈数，剩余不足 12 秒的部分用整数毫度计算。吸附仍按最后显示的角度判定。
 
-- 「禁用拨杆」默认关。开启时插件保持接管，过滤 W/T 主键和辅助事件，包括视频、S&Q 与回放。两个方向都设为原厂时也可使用。关闭后恢复已配置的 W/T 功能。安全标记 `zoom_lever.disable` 仍优先使插件退出接管。
+- 选择「禁用变焦拨杆」后，插件过滤 W/T 主键和辅助事件，包括视频、S&Q 与回放。要重新启用，直接选择所需功能。安全标记 `zoom_lever.disable` 仍优先使插件退出接管，恢复原厂行为。
 - 「确认速度」点击按中 → 快 → 慢 → 中循环，只影响模拟拨盘松手后的等待。松手时确定本次确认时刻，OK、MENU 和快门行为不变。
-- `zoom_lever.cfg` v1 在偏移 20、21、22 使用原预留字节，依次存储禁用开关（1 为开）、确认速度与旋转速度（0 中、1 快、2 慢）。原来预留区为零的配置保持原行为。非法选项回退至关或中。CRC32 仍覆盖前 28 字节，C4 备份偏移不变。只改这三个选项时不重新写入 C4，启动仍按原逻辑同步。
+- 旧版总禁用开启时显示「禁用变焦拨杆」。否则两端相同就显示对应功能，两端不同则显示「旧版分向设置」。旧配置原样运行，进入列表或取消不改映射。分向配置没有单一选中项，列表从第一页开始，不标星。
+- 确认新功能后一次提交相同的 `w_func`、`t_func`，同时清除旧禁用标记。此后不能从菜单重新建立分向映射。`zoom_lever.cfg` 仍为 v1、32 字节，偏移 20、21、22 分别为旧禁用标记、确认速度、旋转速度。CRC32 覆盖前 28 字节，C4 备份偏移不变。
 - 仅正式实验版与诊断版可修改设置。阶段 3 演练固定启用双向拨盘和中档。阶段 5、6 的实机验收使用正式实验版。
 
 ### 4.1 W/T 功能枚举（见 `src/zoom_lever/zoom_lever.h`）
@@ -175,7 +184,7 @@ P0 → P1 已在一代 ZV-E10 固件 2.03 上完成升级和功能验收。下�
 | `17` | 人脸检测 / Face Detect | `0x07` | C4 虚拟槽 |
 | `18` | 对象跟踪 / Lock-on AF | `0x16` | C4 虚拟槽 |
 
-> **首期单槽约束**：`ZVL_ENABLE_VSLOT_B = 0`（默认关闭 `Focus Hold` 槽），仅使用无实体键的 `C4` (`0x150103A0`，静 `0x01070C15` / 视 `0x010719A7`)。支持“一端拨盘/禁用/原厂 + 另一端 C4 快捷键”或“两端同一快捷键共享 C4”；若两端选择不同快捷键将安全拒绝并弹出专用提示 `ZVC_TXT_ZOOM_FAILED`，绝不触碰镜头实体 `Focus Hold` 键。
+> **单槽约束**　两个方向共享同一快捷键，只使用无实体键的 `C4`（`0x150103A0`，静 `0x01070C15` / 视 `0x010719A7`）。底层仍拒绝占用两个不同快捷槽，保持 `ZVL_ENABLE_VSLOT_B = 0`，不修改镜头实体 `Focus Hold` 键。
 
 ### 4.2 虚拟模式拨盘与安全交互约束
 
@@ -271,7 +280,7 @@ export ZVC_ARM_TOOLCHAIN="<xpack-arm-none-eabi-gcc-15.2.1-1.1/bin>"
 # 2. 跨 OS 可复现构建校验（全部 6 套构建 + 双清一致 + 零泄漏 + 零输入导出 + VFPv3-D16 + 锁哈希比对）
 python3 -B tools/verify_repro_build.py --all
 
-# 3. 宿主 C 单元测试（16 组宿主回归）
+# 3. 宿主 C 单元测试（17 组宿主回归）
 gcc -std=c11 -DZVL_HOST_TEST -Wall -Wextra -Isrc/zoom_lever \
   src/zoom_lever/test_zoom_lever_host.c \
   src/zoom_lever/zl_input.c src/zoom_lever/zl_dial.c \

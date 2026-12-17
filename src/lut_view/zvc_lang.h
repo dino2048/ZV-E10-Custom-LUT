@@ -50,7 +50,7 @@ enum {
 
 #ifdef ZVC_ZOOM_LEVER
 #define ZVC_ZOOM_UI_STRINGS(X) \
-    X(ZOOM_FAILED, "无法应用变焦拨杆设置(仅支持单快捷键)", "無法套用變焦撥桿設定(僅支援單快捷鍵)", "Cannot apply zoom setting (1 shortcut max)")
+    X(ZOOM_FAILED, "无法应用变焦拨杆设置", "無法套用變焦撥桿設定", "Cannot apply zoom lever setting")
 #else
 #define ZVC_ZOOM_UI_STRINGS(X)
 #endif

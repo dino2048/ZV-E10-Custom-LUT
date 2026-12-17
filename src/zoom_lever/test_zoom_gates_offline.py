@@ -99,16 +99,17 @@ def main() -> None:
         assert len(payloads) == 10 and "zvc_zoom_lever.bin" in payloads
         preload = payloads["libzvc_preload.so"]
         assert len(preload) <= 65536
-        # The menu lookup walks 19 function pairs followed by IDs 100..115.
+        # The menu lookup walks 19 function pairs followed by IDs 100..112.
         start = preload.index("原厂默认(变焦)".encode() + b"\0Stock (Zoom)\0")
-        labels = preload[start:].split(b"\0", 70)
-        assert len(labels) == 71 and all(labels[:70])
-        menu = [s.decode("utf-8") for s in labels[38:70]]
-        assert menu[::2] == ["W 端: ", "T 端: ", "拨盘转向: ", "默认(W逆/T顺)", "反转(W顺/T逆)",
-                             "禁用拨杆: ", "关", "开", "确认速度: ", "中 (600 ms)", "快 (300 ms)",
+        labels = preload[start:].split(b"\0", 64)
+        assert len(labels) == 65 and all(labels[:64])
+        assert labels[4:6] == ["禁用变焦拨杆".encode(), b"Disable Lever"]
+        menu = [s.decode("utf-8") for s in labels[38:64]]
+        assert menu[::2] == ["拨杆功能: ", "旧版分向设置", "拨盘转向: ", "默认(W逆/T顺)", "反转(W顺/T逆)",
+                             "确认速度: ", "中 (600 ms)", "快 (300 ms)",
                              "慢 (900 ms)", "旋转速度: ", "中", "快", "慢"]
-        assert menu[1::2] == ["W: ", "T: ", "Dial Dir: ", "Normal (W-/T+)", "Rev (W+/T-)",
-                              "Disable Lever: ", "Off", "On", "Confirm Speed: ", "Normal (600 ms)",
+        assert menu[1::2] == ["Function: ", "Legacy W/T", "Dial Dir: ", "Normal (W-/T+)", "Rev (W+/T-)",
+                              "Confirm Speed: ", "Normal (600 ms)",
                               "Fast (300 ms)", "Slow (900 ms)", "Rotation Speed: ", "Normal", "Fast", "Slow"]
         dynsym = subprocess.check_output([str(arm_tool("readelf")), "--dyn-syms", "-W", str(install_dir / "libzvc_preload.so")], text=True)
         assert "snd_InfraInputEvent_to_InputServant" not in dynsym and "InputService" not in dynsym

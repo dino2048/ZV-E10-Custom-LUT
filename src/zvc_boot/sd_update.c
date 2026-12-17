@@ -850,7 +850,8 @@ static struct {
     PackRow rows[MENU_ROWS];
     LabelSize widths[MENU_ROWS];
     u32 widened, row_count, page_count, notice_id, notice_count;
-    u32 lcd_preset, zoom_target;
+    u32 lcd_preset;
+    u32 reserved; /* Preserve the stable build's browser layout after removing zoom_target. */
     char delete_name[NAME_BYTES];
 } browser;
 
@@ -1165,11 +1166,10 @@ static const char *row_text(PackRow row, char active[NAME_BYTES + 2])
         const ZvlConfig *zc = zvc_zoom_lever_config();
         int lang = ui_lang_mode();
         const char *prefix = zvc_zoom_lever_func_name((uint8_t)row.text_id, lang);
-        uint8_t value = row.index == 0 ? zc->w_func : zc->t_func;
-        if (row.text_id == ZL_DIRECTION) value = zc->dial_reverse ? 104u : 103u;
-        if (row.text_id == ZL_DISABLE) value = 106u + zc->lever_disabled;
-        if (row.text_id == ZL_CONFIRM) value = 109u + zc->settle_speed;
-        if (row.text_id == ZL_ROTATION) value = 113u + zc->rotation_speed;
+        uint8_t value = zvc_zoom_selected(zc);
+        if (row.text_id == ZL_DIRECTION) value = ZL_DIRECTION + 1u + !!zc->dial_reverse;
+        if (row.text_id == ZL_CONFIRM) value = ZL_CONFIRM + 1u + zc->settle_speed;
+        if (row.text_id == ZL_ROTATION) value = ZL_ROTATION + 1u + zc->rotation_speed;
         const char *val = zvc_zoom_lever_func_name(value, lang);
         u32 n = 0;
         while (*prefix && n < sizeof(count_text) - 1) count_text[n++] = *prefix++;
@@ -1179,7 +1179,7 @@ static const char *row_text(PackRow row, char active[NAME_BYTES + 2])
     }
     if (row.action == ZOOM_SELECT_FUNC) {
         const ZvlConfig *zc = zvc_zoom_lever_config();
-        uint8_t cur = browser.zoom_target == 0 ? zc->w_func : zc->t_func;
+        uint8_t cur = zvc_zoom_selected(zc);
         const char *name = zvc_zoom_lever_func_name((uint8_t)row.index, ui_lang_mode());
         if (row.index == cur) {
             u32 n = 0;
@@ -1338,16 +1338,14 @@ static void make_lcd_list(PageFrame *current)
         break;
 #ifdef ZVC_ZOOM_LEVER
     case ZOOM:
-        append_row(ZOOM_CYCLE_OPTION, 0, ZL_DISABLE);
-        append_row(ZOOM_OPEN_PICK, 0, 100u);
-        append_row(ZOOM_OPEN_PICK, 1, 101u);
+        append_row(ZOOM_OPEN_PICK, 0, ZL_FUNCTION);
         append_row(ZOOM_CYCLE_OPTION, 0, ZL_DIRECTION);
         append_row(ZOOM_CYCLE_OPTION, 0, ZL_ROTATION);
         append_row(ZOOM_CYCLE_OPTION, 0, ZL_CONFIRM);
         break;
     case ZOOM_PICK: {
         u32 total = ZVL_FUNC_COUNT;
-        browser.page_count = 4; /* (19 + 5) / 6 */
+        browser.page_count = (ZVL_FUNC_COUNT + MENU_ROWS - 1u) / MENU_ROWS;
         if (current->slice >= browser.page_count)
             current->slice = browser.page_count - 1;
         u32 first = current->slice * MENU_ROWS;
@@ -1595,10 +1593,9 @@ static void choose_row(u32 index)
         break;
 #ifdef ZVC_ZOOM_LEVER
     case ZOOM_OPEN_PICK: {
-        browser.zoom_target = row.index;
         push_page(ZOOM_PICK);
-        const ZvlConfig *zc = zvc_zoom_lever_config();
-        u32 cur = row.index == 0 ? zc->w_func : zc->t_func;
+        u32 cur = zvc_zoom_selected(zvc_zoom_lever_config());
+        if (cur == ZL_LEGACY) cur = 0;
         u32 slice = 0;
         while (cur >= MENU_ROWS) { cur -= MENU_ROWS; ++slice; }
         frame()->slice = slice;
@@ -1606,7 +1603,7 @@ static void choose_row(u32 index)
         break;
     }
     case ZOOM_SELECT_FUNC:
-        if (zvc_zoom_lever_set_func(browser.zoom_target == 0, (uint8_t)row.index))
+        if (zvc_zoom_lever_set_func((uint8_t)row.index))
             notice(ZVC_TXT_ZOOM_FAILED, 0);
         else
             go_back();

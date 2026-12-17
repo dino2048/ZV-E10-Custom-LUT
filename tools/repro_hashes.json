@@ -45,7 +45,7 @@
     },
     "zoom-probe-203": {
       "generation": "e572995b5e1e57f31d047cd0",
-      "manifest_sha256": "3b2362dbf582c04c1a2dee99f1c0bc5bbefc58ca64bf57eeccd76a695c0ea9f0",
+      "manifest_sha256": "c763d3d43d00defab81e8a7f34c7f3372d62be3394477ad77cd2bfb077974db4",
       "files": {
         "zvc_fl4.ko": {
           "bytes": 19572,
@@ -65,11 +65,11 @@
         },
         "zvc_boot.elf": {
           "bytes": 29352,
-          "sha256": "dbf3608e5893a62ea18c915b22c3ccf899661376e80d0167eac8e1e3c0441379"
+          "sha256": "a1d9f1ba1595c869f2c7ada26bfe6f7d1a3b70edb8e664d6c0d5cb4e1f5a06be"
         },
         "libzvc_preload.so": {
-          "bytes": 64280,
-          "sha256": "313f61b58f14c680c497e449c48647ad0931beee01f32ada1b6e50d58385ff86"
+          "bytes": 64144,
+          "sha256": "57fd2261dd67a310103ca1a548109a378e0a3f8d37cf3961d0097b29c17d7479"
         },
         "zvc_lcd_ui.bin": {
           "bytes": 6564,
@@ -92,7 +92,7 @@
     },
     "zoom-passthrough-203": {
       "generation": "e572995b5e1e57f31d047cd0",
-      "manifest_sha256": "df30c3fb7b63aa93ee795103cef4f094b2667614af486fec251d90119303d879",
+      "manifest_sha256": "3824e33582b55ee1250ece241824c5c6f13539d72c83f20e3f5b6149cd93ce7a",
       "files": {
         "zvc_fl4.ko": {
           "bytes": 19572,
@@ -112,11 +112,11 @@
         },
         "zvc_boot.elf": {
           "bytes": 32716,
-          "sha256": "39c93a1d28ad44c83c9903f6546422fca5c04435eee0356fdd780d747fd5cd75"
+          "sha256": "d977dea745df7b40489ac9a8c50a5e47627d1e3afd0797a2083a19051289da06"
         },
         "libzvc_preload.so": {
-          "bytes": 64424,
-          "sha256": "8c0d7c75d885f4b1083ebad0f679802203306c794ed1726bd59934031a6644e9"
+          "bytes": 64296,
+          "sha256": "9a66453fb3ed8ee2ce4fc6601f9eed137d0477a67c24e2080fb54273a893a732"
         },
         "zvc_lcd_ui.bin": {
           "bytes": 6564,
@@ -139,7 +139,7 @@
     },
     "zoom-dial-dryrun-203": {
       "generation": "e572995b5e1e57f31d047cd0",
-      "manifest_sha256": "ff0009c700b44bccf2c4263ab7a895250d5204342630e0f03690252e251bc1e1",
+      "manifest_sha256": "59086ee80d10219f9c66bb14e477cab543219eaaddf68d3aa71f09f90e00b919",
       "files": {
         "zvc_fl4.ko": {
           "bytes": 19572,
@@ -159,11 +159,11 @@
         },
         "zvc_boot.elf": {
           "bytes": 32716,
-          "sha256": "39c93a1d28ad44c83c9903f6546422fca5c04435eee0356fdd780d747fd5cd75"
+          "sha256": "d977dea745df7b40489ac9a8c50a5e47627d1e3afd0797a2083a19051289da06"
         },
         "libzvc_preload.so": {
-          "bytes": 64424,
-          "sha256": "8c0d7c75d885f4b1083ebad0f679802203306c794ed1726bd59934031a6644e9"
+          "bytes": 64296,
+          "sha256": "9a66453fb3ed8ee2ce4fc6601f9eed137d0477a67c24e2080fb54273a893a732"
         },
         "zvc_lcd_ui.bin": {
           "bytes": 6564,
@@ -186,7 +186,7 @@
     },
     "zoom-lever-203": {
       "generation": "e572995b5e1e57f31d047cd0",
-      "manifest_sha256": "31480da6e52e882604044c2657a8b1cb9cd4462267fb7978056716cc67b921c6",
+      "manifest_sha256": "d4baf5499a24bcda47a17525eab9e4080aff6d96dfd904756d1f6822c9473e99",
       "files": {
         "zvc_fl4.ko": {
           "bytes": 19572,
@@ -205,12 +205,12 @@
           "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
         },
         "zvc_boot.elf": {
-          "bytes": 32716,
-          "sha256": "093f4a9eeb1f5bdad1e91d0cb9ae3f80149630c91b2cdb30b57a5f8b302eddd3"
+          "bytes": 32712,
+          "sha256": "a5d643293181b1e8be16cef25a534555eea7b0fc573e7e1f97a6123e21f15f2d"
         },
         "libzvc_preload.so": {
-          "bytes": 64852,
-          "sha256": "819e310792ab08c575552317cc85827213a9aebfa1cd5a30766ae242dd45f708"
+          "bytes": 64664,
+          "sha256": "ba4fb0cdb0b5775826da62149bf88ed74bfcbe69b5925db930fb7e91f0608b9d"
         },
         "zvc_lcd_ui.bin": {
           "bytes": 6564,
@@ -233,7 +233,7 @@
     },
     "zoom-lever-203-diag": {
       "generation": "e572995b5e1e57f31d047cd0",
-      "manifest_sha256": "72d968dfe7744a746450a5d4c90a89875ec38214ed9d2977585e7e043697ccd9",
+      "manifest_sha256": "309cecd6ed135b614f444c2426d86d4d9ecab4c8e1ec6d9afe4048d277d4f929",
       "files": {
         "zvc_fl4.ko": {
           "bytes": 19572,
@@ -252,12 +252,12 @@
           "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
         },
         "zvc_boot.elf": {
-          "bytes": 32724,
-          "sha256": "4a55e37b1aca874f921d4bd7a3c84325d239ec3f424b4617fd598b0b1d14ad99"
+          "bytes": 32720,
+          "sha256": "75f1cfa805e10c7968e36e871a325b563804578b10b652b6c1bbd601ee33b604"
         },
         "libzvc_preload.so": {
-          "bytes": 68548,
-          "sha256": "927b5306017336cdf7c1646c32d4bb9a6d2376624f5913e860d1f7f406a22c95"
+          "bytes": 68360,
+          "sha256": "66306d9dc4ab88c6185c727e531421104ad6ea4f0e376c9968f15a4d2c45968d"
         },
         "zvc_lcd_ui.bin": {
           "bytes": 6564,
