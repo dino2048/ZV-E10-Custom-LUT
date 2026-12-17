@@ -28,6 +28,7 @@ typedef struct {
     uint8_t category;
     uint64_t now_ms;
     bool    reject_raw;
+    bool    reject_pp;
     int     apply_raw_calls;
     int     apply_pp_calls;
 } MockCam;
@@ -68,6 +69,7 @@ static bool mock_apply_pp(void *user, int pp)
 {
     MockCam *m = (MockCam *)user;
     ++m->apply_pp_calls;
+    if (m->reject_pp) return false;
     m->pending_pp = pp;
     m->pp_ready_at = m->now_ms + 250u;
     return true;
@@ -362,6 +364,131 @@ static void test_memory_preset_and_sq_skips_auto(void)
     ZvlDialStepResult r = step_at(&m, &drv, &q, 1500);
     assert(r.confirmed && m.pp == 8);
     printf("[PASS] S&Q skips AUTO; preset 3 sequences M readback then PP8\n");
+}
+
+/* Start at a presented candidate so the tests exercise the actual confirm,
+ * dispatch, async camera readback and completion paths independently of speed. */
+static uint64_t select_mode(MockCam *m, ZvlDialDriver *drv, ZvlDialEventQueue *q, ZvlDialMode target)
+{
+    uint64_t t = m->now_ms + 1000;
+    step_at(m, drv, q, t);
+    ZvlDialReading r;
+    assert(zvl_dial_driver_read(drv, &r) && r.active != target);
+    drv->dial.phase = ZVL_DIAL_SELECTING;
+    drv->dial.start_mode = r.active;
+    drv->dial.candidate = target;
+    drv->dial.presented_in_gesture = true;
+    zvl_dial_queue_push(q, ZVL_DIAL_EV_CONFIRM, ++t);
+    step_at(m, drv, q, t);
+    return t;
+}
+
+static void switch_mode(MockCam *m, ZvlDialDriver *drv, ZvlDialEventQueue *q, ZvlDialMode target)
+{
+    uint64_t t = select_mode(m, drv, q, target);
+    step_at(m, drv, q, t + 300);
+    step_at(m, drv, q, t + 550);
+    assert(drv->dial.actual == target && !drv->pending_valid);
+    assert(drv->saved_pp == ZVL_DIAL_PP_KEEP || target >= ZVL_DIAL_MEMORY_1);
+}
+
+static void test_pp_restore(void)
+{
+    MockCam m; ZvlDialDriver drv; ZvlDialEventQueue q;
+    for (int pp = 0; pp <= ZVL_DIAL_PP_MAX; ++pp) {
+        for (int target = ZVL_DIAL_P; target <= ZVL_DIAL_M; ++target) {
+            init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, ZVL_EXP_RAW_A, pp);
+            switch_mode(&m, &drv, &q, ZVL_DIAL_MEMORY_2);
+            assert(m.pp == 7 && drv.saved_pp == pp);
+            switch_mode(&m, &drv, &q, ZVL_DIAL_MEMORY_1);
+            assert(m.pp == 0 && drv.saved_pp == pp);
+            switch_mode(&m, &drv, &q, ZVL_DIAL_MEMORY_3);
+            assert(m.pp == 8 && drv.saved_pp == pp);
+            int writes = m.apply_pp_calls;
+            switch_mode(&m, &drv, &q, (ZvlDialMode)target);
+            assert(m.pp == pp && m.apply_pp_calls == writes + (pp != 8));
+            switch_mode(&m, &drv, &q, target == ZVL_DIAL_P ? ZVL_DIAL_A : ZVL_DIAL_P);
+            assert(m.pp == pp && m.apply_pp_calls == writes + (pp != 8));
+        }
+    }
+    init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, ZVL_EXP_RAW_M, 6);
+    switch_mode(&m, &drv, &q, ZVL_DIAL_MEMORY_3);
+    switch_mode(&m, &drv, &q, ZVL_DIAL_AUTO);
+    assert(m.pp == 8 && m.apply_pp_calls == 1);
+    m.pp = -1; /* AUTO temporarily hides PP; wait for PASM readback. */
+    uint64_t at = select_mode(&m, &drv, &q, ZVL_DIAL_A);
+    step_at(&m, &drv, &q, at + 300);
+    assert(drv.pending_valid && drv.saved_pp == 6 && m.apply_pp_calls == 1);
+    m.pp = 8;
+    step_at(&m, &drv, &q, at + 350);
+    step_at(&m, &drv, &q, at + 600);
+    assert(m.pp == 6 && drv.saved_pp == ZVL_DIAL_PP_KEEP);
+    switch_mode(&m, &drv, &q, ZVL_DIAL_MEMORY_1);
+    assert(m.pp == 0 && drv.saved_pp == 6);
+    switch_mode(&m, &drv, &q, ZVL_DIAL_M);
+    assert(m.pp == 6);
+    printf("[PASS] restore original PP across presets, PASM and AUTO\n");
+}
+
+static void test_pp_ownership(void)
+{
+    MockCam m; ZvlDialDriver drv; ZvlDialEventQueue q;
+    init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, ZVL_EXP_RAW_P, 6);
+    switch_mode(&m, &drv, &q, ZVL_DIAL_MEMORY_2);
+    m.pp = 4;
+    switch_mode(&m, &drv, &q, ZVL_DIAL_A);
+    assert(m.pp == 4 && m.apply_pp_calls == 1);
+    switch_mode(&m, &drv, &q, ZVL_DIAL_MEMORY_3);
+    uint64_t t = select_mode(&m, &drv, &q, ZVL_DIAL_S);
+    m.pp = 5; /* manual edit before exposure acknowledgement */
+    step_at(&m, &drv, &q, t + 300);
+    assert(m.pp == 5 && m.apply_pp_calls == 2 && drv.saved_pp == ZVL_DIAL_PP_KEEP);
+    switch_mode(&m, &drv, &q, ZVL_DIAL_MEMORY_1);
+    m.reject_pp = true;
+    t = select_mode(&m, &drv, &q, ZVL_DIAL_A);
+    step_at(&m, &drv, &q, t + 300);
+    assert(drv.dial.phase == ZVL_DIAL_REJECTED && drv.saved_pp == 5);
+    m.reject_pp = false;
+    switch_mode(&m, &drv, &q, ZVL_DIAL_P);
+    assert(m.pp == 5);
+    switch_mode(&m, &drv, &q, ZVL_DIAL_MEMORY_2);
+    t = select_mode(&m, &drv, &q, ZVL_DIAL_A);
+    m.category = ZVL_DIAL_CATEGORY_MOVIE;
+    int writes = m.apply_pp_calls;
+    step_at(&m, &drv, &q, t + 300);
+    assert(m.apply_pp_calls == writes);
+    printf("[PASS] manual PP edits, rejected restoration and category interruption\n");
+}
+
+static void test_pp_late_and_cancel(void)
+{
+    MockCam m; ZvlDialDriver drv; ZvlDialEventQueue q;
+    init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, ZVL_EXP_RAW_M, 6);
+    uint64_t t = select_mode(&m, &drv, &q, ZVL_DIAL_MEMORY_2);
+    m.pp_ready_at = t + ZVL_DIAL_TIMEOUT_MS + 100;
+    step_at(&m, &drv, &q, t + ZVL_DIAL_TIMEOUT_MS);
+    assert(drv.dial.phase == ZVL_DIAL_REJECTED && drv.saved_pp == ZVL_DIAL_PP_KEEP);
+    step_at(&m, &drv, &q, m.pp_ready_at);
+    assert(drv.dial.phase == ZVL_DIAL_CONFIRMED && drv.saved_pp == 6);
+
+    /* Menu interruption clears dial.actual. Re-identify memory 2 on return. */
+    ZvlDialEnv menu = { .enabled = true, .interrupted = true, .category = ZVL_DIAL_CATEGORY_STILL };
+    t = m.now_ms + 100;
+    zvl_dial_driver_step(&drv, &menu, &q, t, NULL);
+    step_at(&m, &drv, &q, t + 100);
+    ZvlDialReading r;
+    assert(zvl_dial_driver_read(&drv, &r) && r.active == ZVL_DIAL_MEMORY_2);
+    zvl_dial_queue_rocker(&q, -1, true, t + 200);
+    step_at(&m, &drv, &q, t + 200);
+    step_at(&m, &drv, &q, t + 700);
+    zvl_dial_note_presented(&drv.dial, drv.dial.position_mdeg, t + 700);
+    zvl_dial_queue_rocker(&q, -1, false, t + 710);
+    zvl_dial_queue_push(&q, ZVL_DIAL_EV_CANCEL, t + 720);
+    step_at(&m, &drv, &q, t + 730);
+    assert(m.pp == 7 && m.apply_pp_calls == 1 && drv.saved_pp == 6);
+    switch_mode(&m, &drv, &q, ZVL_DIAL_M);
+    assert(m.pp == 6 && !m.apply_raw_calls);
+    printf("[PASS] delayed PP acknowledgement, menu interruption, cancel and same-raw M exit\n");
 }
 
 static void test_timeout_reject_and_late_readback(void)
@@ -720,6 +847,9 @@ int main(int argc, char **argv)
     test_master_disable();
     test_menu_cancel_and_ok_confirm();
     test_memory_preset_and_sq_skips_auto();
+    test_pp_restore();
+    test_pp_ownership();
+    test_pp_late_and_cancel();
     test_timeout_reject_and_late_readback();
     test_virtual_slots_and_input_filter();
     test_vslot_transactions_and_recovery();

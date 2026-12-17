@@ -140,6 +140,11 @@ static bool read_profile(ZvlDialDriver *drv, int *pp)
            *pp >= ZVL_DIAL_PP_OFF && *pp <= ZVL_DIAL_PP_MAX;
 }
 
+static bool is_preset(ZvlDialMode mode)
+{
+    return mode >= ZVL_DIAL_MEMORY_1 && mode <= ZVL_DIAL_MEMORY_3;
+}
+
 static bool scene_writable(const ZvlDialDriver *drv, ZvlDialMode mode, uint8_t category)
 {
     const ZvlDialScene *scene = &drv->scenes[mode];
@@ -184,9 +189,26 @@ bool zvl_dial_driver_read(ZvlDialDriver *drv, ZvlDialReading *reading)
         return false;
     }
 
-    ZvlDialMode preferred = drv->pending_valid &&
-                            zvl_dial_request_is_current(&drv->dial, &drv->pending)
-                            ? drv->pending.mode : drv->dial.actual;
+    bool pending = drv->pending_valid && zvl_dial_request_is_current(&drv->dial, &drv->pending);
+    ZvlDialMode preferred = pending ? drv->pending.mode : drv->dial.actual;
+    if (category == ZVL_DIAL_CATEGORY_STILL && active != ZVL_DIAL_AUTO) {
+        /* A delayed preset acknowledgement may arrive during the rejection window. */
+        if (!pending && drv->dial.phase == ZVL_DIAL_REJECTED &&
+            is_preset(drv->dial.late_mode) && drv->apply.pp_sent &&
+            scene_matches(&drv->scenes[drv->dial.late_mode], raw, drv->last_pp)) {
+            drv->saved_pp = drv->apply.original_pp;
+            drv->owned_preset = drv->dial.late_mode;
+        }
+        if (!pending && drv->saved_pp != ZVL_DIAL_PP_KEEP) {
+            /* Preserve the virtual detent across menu/playback context resets.
+             * A different, readable PP belongs to the user. Never write on a poll. */
+            if (drv->last_pp != ZVL_DIAL_PP_KEEP &&
+                drv->last_pp != drv->scenes[drv->owned_preset].picture_profile)
+                drv->saved_pp = ZVL_DIAL_PP_KEEP;
+            else if (raw == ZVL_EXP_RAW_M)
+                preferred = drv->owned_preset;
+        }
+    }
     if (preferred >= ZVL_DIAL_MEMORY_1 && preferred <= ZVL_DIAL_MEMORY_3 &&
         scene_matches(&drv->scenes[preferred], raw, drv->last_pp)) {
         active = preferred;
@@ -234,6 +256,7 @@ void zvl_dial_driver_init(ZvlDialDriver *drv, const ZvlDialDriverOps *ops)
     drv->backend.read = backend_read;
     drv->backend.user = drv;
     drv->last_pp = ZVL_DIAL_PP_KEEP;
+    drv->saved_pp = ZVL_DIAL_PP_KEEP;
     zvl_dial_default_scenes(drv->scenes);
 }
 
@@ -249,6 +272,8 @@ static void finish(ZvlDialDriver *drv, bool accepted, uint64_t at_ms, ZvlDialSte
     if (!accepted) {
         ++drv->apply_failures;
     } else if (drv->dial.phase == ZVL_DIAL_CONFIRMED) {
+        if (drv->apply.restoring)
+            drv->saved_pp = ZVL_DIAL_PP_KEEP;
         ++drv->confirms;
         out->confirmed = true;
     }
@@ -289,6 +314,14 @@ static void advance(ZvlDialDriver *drv, uint64_t at_ms, ZvlDialStepResult *out)
             return;
         if (pp != target_pp) {
             if (drv->apply.pp_sent) return;
+            /* The raw exposure switch can take several frames. Recheck ownership
+             * before writing so a manual PP change during that interval wins. */
+            if (drv->apply.restoring && pp != drv->scenes[drv->owned_preset].picture_profile) {
+                drv->saved_pp = ZVL_DIAL_PP_KEEP;
+                drv->pending.picture_profile = drv->dial.pending.picture_profile = ZVL_DIAL_PP_KEEP;
+                finish(drv, true, at_ms, out);
+                return;
+            }
             if (!drv->ops.apply_pp(drv->ops.user, target_pp)) {
                 finish(drv, false, at_ms, out);
                 return;
@@ -298,6 +331,10 @@ static void advance(ZvlDialDriver *drv, uint64_t at_ms, ZvlDialStepResult *out)
             if (!read_profile(drv, &pp) || pp != target_pp)
                 return;
         }
+    }
+    if (category == ZVL_DIAL_CATEGORY_STILL && is_preset(drv->pending.mode)) {
+        drv->saved_pp = drv->apply.original_pp;
+        drv->owned_preset = drv->pending.mode;
     }
     finish(drv, true, at_ms, out);
 }
@@ -312,7 +349,20 @@ static void dispatch(ZvlDialDriver *drv, const ZvlDialRequest *request,
         finish(drv, false, at_ms, out);
         return;
     }
-    drv->apply = (ZvlDialApply){ .category = category, .raw_sent = false, .pp_sent = false };
+    drv->apply = (ZvlDialApply){ .category = category, .original_pp = ZVL_DIAL_PP_KEEP };
+    if (category == ZVL_DIAL_CATEGORY_STILL) {
+        /* Confirmation just read the camera. Snapshot before changing exposure,
+         * but publish the snapshot only after the preset has been read back. */
+        if (is_preset(request->mode)) {
+            drv->apply.original_pp = drv->saved_pp != ZVL_DIAL_PP_KEEP ? drv->saved_pp : drv->last_pp;
+            drv->pending.picture_profile = drv->scenes[request->mode].picture_profile;
+        } else if (request->mode <= ZVL_DIAL_M && drv->saved_pp != ZVL_DIAL_PP_KEEP) {
+            /* AUTO may hide PP. Defer restoration until PASM is readable. */
+            drv->apply.restoring = true;
+            drv->pending.picture_profile = drv->saved_pp;
+        }
+        drv->dial.pending.picture_profile = drv->pending.picture_profile;
+    }
     ++drv->applies;
     advance(drv, at_ms, out);
 }

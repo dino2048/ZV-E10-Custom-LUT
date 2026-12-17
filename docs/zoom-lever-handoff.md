@@ -12,6 +12,7 @@
 | --- | --- |
 | **开发分支** | `feat/zoom-lever-debug`（`main` 与 `prebuilt/` 9 件稳定版保持原样，与 `stable-release` 0-bit 漂移） |
 | **目标机型与固件** | 实验功能**仅限**第一代 Sony ZV-E10 **FW 2.03**（`/version.txt` = `30110_06.2026060501`，`jiritsu` 后端）；稳定版 9 件套继续兼容 FW 2.02 与 2.03 |
+| **P2 图像配置文件（PP）恢复** | 已通过宿主模拟和 FW 2.03 实机验收。机主确认连续切换预设、切回 M、经 AUTO 返回和手动更改 PP 等场景均符合预期。 |
 | **P0 / P1 实机验收** | 2026-12-17，机主确认 FW 2.03 上禁用拨杆、确认速度、重启及 P1 旋转速度与六行菜单功能正常。见[阶段 5、6 验收记录](zoom-lever-debug-plan.md)。 |
 | **基线实机验收** | **阶段 0 / 1 / 2 / 3 / 4A / 4B / 4C 全部在 FW 2.03 真机通过**（含拍照专用波轮 `ZVL_DIAL_STILL_ONLY=1`、单槽拒收提示 `ZVC_TXT_ZOOM_FAILED`、电源开关休眠唤醒、C4 原值 `0x3B/0xA2` 事务恢复与 `zoom_lever.disable` L1 隔离恢复） |
 | **关键安全架构（方案 B）** | ① `libzvc_preload.so` **零 Sony 输入符号导出**（输入改由 `zvc_boot.elf` 冻结 `im.elf` 后写入的字节门禁休眠跳板 `zoom_lever_gates.S` 转发），`zvc.disable`、`boot.guard` 与 `zoom_lever.disable` 可 100% 恢复原厂输入<br>② 构建默认输出稳定 9 件套；实验包需显式传 `--zoom-probe` / `--zoom-passthrough` / `--zoom-dial-dryrun` / `--experimental-zoom-lever`，并在安装器与运行时双重锁死 FW 2.03<br>③ 菜单读文案与模块加载彻底解耦；`zoom_lever.guard` 全入口强制校验 + 连续 ≥30 帧且 ≥3 s + `unlink` 复核清除<br>④ 虚拟槽首期收敛为 **C4 单槽事务化**（先存盘备份→写→回读→失败回滚→保留恢复掩码→不覆盖用户手动修改，绝不触碰镜头 `Focus Hold`），单槽冲突弹出专用提示 `ZVC_TXT_ZOOM_FAILED`<br>⑤ 虚拟模式拨盘默认 **`ZVL_DIAL_STILL_ONLY = 1`**（仅拍照模式生效，视频与 S&Q 透传原生变焦），强制有效呈现才允许提交、拒接管未知曝光值、尊重外部切换、30 Hz 原厂节拍（`ZVL_ENABLE_WS_60HZ = 0`） |
@@ -119,11 +120,11 @@ python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag
 | 档位 | `zvc_boot.elf` | `libzvc_preload.so` | `zvc_zoom_lever.bin` | `manifest.json` SHA-256 |
 | --- | --- | --- | --- | --- |
 | `stable-release` | `29352 B`<br>`ceaf3a74c59d0dc2…` | `60412 B`<br>`793a685158cb8ccd…` | — | `8f0feff10adfc3736681590185682739f3222437941591ec575ec40db1c5ddef` |
-| `zoom-probe-203` | `29352 B`<br>`dbf3608e5893a62e…` | `64280 B`<br>`313f61b58f14c680…` | `27192 B`<br>`bf659c0134610599…` | `2ccd97eeca3228964394428b747e450117ecc7cd3e2075420ca3901cb32235ea` |
-| `zoom-passthrough-203` | `32716 B`<br>`39c93a1d28ad44c8…` | `64424 B`<br>`8c0d7c75d885f4b1…` | `25782 B`<br>`65e208151b6e4029…` | `52c7684b1ec7c5cbf2b88e561a357fbb08a3cae6bc2f4a7b9f100f6053de7bcf` |
-| `zoom-dial-dryrun-203` | `32716 B`<br>`39c93a1d28ad44c8…` | `64424 B`<br>`8c0d7c75d885f4b1…` | `28950 B`<br>`1f2685752e1f2e09…` | `34b4e61892797a2b4c3d4b8f515447d4bac003e7627b879ec99da2e783df46bf` |
-| `zoom-lever-203` | `32716 B`<br>`093f4a9eeb1f5bda…` | `64852 B`<br>`819e310792ab08c5…` | `27562 B`<br>`96497007ed29b9d3…` | `49525e6cdd73b6ba3278c7033e570a15586f3c43d3cd85ce92750163bf75293f` |
-| `zoom-lever-203-diag` | `32724 B`<br>`4a55e37b1aca874f…` | `68548 B`<br>`927b5306017336cd…` | `28026 B`<br>`b84a1f997c869f26…` | `c6b6754b5f9b1f809ad5a5094e40052092892c4ecaa5d18aba3d5b7a92608710` |
+| `zoom-probe-203` | `29352 B`<br>`dbf3608e5893a62e…` | `64280 B`<br>`313f61b58f14c680…` | `27456 B`<br>`53fb971a90411496…` | `3b2362dbf582c04c1a2dee99f1c0bc5bbefc58ca64bf57eeccd76a695c0ea9f0` |
+| `zoom-passthrough-203` | `32716 B`<br>`39c93a1d28ad44c8…` | `64424 B`<br>`8c0d7c75d885f4b1…` | `26046 B`<br>`7a810a964f2db580…` | `df30c3fb7b63aa93ee795103cef4f094b2667614af486fec251d90119303d879` |
+| `zoom-dial-dryrun-203` | `32716 B`<br>`39c93a1d28ad44c8…` | `64424 B`<br>`8c0d7c75d885f4b1…` | `29214 B`<br>`8fdd50fb13545d46…` | `ff0009c700b44bccf2c4263ab7a895250d5204342630e0f03690252e251bc1e1` |
+| `zoom-lever-203` | `32716 B`<br>`093f4a9eeb1f5bda…` | `64852 B`<br>`819e310792ab08c5…` | `27826 B`<br>`358b14a7d0bc9c8c…` | `31480da6e52e882604044c2657a8b1cb9cd4462267fb7978056716cc67b921c6` |
+| `zoom-lever-203-diag` | `32724 B`<br>`4a55e37b1aca874f…` | `68548 B`<br>`927b5306017336cd…` | `28290 B`<br>`36aa814a7bed97f3…` | `72d968dfe7744a746450a5d4c90a89875ec38214ed9d2977585e7e043697ccd9` |
 
 完整 64 位 SHA-256 见 [tools/repro_hashes.json](../tools/repro_hashes.json)。
 
@@ -189,6 +190,26 @@ P0 → P1 已在一代 ZV-E10 固件 2.03 上完成升级和功能验收。下�
 
 ---
 
+### 4.3 P2 退出预设时恢复原 PP（方案 C）
+
+虚拟拨盘只在拍照模式下管理这次预设使用的 PP。首次确认进入 1、2、3 任一档时，插件在改变曝光前读取当前 PP，待预设回读成功后保留原值。PP OFF 也是有效原值。连续换预设只更新当前预设，保留第一次记录。
+
+| 操作 | 结果 |
+| --- | --- |
+| A（PP OFF）→ 2 → 3 → P | 依次使用 PP7、PP8，回 P 后恢复 PP OFF |
+| M（PP6）→ 3 → 1 → M | 依次使用 PP8、PP OFF，回 M 后恢复 PP6，即使曝光一直是 M |
+| 2（PP7）→ 手动改为 PP4 → S | 读到手动改动后放弃旧记录，保留 PP4 |
+| P → A → S → M | 没有待恢复记录时不改 PP |
+| 3 → AUTO → A | AUTO 中不写 PP，回 A 后核对当前 PP 再决定是否恢复 |
+
+- **恢复条件**　通过虚拟拨盘确认 P/A/S/M，且目标曝光回读正确后，再读 PP。若仍是上个预设的值，恢复原值并回读；已经等于原值时省略写入。若读到其他 PP，尊重当前值并清除旧记录。判断依据是 PP 编号，无法识别同号重选或配置文件内部参数的变化。
+- **取消与失败**　滚动候选、MENU 或快门取消不触发恢复。若恢复失败且仍能确认上个预设的 PP，保留记录，下一次通过拨盘确认普通档时再尝试。后台轮询不主动写 PP。视频与 S&Q 不执行这项恢复。
+- **生命周期**　记录只在插件运行内存中保存，不增加菜单项，不改 `zoom_lever.cfg`。如果在预设档直接断电，冷启动后无法恢复断电前的原值。升级前已残留的 PP 也无法追溯，请先在普通档手动选择所需 PP。
+
+代码见 [zl_dial_driver.c](../src/zoom_lever/zl_dial_driver.c) 的 `dispatch()`、`advance()`、`finish()` 和 `zvl_dial_driver_read()`。
+
+---
+
 ## 五、底层架构与 FW 2.03 实机验证锚点
 
 ### 5.1 二进制格式与存储边界
@@ -250,7 +271,7 @@ export ZVC_ARM_TOOLCHAIN="<xpack-arm-none-eabi-gcc-15.2.1-1.1/bin>"
 # 2. 跨 OS 可复现构建校验（全部 6 套构建 + 双清一致 + 零泄漏 + 零输入导出 + VFPv3-D16 + 锁哈希比对）
 python3 -B tools/verify_repro_build.py --all
 
-# 3. 宿主 C 单元测试（13 组宿主回归）
+# 3. 宿主 C 单元测试（16 组宿主回归）
 gcc -std=c11 -DZVL_HOST_TEST -Wall -Wextra -Isrc/zoom_lever \
   src/zoom_lever/test_zoom_lever_host.c \
   src/zoom_lever/zl_input.c src/zoom_lever/zl_dial.c \

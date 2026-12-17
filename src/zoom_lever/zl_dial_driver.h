@@ -85,6 +85,8 @@ typedef struct {
     uint8_t category;
     bool    raw_sent;
     bool    pp_sent;
+    int8_t  original_pp;
+    bool    restoring;
 } ZvlDialApply;
 
 typedef struct {
@@ -105,6 +107,9 @@ typedef struct {
     uint32_t         input_dropped;
     int32_t          last_raw;
     int              last_pp;
+    /* Still-session only. OFF (0) is a valid original value. */
+    int8_t           saved_pp;
+    ZvlDialMode      owned_preset;
     uint8_t          last_category;
     uint32_t         applies;
     uint32_t         apply_failures;
