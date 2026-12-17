@@ -23,16 +23,18 @@ from unicorn.arm_const import (
 IMAGE = 0x52000000
 STATE = IMAGE + 0x10000
 HOST, CONFIG, BASES = STATE + 0x400, STATE + 0x500, STATE + 0x600
+BRIDGE = STATE + 0x700
 WIDGET_SYSTEM, MSG = STATE + 0x1000, STATE + 0x1a00
 UNIT, VTABLE, CACHE = STATE + 0x2000, STATE + 0x2100, STATE + 0x2200
 FN, V4 = STATE + 0x3000, 0x54000000
-PRESS, RELEASE, HIT, POSITION = 0x61810c, 0x618000, 0x613334, 0x6172cc
+PRESS, RELEASE, HIT, POSITION, CREATE_EVENT = 0x61810c, 0x618000, 0x613334, 0x6172cc, 0x11c89a
 SITES = {
     RELEASE: "2d e9 f0 47 88 b0 4f f0 14 08 01 22",
     PRESS: "2d e9 f0 47 88 b0 4f f0 14 09 01 22",
     HIT: "b0 b5 86 b0 02 af 3b 1c 04 46 00 93",
     POSITION: "08 48 90 b5 78 44 08 4c 00 af 00 59",
 }
+CREATE_EVENT_SIG = "f8 b5 10 20 00 af 0e 46 15 46"
 LIB_HASH = {
     202: "bc0deb2f0e94218752e42ce6f5a3576d7456971eb63fbde705ffbd9b3a7fdeea",
     203: "cfdc59b94fa56116e9d99154ca03a2c1aaf6039dd272679b78b0b76e21c722ac",
@@ -70,6 +72,7 @@ class TouchReplay:
         self.cache_reads = 0
         self.fn = False
         self.keys = []
+        self.created_events = []
         self.caution = self.cam.word(self.cam.root) - 0xfab968
         old_dispatch = self.cam.dispatch
         self.cam.dispatch = lambda n, *args: 123 if n == 224 else old_dispatch(n, *args)
@@ -79,11 +82,11 @@ class TouchReplay:
         # the exact framed module from the selected boot kit in both modes.
         blob = (BOOT_BUILD / "zvc_menu_touch.bin").read_bytes()
         magic, abi, length, crc = struct.unpack_from("<4sIII", blob)
-        assert (magic, abi, length, crc) == (b"ZVMT", 1, len(blob) - 16, zlib.crc32(blob[16:]))
-        image = blob[40:]
-        offsets = struct.unpack_from("<6I", blob, 16)
-        self.manifest["entries_thumb"] = dict(zip(("prepare", "press", "release"), offsets[:3]))
-        self.manifest["binding_slots"] = dict(zip(("state_slot", "resume_press", "resume_release"), offsets[3:]))
+        assert (magic, abi, length, crc) == (b"ZVMT", 2, len(blob) - 16, zlib.crc32(blob[16:]))
+        image = blob[48:]
+        offsets = struct.unpack_from("<8I", blob, 16)
+        self.manifest["entries_thumb"] = dict(zip(("prepare", "press", "release", "create_event"), offsets[:4]))
+        self.manifest["binding_slots"] = dict(zip(("state_slot", "resume_press", "resume_release", "resume_create_event"), offsets[4:]))
         if BOOT_BUILD.name != "flight-diag":
             assert hashlib.sha256(image).hexdigest() == self.manifest["sha256"]
         size = (len(image) + 4095) & ~4095
@@ -97,12 +100,16 @@ class TouchReplay:
         put32(self.u, VIEW + 0xc09e28 + 0x1b4, VIEW + 0x861e07)
         self.u.mem_write(IMAGE, image)
         for name, value in (("state_slot", STATE), ("resume_press", LIBOBJ + PRESS + 13),
-                            ("resume_release", LIBOBJ + RELEASE + 13)):
+                            ("resume_release", LIBOBJ + RELEASE + 13),
+                            ("resume_create_event", LIBOBJ + CREATE_EVENT + 11)):
             put32(self.u, IMAGE + self.manifest["binding_slots"][name], value)
         self.u.mem_protect(IMAGE, size, UC_PROT_READ | UC_PROT_EXEC)
         self.u.mem_protect(STATE, 0x1000, 3)  # RW, no execute.
-        self.u.mem_write(HOST, words(1, 36, 1, self.firmware, LIBOBJ, 0x135d000, BASES, 0, 0))
-        self.u.mem_write(BASES, words(VIEW, self.caution, OBJECT))
+        self.u.mem_write(HOST, words(2, 36, 1, self.firmware, LIBOBJ, 0x135d000, BASES, 0, 0))
+        self.u.mem_write(BASES, words(VIEW, self.caution, OBJECT, BRIDGE))
+        self.u.mem_write(BRIDGE, words(0, 0, 0, 0x3154565a, 0, 0))
+        self.u.mem_write(LIBOBJ + 0x11c000, LIBOBJ_ORIGINAL[0x11c000:0x11d000])
+        assert self.u.mem_read(LIBOBJ + CREATE_EVENT, 10) == bytes.fromhex(CREATE_EVENT_SIG)
         self.u.mem_write(LIBOBJ + 0x613000, LIBOBJ_ORIGINAL[0x613000:0x619000])
         for offset, signature in SITES.items():
             assert self.u.mem_read(LIBOBJ + offset, 12) == bytes.fromhex(signature)
@@ -115,6 +122,7 @@ class TouchReplay:
         put32(self.u, got, STATE + 0x800)
         put32(self.u, STATE + 0x800, WIDGET_SYSTEM)
         for address in (UNIT, CACHE, LIBOBJ + PRESS + 12, LIBOBJ + RELEASE + 12,
+                        LIBOBJ + CREATE_EVENT + 10,
                         VIEW + 0x59140c, LIBOBJ + 0x5f05ae, LIBOBJ + 0x613bd0,
                         self.caution + 0xb8e126, self.caution + 0xb8e0ca,
                         self.caution + 0xb8e5ea, LIBOBJ + 0x12c650, V4 + 0x23249e):
@@ -243,6 +251,18 @@ class TouchReplay:
             put32(u, r1, 0x125c3008)  # Unmapped, aligned former PAS_MenuListTab.
         elif address == UNIT:
             result = 1
+        elif address == LIBOBJ + CREATE_EVENT + 10:
+            assert r0 == 16
+            ev_id = u.reg_read(UC_ARM_REG_R6)
+            flag = u.reg_read(UC_ARM_REG_R5)
+            sp = u.reg_read(UC_ARM_REG_SP)
+            frame = struct.unpack("<6I", u.mem_read(sp, 24))
+            for reg, saved in zip((UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5,
+                                   UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_LR), frame):
+                u.reg_write(reg, saved)
+            u.reg_write(UC_ARM_REG_SP, sp + 24)
+            self.created_events.append((ev_id, flag))
+            result = 0x55aa0001
         else:
             press = address == LIBOBJ + PRESS + 12
             assert (r0, r1, r2) == (WIDGET_SYSTEM, MSG, 1)
@@ -269,6 +289,12 @@ class TouchReplay:
             entry = IMAGE + self.manifest["entries_thumb"][name]
             self.u.mem_write(LIBOBJ + offset, bytes.fromhex("dff800f0") + words(entry) + bytes.fromhex("00bf00bf"))
             self.u.ctl_remove_cache(LIBOBJ + offset, LIBOBJ + offset + 12)
+        ce_entry = IMAGE + self.manifest["entries_thumb"]["create_event"]
+        self.u.mem_write(LIBOBJ + CREATE_EVENT, bytes.fromhex("00bfdff800f0") + words(ce_entry))
+        self.u.ctl_remove_cache(LIBOBJ + CREATE_EVENT, LIBOBJ + CREATE_EVENT + 10)
+
+    def create_event(self, ev_id, flag=4):
+        return self.cam.call((LIBOBJ + CREATE_EVENT) | 1, 0x12340000, ev_id, flag)
 
     def event(self, press, x, y, mouse=0, *, hooks=True):
         self.u.mem_write(MSG + 20, bytes([mouse]))
@@ -301,7 +327,7 @@ class MenuTouchArm(unittest.TestCase):
             self.assertEqual(r.cam.word(r.cam.root + 24), i)
             if i == 7:
                 r.cam.redraw()
-                self.assertEqual(r.cam.page_indicator(), "1/2")
+                self.assertEqual(r.cam.page_indicator(), "1/3")
         self.assertEqual(r.calls, [(1, r.cam.root, i) for i in (2, 3, 4, 5, 6, 7, 1)])
         r.tap(120, 158)
         self.assertEqual(r.calls[-1], (2, r.exposure_page, 2))
@@ -347,9 +373,9 @@ class MenuTouchArm(unittest.TestCase):
         self.assertEqual(c.word(c.root + 8), 7)
         r.tap(570, 28)
         self.assertEqual(c.word(c.root + 24), 7)
-        self.assertEqual(c.page_indicator(), "1/2")
+        self.assertEqual(c.page_indicator(), "1/3")
         c.right()
-        self.assertEqual(c.page_indicator(), "2/2")
+        self.assertEqual(c.page_indicator(), "2/3")
 
     def test_lcd_right_wrap_releases_tab_and_page_selection(self):
         r = self.r
@@ -374,7 +400,9 @@ class MenuTouchArm(unittest.TestCase):
         tap_tab(7)
         self.assertEqual(selected(c.root), [7])
         swipe_right()
-        self.assertEqual(c.page_indicator(), "2/2")
+        self.assertEqual(c.page_indicator(), "2/3")
+        swipe_right()
+        self.assertEqual(c.page_indicator(), "3/3")
         swipe_right()
         self.assertEqual(c.page_indicator(), "1/12")
         self.assertEqual(c.word(c.page + 4), c.root_rows)
@@ -388,12 +416,12 @@ class MenuTouchArm(unittest.TestCase):
             for _ in range(attempts):
                 tap_tab(source)
                 tap_tab(7)
-                self.assertEqual(c.page_indicator(), "1/2")
+                self.assertEqual(c.page_indicator(), "1/3")
                 self.assertEqual(selected(c.root), [7])
         tap_tab(1)
         c.left()
         self.assertEqual(selected(c.root), [7])
-        self.assertEqual(c.page_indicator(), "2/2")
+        self.assertEqual(c.page_indicator(), "3/3")
         swipe_right()
         self.assertEqual(selected(c.root), [1])
         tap_tab(7)
@@ -420,6 +448,7 @@ class MenuTouchArm(unittest.TestCase):
         r.tap(570, 28)
         c.right()
         c.right()
+        c.right()
         r.tap(150, 28)
         r.tap(490, 28)
         self.assertEqual(c.page_indicator(), "1/3")
@@ -431,8 +460,8 @@ class MenuTouchArm(unittest.TestCase):
             c.right()
             c.redraw()
             observed.append((c.word(c.root + 24), c.page_indicator()))
-        self.assertEqual(observed, [(6, "2/3"), (6, "3/3"), (7, "1/2"), (7, "2/2")] +
-                         [(1, f"{i}/12") for i in range(1, 10)])
+        self.assertEqual(observed, [(6, "2/3"), (6, "3/3"), (7, "1/3"), (7, "2/3"), (7, "3/3")] +
+                         [(1, f"{i}/12") for i in range(1, 9)])
         r.tap(570, 28)
         self.assertEqual(c.word(c.root + 24), 7)
 
@@ -742,7 +771,7 @@ class MenuTouchArm(unittest.TestCase):
         r.attach_setting_view()
         r.tap(570, 28)
         c.right()
-        self.assertEqual(c.page_indicator(), "2/2")
+        self.assertEqual(c.page_indicator(), "2/3")
         r.tap(490, 28)
         put32(r.u, c.tab + 24, 2)  # Virtual position left on the single physical page.
         r.tap(570, 28)
@@ -795,7 +824,7 @@ class MenuTouchArm(unittest.TestCase):
                 self.assertFalse(c.full_screen)
                 r.u.mem_write(field, old)
         c.left()
-        self.assertEqual(c.page_indicator(), "2/2")
+        self.assertEqual(c.page_indicator(), "3/3")
         c.right()
         self.assertEqual(c.word(c.page + 4), c.root_rows)
         self.assertEqual(c.word(c.page + 8), 4)
@@ -811,10 +840,12 @@ class MenuTouchArm(unittest.TestCase):
                 self.assertEqual(r.cam.page_indicator(), "1/12")
                 r.u.mem_write(OBJECT + 0x1d8, bytes([focus]))
                 r.cam.left()
-                self.assertEqual(r.cam.page_indicator(), "2/2")
+                self.assertEqual(r.cam.page_indicator(), "3/3")
+                r.cam.left()
+                self.assertEqual(r.cam.page_indicator(), "2/3")
                 self.assertEqual(r.cam.word(r.cam.root + 24), 7)
                 self.assertEqual(r.cam.word(r.cam.tab + 8), 1)
-                self.assertEqual((r.cam.word(OBJECT + 0x1f4), r.cam.word(OBJECT + 0x1e8)), (2, 2))
+                self.assertEqual((r.cam.word(OBJECT + 0x1f4), r.cam.word(OBJECT + 0x1e8)), (2, 3))
                 self.assertEqual(r.cam.labels(), ["屏幕校色", "自定义校色", "应用预设", "重置校色", "菜单触控"])
                 self.assertEqual([r.cam.texts[OBJECT+0x9350+i*0x1118+0xb60]
                                   for i in (1, 2, 3)], [""] * 3)
@@ -825,6 +856,8 @@ class MenuTouchArm(unittest.TestCase):
                 r.tap(110, 440)
                 self.assertEqual(r.cam.word(STATE + 24), 2)
                 self.assertEqual(r.keys[-1][0], 0x15010072)
+                r.cam.right()
+                self.assertEqual(r.cam.page_indicator(), "3/3")
                 r.cam.right()
                 self.assertEqual(r.cam.page_indicator(), "1/12")
 
@@ -872,6 +905,68 @@ class MenuTouchArm(unittest.TestCase):
         self.assertEqual(r.calls, [])
         r.tap(490, 30)
         self.assertEqual(r.calls, [(1, r.cam.root, 6)])
+
+    def test_zoom_lever_create_event_filter(self):
+        r = self.r
+        r.install()
+        manager = STATE + 0x3800
+        # 1. Shooting Live View (empty foreground view stack -> not menu, not playback).
+        put32(r.u, manager, 0)
+        # Stock mode (0, 0): both W and T pass through untouched.
+        put32(r.u, BRIDGE + 16, 0)
+        put32(r.u, BRIDGE + 20, 0)
+        self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)
+        self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
+        self.assertEqual(r.created_events[-2:], [(0x15010212, 4), (0x15010202, 4)])
+
+        # 2. W = Disable (1), T = PASM ShootMode (0x150A0B12, bit0=0 -> no release event).
+        put32(r.u, BRIDGE + 16, 1)
+        put32(r.u, BRIDGE + 20, 0x150a0b12)
+        r.created_events.clear()
+        # Non-zoom key passes through.
+        self.assertEqual(r.create_event(0x15010042, 4), 0x55aa0001)
+        self.assertEqual(r.created_events, [(0x15010042, 4)])
+        # W disabled: press, companion, release all return NULL.
+        for ev in (0x15010212, 0x15010214, 0x15010211):
+            self.assertEqual(r.create_event(ev, 4), 0)
+        self.assertEqual(len(r.created_events), 1)
+        # T remapped (normal menu item, bit0=0): press fires ShootMode (+2); companion, dup, and release return NULL.
+        self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
+        self.assertEqual(r.created_events[-1], (0x150a0b12, 4))
+        self.assertEqual(r.create_event(0x15010204, 4), 0)
+        self.assertEqual(r.create_event(0x15010202, 4), 0)
+        self.assertEqual(r.create_event(0x15010201, 4), 0)
+        self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
+        self.assertEqual(r.created_events[-1], (0x150a0b12, 4))
+        self.assertEqual(r.create_event(0x15010201, 4), 0)
+        self.assertEqual(len(r.created_events), 3)
+
+        # 2b. T = AEL Hold (0x150A01C2 | 1, bit0=1 -> paired +1 release event).
+        put32(r.u, BRIDGE + 20, 0x150a01c3)
+        self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
+        self.assertEqual(r.created_events[-1], (0x150a01c2, 4))
+        self.assertEqual(r.create_event(0x15010201, 4), 0x55aa0001)
+        self.assertEqual(r.created_events[-1], (0x150a01c1, 4))
+        self.assertEqual(len(r.created_events), 5)
+
+        # 3. Main Menu active: remapped T press and release are both suppressed.
+        r.attach_setting_view()
+        self.assertEqual(r.create_event(0x15010202, 4), 0)
+        self.assertEqual(r.create_event(0x15010201, 4), 0)
+        self.assertEqual(len(r.created_events), 5)
+
+        # 4. Playback (ViewSinglePb and ViewZoomPb): BOTH disabled W and remapped T auto-passthrough!
+        pb_view = STATE + 0x3900
+        for pb_vt_off in (0xba68a8, 0xc18cf0):
+            put32(r.u, pb_view, VIEW + pb_vt_off)
+            put32(r.u, pb_view + 4, 1)
+            put32(r.u, manager, 1)
+            put32(r.u, manager + 0x20, manager + 0x60)
+            put32(r.u, manager + 0x64, pb_view)
+            self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)
+            self.assertEqual(r.created_events[-1], (0x15010212, 4))
+            self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
+            self.assertEqual(r.created_events[-1], (0x15010202, 4))
 
 
 if __name__ == "__main__":

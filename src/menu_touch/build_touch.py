@@ -15,8 +15,8 @@ OUT = HERE / "build"
 sys.path.insert(0, str(HERE.parent))
 from arm_toolchain import arm_tool
 
-ENTRY_NAMES = ("prepare", "press", "release")
-BIND_NAMES = ("state_slot", "resume_press", "resume_release")
+ENTRY_NAMES = ("prepare", "press", "release", "create_event")
+BIND_NAMES = ("state_slot", "resume_press", "resume_release", "resume_create_event")
 LINK = """SECTIONS {
     .text 0 : { *(.text*) *(.rodata*) }
     .other : { *(.data*) *(.bss*) *(COMMON) *(.got*) }
@@ -64,7 +64,7 @@ def build():
         if any(offset % 4 or image[offset:offset + 4] != bytes(4) for offset in slots.values()):
             raise ValueError("invalid binding slot")
         manifest = {
-            "abi": 1,
+            "abi": 2,
             "bytes": len(image),
             "sha256": hashlib.sha256(image).hexdigest(),
             "entries_thumb": entries,
@@ -73,9 +73,9 @@ def build():
         }
         if args.framed or args.out is not None:
             tbody = struct.pack(
-                "<6I",
-                entries["prepare"], entries["press"], entries["release"],
-                slots["state_slot"], slots["resume_press"], slots["resume_release"],
+                "<8I",
+                entries["prepare"], entries["press"], entries["release"], entries["create_event"],
+                slots["state_slot"], slots["resume_press"], slots["resume_release"], slots["resume_create_event"],
             ) + image
             framed = struct.pack("<4sIII", b"ZVMT", manifest["abi"], len(tbody), zlib.crc32(tbody)) + tbody
             target = args.out if args.out is not None else (OUT / "zvc_menu_touch.zvmt.bin")

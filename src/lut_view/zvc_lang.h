@@ -41,6 +41,12 @@ enum {
     ZVC_TXT_LCD_PRESET_STORED,
     ZVC_TXT_MENU_TOUCH,
     ZVC_TXT_DISPLAY_PAGE,
+    ZVC_TXT_ZOOM_PAGE,
+    ZVC_TXT_ZOOM_W,
+    ZVC_TXT_ZOOM_T,
+    ZVC_TXT_ZOOM_STOCK,
+    ZVC_TXT_ZOOM_DISABLE,
+    ZVC_TXT_ZOOM_STILL_MOVIE,
     ZVC_TXT_COUNT
 };
 
@@ -59,7 +65,7 @@ enum {
     X(CANCEL, "取消", "取消", "Cancel") \
     X(MENU_MANAGE, "管理机内滤镜包", "管理機內濾鏡包", "Manage LUT Packs") \
     X(IMPORT_ALL, "全部导入 (%u个)", "全部匯入 (%u個)", "Import All (%u)") \
-    X(DELETE_PACK, "删除机内滤镜包...", "刪除機內濾鏡包...", "Delete LUT Pack...") \
+    X(DELETE_PACK, "删除机内滤镜包", "刪除機內濾鏡包", "Delete LUT Pack") \
     X(CONFIRM_DELETE, "确认删除", "確認刪除", "Confirm Delete") \
     X(STORAGE_FULL, "机内已满18个包，请先删除旧包", "機內已滿18個包，請先刪除舊包", "18 packs full; delete one first") \
     X(IMPORTED, "已导入 %u 个滤镜包", "已匯入 %u 個濾鏡包", "Imported %u pack(s)") \
@@ -98,7 +104,13 @@ enum {
     X(LCD_BLUE, "蓝增益", "藍增益", "Blue Gain") \
     X(LCD_PRESET_STORED, "已应用到", "已套用至", "Applied: ") \
     X(MENU_TOUCH, "菜单触控", "選單觸控", "Menu Touch") \
-    X(DISPLAY_PAGE, "屏幕校色与触控", "螢幕校色與觸控", "Display & Touch")
+    X(DISPLAY_PAGE, "屏幕校色与触控", "螢幕校色與觸控", "Display & Touch") \
+    X(ZOOM_PAGE, "变焦拨杆", "變焦撥桿", "Zoom Lever") \
+    X(ZOOM_W, "变焦拨杆 W", "變焦撥桿 W", "Zoom Lever W") \
+    X(ZOOM_T, "变焦拨杆 T", "變焦撥桿 T", "Zoom Lever T") \
+    X(ZOOM_STOCK, "原厂变焦", "原廠變焦", "Stock Zoom") \
+    X(ZOOM_DISABLE, "禁用(仅拍摄)", "禁用(僅拍攝)", "Disable (Shoot)") \
+    X(ZOOM_STILL_MOVIE, "照片/视频/S&Q", "相片/影片/S&Q", "Still/Movie/S&Q")
 
 static inline const char *zvc_lang_pick(int mode, const char *zh_cn,
                                         const char *zh_tw, const char *en)

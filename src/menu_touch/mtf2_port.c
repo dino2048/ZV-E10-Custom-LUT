@@ -122,6 +122,7 @@ struct mt_full_state {
     uint32_t view4_base;
     uint32_t reserved_menu; /* Preserve state layout. Never retain a widget address. */
     uint32_t press_mouse, press_fn;
+    uint32_t zoom_bridge, zoom_w_down, zoom_t_down;
     struct mt_full_event events[MT_EVENT_CAP];
 };
 
@@ -130,6 +131,7 @@ _Static_assert(sizeof(struct mt_full_state) <= 768, "touch host state budget");
 extern void *zvt_bound_state(void);
 extern uint32_t zvt_stock_press(void *, void *);
 extern uint32_t zvt_stock_release(void *, void *);
+extern void *zvt_stock_create_event(void *, uint32_t, uint8_t);
 
 static inline uint32_t mt_original_release(void *a, void *b) { return zvt_stock_release(a, b); }
 static inline uint32_t mt_original_press(void *a, void *b) { return zvt_stock_press(a, b); }
@@ -592,21 +594,25 @@ static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) 
         *(volatile uint32_t *)(menu + 0x1f8u) = row_sel - 1u;
     }
 
-    /* The custom header advertises two positions on a single row owner.
+    /* The custom header advertises virtual top-level pages on a single row owner.
      * Navigate through the same key path so the destination rows are built. */
-    if (tab_sel == 7u && pages == 1u && rd32(menu, 0x1e8u) == 2u) {
+    unsigned vpages = rd32(menu, 0x1e8u);
+    if (tab_sel == 7u && pages == 1u && vpages >= 2u && vpages <= 3u) {
         unsigned current = rd32(menu, 0x1f4u);
-        for (unsigned p = 1; p <= 2; ++p) {
+        for (unsigned p = 1; p <= vpages; ++p) {
             if (!is_hit(menu + 0x166b4u + (p - 1) * 0x220u, &pt))
                 continue;
-            if (p != current && current >= 1 && current <= 2) {
+            if (p != current && current >= 1 && current <= vpages) {
                 wr8(menu, 0x1d8u, 0);
-                push_key_click(s, p == 2 ? MT_EVT_KEY_RIGHT : MT_EVT_KEY_LEFT);
+                uint32_t key = p > current ? MT_EVT_KEY_RIGHT : MT_EVT_KEY_LEFT;
+                unsigned steps = p > current ? p - current : current - p;
+                while (steps--)
+                    push_key_click(s, key);
             }
             record_event(s, MT_ACT_PAGE, p, x, y, tab_sel, current, row_sel);
             return;
         }
-        pages = 0; /* Both virtual dots have already been tested. */
+        pages = 0; /* All virtual dots have already been tested. */
     }
     for (unsigned p = 0; p < pages; p++) {
         if (is_hit(menu + 0x166b4u + p * 0x220u, &pt)) {
@@ -1015,8 +1021,59 @@ int zvt_prepare(ZvtState *raw_state, const ZvtHost *host, const char *config, ui
     s->caution_base = bases[1];
     s->press_view = 0;
     s->view4_base = 0u;
+    s->zoom_bridge = bases[3];
+    s->zoom_w_down = 0u;
+    s->zoom_t_down = 0u;
     return 1;
 }
 
 uint32_t zvt_press(void *system, void *message) { return mt_full_press(system, message); }
 uint32_t zvt_release(void *system, void *message) { return mt_full_release(system, message); }
+
+void *zvt_create_event(void *self, uint32_t ev_id, uint8_t flag)
+{
+    uint32_t base = ev_id & 0xfffffff0u;
+    if (base != 0x15010210u && base != 0x15010200u)
+        return zvt_stock_create_event(self, ev_id, flag);
+
+    volatile struct mt_full_state *s = get_state();
+    if (!s || s->magic != MT_FULL_MAGIC || s->version != MT_FULL_VERSION || !s->zoom_bridge)
+        return zvt_stock_create_event(self, ev_id, flag);
+
+    int is_w = (base == 0x15010210u);
+    const volatile ZvtBridge *br = (const volatile ZvtBridge *)(uintptr_t)s->zoom_bridge;
+    uint32_t action = is_w ? br->zoom_w_ev : br->zoom_t_ev;
+    if (action == ZVT_ZOOM_STOCK)
+        return zvt_stock_create_event(self, ev_id, flag);
+
+    uint32_t low = ev_id & 0xfu;
+    volatile uint32_t *fired = is_w ? &s->zoom_w_down : &s->zoom_t_down;
+    if (low == 1u) {
+        uint32_t prev = *fired;
+        *fired = 0u;
+        /* Only emit paired (+1) release for entries marked with bit 0 (t_c4 ev_release != 0x150A0000). */
+        if (prev & 1u)
+            return zvt_stock_create_event(self, (prev & 0xfffffff0u) | 1u, flag);
+    }
+
+    uint32_t top = foreground_view(s);
+    if (top) {
+        uint32_t vt = rd32(top, 0u);
+        if (vt == s->view_base + MT_OFFSET_VTV_SINGLE_PB ||
+            vt == s->view_base + MT_OFFSET_VTV_ZOOM_PB)
+            return zvt_stock_create_event(self, ev_id, flag);
+    }
+
+    if (action == ZVT_ZOOM_DISABLE || low != 2u)
+        return (void *)0;
+
+    if (is_menu_active(s, top))
+        return (void *)0;
+    if (((int (*)(void))(s->view_base + MT_OFFSET_FN_EXISTENCE))())
+        return (void *)0;
+
+    if (*fired)
+        return (void *)0;
+    *fired = action;
+    return zvt_stock_create_event(self, action & ~1u, flag);
+}

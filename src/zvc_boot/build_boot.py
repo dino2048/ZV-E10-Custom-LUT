@@ -244,9 +244,10 @@ def main():
     strip_extra = ["--remove-section=.comment", "--remove-section=.ARM.attributes"] if args.lcd_ui_icons else []
     run([arm_tool("objcopy"), "--strip-unneeded", *strip_extra, preload_so])
     preload_data = preload_so.read_bytes()
-    if len(preload_data) > 65536:
-        raise SystemExit(f"libzvc_preload.so exceeds the 64 KiB fast upload limit ({len(preload_data)} B)")
-    print(f"libzvc_preload.so headroom: {65536 - len(preload_data)} B below 65536 B cap")
+    preload_limit = 131072
+    if len(preload_data) > preload_limit:
+        raise SystemExit(f"libzvc_preload.so exceeds the {preload_limit // 1024} KiB upload limit ({len(preload_data)} B)")
+    print(f"libzvc_preload.so headroom: {preload_limit - len(preload_data)} B below {preload_limit} B cap")
 
     cfg = f"""#pragma once
 #include <stdint.h>
@@ -345,10 +346,11 @@ def main():
         tg_syms = nm_syms(tg_elf)
         run([arm_tool("objcopy"), "-O", "binary", "-j", ".text", tg_elf, tg_bin])
         tg_data = tg_bin.read_bytes()
-        if not 0 < len(tg_data) <= 128:
+        if not 0 < len(tg_data) <= 256:
             raise SystemExit("Touch gates exceed the reserved cave")
         cfg += f"#define TOUCH_BRIDGE_SO {preload_syms['zvc_touch_bridge']:#x}u\n"
-        for name in ("gate_press", "gate_release", "bridge_ptr", "resume_press", "resume_release"):
+        for name in ("gate_press", "gate_release", "gate_create_event",
+                     "bridge_ptr", "resume_press", "resume_release", "resume_create_event"):
             cfg += f"#define TOUCH_{name.upper()} {tg_syms['zvt_' + name] & ~1:#x}u\n"
         tg_bytes = ", ".join(hex(byte) for byte in tg_data)
         cfg += f"static const uint8_t touch_gates[] = {{ {tg_bytes} }};\n"

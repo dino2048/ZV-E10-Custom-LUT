@@ -469,8 +469,8 @@ typedef struct {
 #endif
 #ifdef TOUCH_BRIDGE_SO
 #include "../menu_touch/menu_touch.h"
-#define TOUCH_UNDO_COUNT 4
-#define TOUCH_UNDO_BYTES (sizeof(touch_gates) + sizeof(ZvtBridge) + 24)
+#define TOUCH_UNDO_COUNT 5
+#define TOUCH_UNDO_BYTES (sizeof(touch_gates) + sizeof(ZvtBridge) + 36)
 #else
 #define TOUCH_UNDO_COUNT 0
 #define TOUCH_UNDO_BYTES 0
@@ -634,9 +634,9 @@ static int prepare_ui_files(void)
                    20, ZVI_RUNTIME_MAGIC, ZVI_RUNTIME_ABI);
 #endif
 #ifdef TOUCH_BRIDGE_SO
-    _Static_assert(40 + ZVT_LIMIT <= sizeof(image), "touch scratch size");
-    check_optional(&touch_file, ZVC_SETTINGS "/zvc_menu_touch.bin", 40 + ZVT_LIMIT,
-                   44, ZVT_MAGIC, ZVT_ABI);
+    _Static_assert(sizeof(ZvtImageHeader) + ZVT_LIMIT <= sizeof(image), "touch scratch size");
+    check_optional(&touch_file, ZVC_SETTINGS "/zvc_menu_touch.bin", sizeof(ZvtImageHeader) + ZVT_LIMIT,
+                   (int)sizeof(ZvtImageHeader) + 4, ZVT_MAGIC, ZVT_ABI);
 #endif
     return 0;
 }
@@ -738,8 +738,15 @@ static int gate_sites(long fd, u32 view, u32 libobj)
 
 static int install_jump(long fd, u32 physical, u32 target, u32 len)
 {
-    u8 instruction[16] = {0xdf, 0xf8, 0, 0xf0, 0,0,0,0, 0,0xbf, 0,0xbf, 0,0xbf, 0,0xbf};
-    put32(instruction + 4, target | 1u);
+    u8 instruction[16] = {0,0xbf, 0,0xbf, 0,0xbf, 0,0xbf, 0,0xbf, 0,0xbf, 0,0xbf, 0,0xbf};
+    u32 off = (physical & 2u) ? 2u : 0u;
+    if (off + 8u > len)
+        return -22;
+    instruction[off + 0] = 0xdf;
+    instruction[off + 1] = 0xf8;
+    instruction[off + 2] = 0x00;
+    instruction[off + 3] = 0xf0;
+    put32(instruction + off + 4, target | 1u);
     return journal_write(fd, physical, instruction, len);
 }
 
@@ -831,6 +838,7 @@ static int install_menu_touch_gates(long fd, u32 libobj, u32 lv_base, u32 preloa
                    "touch gates must stay within the native cave");
     static const u8 press[] = {0x2d,0xe9,0xf0,0x47,0x88,0xb0,0x4f,0xf0,0x14,0x09,0x01,0x22};
     static const u8 release[] = {0x2d,0xe9,0xf0,0x47,0x88,0xb0,0x4f,0xf0,0x14,0x08,0x01,0x22};
+    static const u8 create_ev[] = {0xf8,0xb5,0x10,0x20,0x00,0xaf,0x0e,0x46,0x15,0x46};
     static const u8 zero_cave[sizeof(touch_gates)];
     static const ZvtBridge empty;
     u32 cave = lv_base + ZVT_CAVE_OFFSET;
@@ -838,6 +846,7 @@ static int install_menu_touch_gates(long fd, u32 libobj, u32 lv_base, u32 preloa
     u8 cur[sizeof(touch_gates)];
     if (mem_rd(fd, libobj + ZVT_PRESS, cur, sizeof(press)) || !memeq(cur, press, sizeof(press)) ||
         mem_rd(fd, libobj + ZVT_RELEASE, cur, sizeof(release)) || !memeq(cur, release, sizeof(release)) ||
+        mem_rd(fd, libobj + ZVT_CREATE_EVENT, cur, sizeof(create_ev)) || !memeq(cur, create_ev, sizeof(create_ev)) ||
         mem_rd(fd, cave, cur, sizeof(touch_gates)) || !memeq(cur, zero_cave, sizeof(touch_gates)) ||
         mem_rd(fd, bridge, cur, sizeof(empty)) || !memeq(cur, (const u8 *)&empty, sizeof(empty))) {
         log_s("menu touch gate unavailable\n");
@@ -849,12 +858,14 @@ static int install_menu_touch_gates(long fd, u32 libobj, u32 lv_base, u32 preloa
     put32(code + TOUCH_BRIDGE_PTR, bridge);
     put32(code + TOUCH_RESUME_PRESS, libobj + ZVT_PRESS + ZVT_PROLOGUE + 1u);
     put32(code + TOUCH_RESUME_RELEASE, libobj + ZVT_RELEASE + ZVT_PROLOGUE + 1u);
+    put32(code + TOUCH_RESUME_CREATE_EVENT, libobj + ZVT_CREATE_EVENT + ZVT_CREATE_EVENT_PROLOGUE + 1u);
     u32 mark = undo_count;
-    ZvtBridge binding = {0, 0, ZVT_BRIDGE_READY};
+    ZvtBridge binding = {0, 0, 0, ZVT_BRIDGE_READY, 0, 0};
     if (journal_write(fd, cave, code, sizeof(code)) ||
         journal_write(fd, bridge, (const u8 *)&binding, sizeof(binding)) ||
         install_jump(fd, libobj + ZVT_PRESS, cave + TOUCH_GATE_PRESS, sizeof(press)) ||
-        install_jump(fd, libobj + ZVT_RELEASE, cave + TOUCH_GATE_RELEASE, sizeof(release))) {
+        install_jump(fd, libobj + ZVT_RELEASE, cave + TOUCH_GATE_RELEASE, sizeof(release)) ||
+        install_jump(fd, libobj + ZVT_CREATE_EVENT, cave + TOUCH_GATE_CREATE_EVENT, sizeof(create_ev))) {
         log_s("menu touch gate write failed\n");
         return rollback_to(fd, mark) ? -5 : 0;
     }

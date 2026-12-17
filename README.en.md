@@ -41,6 +41,8 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
   Independently implemented hardware 3×3 matrix + 3×33 curve calibration (Q27 fixed-point) affecting **the rear LCD only** (never alters still JPG/RAW or recorded video). Includes **4 practical ZV-E10 presets** (Stock / Clean Neutral / Warm Vivid / Outdoor Contrast), stores independent profiles for all 6 brightness levels (`-2 / -1 / 0 / +1 / +2 / Sunny Weather`), reuses Sony's native transparent View 32 UI with stock-style custom icons, previews backlight live while switching levels, and auto-tracks brightness from boot. Uses the standard 8-parameter (`TMP/TNT/SAT/CON/GAM/R/G/B`) `-30..+30` convention so community-shared calibration settings can be applied directly.
 - **👆 Native menu, Fn & playback full touch**  
   Adds touch control to Sony's native main menu (tabs 1–7, page dots, native swipe paging across all tabs, row select/enter with physical key sync, popups including custom switches), instant-on-boot Fn 12-tile touch, and **single-finger playback swipe** (automatically skipped while zoomed), with an independent toggle under the 7th tab's `Display & Touch` page.
+- **🎚️ Zoom lever anti-misoperation & custom shortcuts**  
+  Adds Page 3 (`Zoom Lever`) under the 7th tab so W and T can each be set independently to Stock Zoom, Disabled during shooting (zoom still works automatically in playback), or any of 58 native shortcuts (such as Shoot Mode P/A/S/M, Creative Style / Custom LUT, White Balance, ISO, Silent Shooting, Grid Line, and Focus Magnifier). Leaves your existing custom buttons untouched and automatically matches the camera's menu language.
 - **🛠️ Built-in PC training pipeline**  
   Fit your own `.cube`, `.dcp`, or 16-bit sRGB TIFF grades into `.zvelook` packs with the bundled 4-pipeline calibration CLI ([Training guide](training/README.en.md)).
 - **🛡️ Zero firmware flashing · Auto-disable · Reversible**  
@@ -59,13 +61,14 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 | `lut_view.bin` | Adjustment UI: provides the look selector, live preview, and seven per-look sliders |
 | `zvc_lcd_ui.bin` | LCD UI module: View 32 2-page 8-axis calibration renderer and live backlight preview |
 | `zvc_lcd_icons.bin` | Icon module: 6-level View 32 calibration icons + 1:1 stock-sized dynamic Custom LUT short-code icons (including `OFF`) |
-| `zvc_menu_touch.bin` | Menu touch module: native tabs 1–7, popups, Fn 12-tile, and playback swipe touch |
+| `zvc_menu_touch.bin` | Menu touch & zoom lever module: native tabs 1–7, popups, Fn 12-tile, playback swipe touch, and W/T zoom lever disable & shortcut remapping |
 | `zve10_looks.bin` | Look bundle: stores the 18 default looks included on first install |
 
 </details>
 
 ## 🆕 Recent updates
 
+- **`v0.4.7`**: Added Page 3 (`Zoom Lever`) under the 7th tab so W and T can each be set to Stock Zoom, Disabled during shooting (playback zoom still works automatically), or any of 58 native shortcuts without affecting your existing custom buttons; also refined the list layout in `Manage LUT Packs` and `Zoom Lever` with a unified right-side active dot and wider labels so long names stay readable. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
 - **`v0.4.6`**: Fixed a touch popup confirmation index bug that could invert or mis-select toggle options when tapping the active item, and improved custom LCD calibration refresh reliability across switch toggles, editor exit/cancel recovery, and in-editor brightness level switching. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
 - **`v0.4.5`**: Fixed custom LCD calibration not automatically reapplying after automatic display sleep and shutter wake, and improved LCD calibration toggle reliability. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
 - **`v0.4.4`**: Fixed an occasional reboot during automatic display sleep after using the Custom LUT or LCD calibration menu. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
