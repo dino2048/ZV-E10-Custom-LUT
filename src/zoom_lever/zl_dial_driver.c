@@ -375,6 +375,56 @@ static void run_tick(ZvlDialDriver *drv, uint64_t at_ms, ZvlDialStepResult *out)
     advance(drv, at_ms, out);
 }
 
+#define MIN_COMPOSITE_MS 10u
+#define NOMINAL_STEP_MS  33u
+#define MAX_STEP_MS      46u
+
+/* Only merge callbacks without new input. The unconsumed interval remains
+ * in motion_at_ms. A real release still snaps to the last successful blit. */
+static bool pace_display(ZvlDialDriver *drv, uint64_t now_ms, bool had_event)
+{
+    ZvlDial *d = &drv->dial;
+    if (!drv->pace_frames || had_event || d->phase != ZVL_DIAL_SELECTING ||
+        !d->last_submit_ms || (!d->moving && !d->snapping)) {
+        drv->motion_carry_ms = 0;
+        return false;
+    }
+    if (now_ms >= d->last_submit_ms && now_ms - d->last_submit_ms < MIN_COMPOSITE_MS)
+        return true;
+    /* Snap easing already has its own clock and a real-time deadline. */
+    if (!d->moving || !d->presented[0].at_ms || now_ms <= d->motion_at_ms)
+        return false;
+
+    /* Bias the step toward one 30 Hz period, never borrow future time.
+     * Retain at most one period of debt so a stall can't cause a long chase. */
+    uint64_t dt = now_ms - d->motion_at_ms;
+    uint32_t available = (dt > MAX_STEP_MS + NOMINAL_STEP_MS ?
+                          MAX_STEP_MS + NOMINAL_STEP_MS : (uint32_t)dt) + drv->motion_carry_ms;
+    uint32_t step = (available + 2u * NOMINAL_STEP_MS + 1u) / 3u;
+    if (step > available) step = available;
+    if (step > MAX_STEP_MS) step = MAX_STEP_MS;
+    uint32_t carry = available - step;
+    drv->motion_carry_ms = (uint8_t)(carry > NOMINAL_STEP_MS ? NOMINAL_STEP_MS : carry);
+    d->motion_at_ms = now_ms - step;
+    return false;
+}
+
+/* Each call to driver_step may tick several queued events before the display
+ * tick. Share a single motion budget across them, including a delayed release. */
+static void frame_tick(ZvlDialDriver *drv, uint64_t at_ms, ZvlDialStepResult *out,
+                       uint32_t *used_ms)
+{
+    ZvlDial *dial = &drv->dial;
+    if (drv->pace_frames && dial->moving && at_ms > dial->motion_at_ms) {
+        uint32_t cap = dial->presented[0].at_ms ? MAX_STEP_MS : 16u;
+        uint32_t left = *used_ms < cap ? cap - *used_ms : 0u;
+        if (at_ms - dial->motion_at_ms > left)
+            dial->motion_at_ms = at_ms - left;
+        *used_ms += (uint32_t)(at_ms - dial->motion_at_ms);
+    }
+    run_tick(drv, at_ms, out);
+}
+
 static void begin_rocker(ZvlDialDriver *drv, int direction, uint64_t at_ms)
 {
     if (drv->dial.phase == ZVL_DIAL_APPLYING) {
@@ -458,12 +508,15 @@ void zvl_dial_driver_step(ZvlDialDriver *drv, const ZvlDialEnv *env,
     }
 
     ZvlDialEvent ev;
+    uint32_t used_ms = 0;
+    bool had_event = false;
     bool release_last = false;
     while (queue && zvl_dial_queue_pop(queue, &ev)) {
         if (!available || category_changed || input_lost) continue;
+        had_event = true;
         uint64_t at_ms = ev.at_ms < drv->last_ms ? drv->last_ms : ev.at_ms;
         if (at_ms > now_ms) at_ms = now_ms;
-        run_tick(drv, at_ms, out);
+        frame_tick(drv, at_ms, out, &used_ms);
         handle_event(drv, &ev, at_ms, out);
         drv->last_ms = at_ms;
         release_last = ev.kind == ZVL_DIAL_EV_W_RELEASE || ev.kind == ZVL_DIAL_EV_T_RELEASE;
@@ -480,7 +533,9 @@ void zvl_dial_driver_step(ZvlDialDriver *drv, const ZvlDialEnv *env,
 
     bool ready = false;
     if (available) {
-        run_tick(drv, now_ms, out);
+        out->coalesced = pace_display(drv, now_ms, had_event);
+        if (!out->coalesced || !drv->dial.moving)
+            frame_tick(drv, now_ms, out, &used_ms);
         if (drv->waiting_direction && drv->dial.phase != ZVL_DIAL_APPLYING)
             begin_rocker(drv, drv->waiting_direction, now_ms);
         if (drv->dial.phase == ZVL_DIAL_APPLYING) {

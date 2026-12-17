@@ -99,6 +99,7 @@ typedef struct {
     /* Lazily mmap'd 272x288 RGBA4444 tile + shadow diff buffer */
     uint16_t *tile_buf;
     uint16_t *shadow_buf;
+    ZvlDialCache cache;
     uint32_t  trace_lines;
 
     /* Embedded aligned Sony widget storage (no malloc/calloc needed) */

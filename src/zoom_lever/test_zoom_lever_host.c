@@ -864,8 +864,135 @@ static void render_samples(const char *out_dir)
     printf("[PASS] rendered 4 RGBA4444 dial preview tiles to %s\n", out_dir);
 }
 
+static int fail_lock, fail_unlock;
+static int mock_lock(void *bmp, int plane, void **out)
+{
+    assert(plane == -1);
+    *out = bmp;
+    return fail_lock;
+}
+static int mock_unlock(void *bmp) { (void)bmp; return fail_unlock; }
+
+static void test_cached_render(void)
+{
+    enum { N = ZVL_TILE_H * ZVL_TILE_W, PITCH = ZVL_SCREEN_W + 8 };
+    static uint16_t base[N], tile[N], shadow[N], full[N], screen[ZVL_SCREEN_H][PITCH];
+    ZvlCanvas cv = { .canvas_ready = true, .shadow_valid = true, .shadow_buf = shadow,
+        .bmp_obj = screen, .bmp_pitch = PITCH * 2, .grm_lock_bits = mock_lock,
+        .grm_unlock_bits = mock_unlock, .cache.base = base };
+    ZvlDial d = { .moving = true };
+    zvl_dial_prepare(&cv.cache, tile);
+    assert(zvl_canvas_blit_tile(&cv, tile));
+    for (int i = 0; i < 720; ++i) {
+        d.position_mdeg = (i < 360 ? i : 719 - i) * 1000;
+        d.candidate = ((d.position_mdeg + 22500) / 45000) % 8;
+        d.writable = i % 7 ? 255 : 5;
+        d.actual = i / 90;
+        d.phase = i % 53 ? ZVL_DIAL_SELECTING : ZVL_DIAL_REJECTED;
+        ZvlDialLayout layout;
+        assert(zvl_dial_layout(&d, 0, ZVL_SCREEN_W, ZVL_SCREEN_H, &layout));
+        assert(zvl_dial_render_tile(&d, &layout, full));
+        if (i == 700) cv.cache.base = NULL;
+        assert(zvl_dial_render_cached(&d, &layout, tile, &cv.cache));
+        assert(!memcmp(tile, full, sizeof(full)));
+        fail_lock = i == 0 || i == 201;
+        fail_unlock = i == 401;
+        bool ok = zvl_canvas_blit_tile(&cv, tile);
+        assert(ok == !(fail_lock || fail_unlock));
+        if (!ok) continue;
+        for (int y = 0; y < ZVL_TILE_H; ++y)
+            assert(!memcmp(screen[y + ZVL_TILE_Y] + ZVL_TILE_X, full + y * ZVL_TILE_W,
+                           ZVL_TILE_W * sizeof(uint16_t)));
+    }
+    puts("[PASS] 720 frames: cached vs full, reverse, lock recovery and fallback");
+}
+
+static void test_frame_pacing(void)
+{
+    MockCam m; ZvlDialDriver drv; ZvlDialEventQueue q;
+    init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, ZVL_EXP_RAW_P, 0);
+    drv.pace_frames = true;
+    step_at(&m, &drv, &q, 100);
+    zvl_dial_queue_rocker(&q, 1, true, 200);
+    step_at(&m, &drv, &q, 310);
+    assert(drv.dial.position_mdeg == 16 * 90);
+    zvl_dial_note_presented(&drv.dial, drv.dial.position_mdeg, 315);
+    step_at(&m, &drv, &q, 430);
+    assert(drv.dial.position_mdeg == 62 * 90);
+    zvl_dial_note_presented(&drv.dial, drv.dial.position_mdeg, 434);
+    assert(step_at(&m, &drv, &q, 436).coalesced);
+    assert(step_at(&m, &drv, &q, 441).coalesced);
+    assert(drv.dial.position_mdeg == 62 * 90 && drv.dial.motion_at_ms == 430);
+    step_at(&m, &drv, &q, 463);
+    assert(drv.dial.position_mdeg == 106 * 90);
+    zvl_dial_note_presented(&drv.dial, drv.dial.position_mdeg, 467);
+    zvl_dial_queue_rocker(&q, 1, false, 700);
+    step_at(&m, &drv, &q, 720);
+    assert(drv.dial.candidate == ZVL_DIAL_P && drv.dial.confirm_at_ms == 1300);
+    /* The UI was stalled for the entire press. No held frame was visible. */
+    init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, ZVL_EXP_RAW_P, 0);
+    drv.pace_frames = true;
+    step_at(&m, &drv, &q, 100);
+    zvl_dial_queue_rocker(&q, 1, true, 200);
+    zvl_dial_queue_rocker(&q, 1, false, 520);
+    step_at(&m, &drv, &q, 530);
+    assert(drv.dial.rotation_from_mdeg == 16 * 90);
+    assert(drv.dial.candidate == ZVL_DIAL_P && drv.dial.confirm_at_ms == 1120);
+    zvl_dial_note_presented(&drv.dial, zvl_dial_rotation(&drv.dial, 530), 530);
+    step_at(&m, &drv, &q, 1121);
+    assert(!m.apply_raw_calls && !m.apply_pp_calls);
+    puts("[PASS] delayed start, slow frame, normal cadence and release deadline");
+}
+
+static void test_burst_input(void)
+{
+    MockCam m; ZvlDialDriver drv; ZvlDialEventQueue q;
+    for (int dir = -1; dir <= 1; dir += 2) {
+        for (int speed = 0; speed < ZVL_SPEED_COUNT; ++speed) {
+            const int rates[] = {90, 120, 60};
+            int rate = rates[speed];
+            init_mock(&m, &drv, &q, ZVL_DIAL_CATEGORY_STILL, ZVL_EXP_RAW_P, 0);
+            drv.pace_frames = true;
+            drv.dial.rotation_speed = speed;
+            step_at(&m, &drv, &q, 100);
+            zvl_dial_queue_rocker(&q, dir, true, 200);
+            step_at(&m, &drv, &q, 200);
+            zvl_dial_note_presented(&drv.dial, 0, 205);
+            uint64_t now = 200;
+            for (int i = 0; i < 20; ++i) {
+                now += 45;
+                assert(!step_at(&m, &drv, &q, now).coalesced);
+                assert(drv.dial.position_mdeg == dir * rate * (i * 67 + 37));
+                zvl_dial_note_presented(&drv.dial, drv.dial.position_mdeg, now + 5);
+                now += 22;
+                assert(!step_at(&m, &drv, &q, now).coalesced);
+                assert(drv.dial.position_mdeg == dir * rate * (i + 1) * 67);
+                zvl_dial_note_presented(&drv.dial, drv.dial.position_mdeg, now + 5);
+            }
+            assert(step_at(&m, &drv, &q, now + 7).coalesced);
+            int32_t shown = drv.dial.position_mdeg;
+            zvl_dial_queue_rocker(&q, dir, false, now + 8);
+            assert(!step_at(&m, &drv, &q, now + 9).coalesced);
+            assert(drv.dial.rotation_from_mdeg == shown && drv.dial.confirm_at_ms == now + 608);
+            zvl_dial_note_presented(&drv.dial, shown, now + 10);
+            assert(step_at(&m, &drv, &q, now + 12).coalesced);
+            zvl_dial_queue_rocker(&q, -dir, true, now + 13);
+            assert(!step_at(&m, &drv, &q, now + 14).coalesced);
+            assert(drv.dial.repeat_direction == -dir && !drv.motion_carry_ms);
+            zvl_dial_note_presented(&drv.dial, drv.dial.position_mdeg, now + 15);
+            zvl_dial_queue_push(&q, ZVL_DIAL_EV_CANCEL, now + 16);
+            assert(!step_at(&m, &drv, &q, now + 17).visible);
+            assert(!m.apply_raw_calls && !m.apply_pp_calls);
+        }
+    }
+    puts("[PASS] alternating cadence, three rates, reverse, release and cancel inside bursts");
+}
+
 int main(int argc, char **argv)
 {
+    test_cached_render();
+    test_frame_pacing();
+    test_burst_input();
     test_accidental_bump_snaps_back();
     test_hold_over_half_commits_after_600ms();
     test_rotation_speeds();

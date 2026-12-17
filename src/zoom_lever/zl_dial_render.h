@@ -15,6 +15,17 @@
 #define ZVL_TILE_W   272
 #define ZVL_TILE_H   288
 
+/* Each bit covers a 16x16 block. Keep old and new bounds until blit succeeds. */
+typedef struct {
+    uint16_t *base;
+    uint32_t previous[ZVL_TILE_H / 16];
+    uint32_t dirty[ZVL_TILE_H / 16];
+} ZvlDialCache;
+
+void zvl_dial_prepare(ZvlDialCache *cache, uint16_t *tile);
+bool zvl_dial_render_cached(const ZvlDial *dial, const ZvlDialLayout *layout,
+                            uint16_t *tile, ZvlDialCache *cache);
+
 /* Render the current dial frame into a 272x288 RGBA4444 tile buffer
  * (origin at screen (ZVL_TILE_X, ZVL_TILE_Y)).
  * Pixel format: (R4 << 12) | (G4 << 8) | (B4 << 4) | A4 (matches Sony fmt=7).

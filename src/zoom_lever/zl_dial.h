@@ -122,6 +122,7 @@ typedef struct {
     uint64_t       phase_at_ms;
     uint64_t       animated_at_ms;
     uint64_t       motion_at_ms;
+    uint64_t       last_submit_ms;
     uint32_t       animation_ms;
     int32_t        position_mdeg;
     int32_t        rotation_from_mdeg;

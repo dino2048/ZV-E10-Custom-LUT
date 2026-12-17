@@ -45,7 +45,7 @@
     },
     "zoom-probe-203": {
       "generation": "e572995b5e1e57f31d047cd0",
-      "manifest_sha256": "c763d3d43d00defab81e8a7f34c7f3372d62be3394477ad77cd2bfb077974db4",
+      "manifest_sha256": "d474dc95a36a5f421bdb654941b166b0548add861f451716897760cd73275947",
       "files": {
         "zvc_fl4.ko": {
           "bytes": 19572,
@@ -84,15 +84,15 @@
           "sha256": "7ee6054460fa69b34df77dc66046c0add70c8459fa940198d1c4c6c8cc69e065"
         },
         "zvc_zoom_lever.bin": {
-          "bytes": 27456,
-          "sha256": "53fb971a904114962fc94ac1b951b758072951a8c103774779496b56821998db"
+          "bytes": 28368,
+          "sha256": "df231237cac629e7f537969547de7228e942fe90f4c3b0dabb6370f865a6196d"
         }
       },
       "target_firmware": "2.03"
     },
     "zoom-passthrough-203": {
       "generation": "e572995b5e1e57f31d047cd0",
-      "manifest_sha256": "3824e33582b55ee1250ece241824c5c6f13539d72c83f20e3f5b6149cd93ce7a",
+      "manifest_sha256": "0901b0fc5c3d1903df22cbe1df4289db9da1597593f5736d353df495a20b7b9f",
       "files": {
         "zvc_fl4.ko": {
           "bytes": 19572,
@@ -131,15 +131,15 @@
           "sha256": "7ee6054460fa69b34df77dc66046c0add70c8459fa940198d1c4c6c8cc69e065"
         },
         "zvc_zoom_lever.bin": {
-          "bytes": 26046,
-          "sha256": "7a810a964f2db5803576ddcf2b2d9a6fb67a7f2f9b8156caab0ef13f9c5b03ca"
+          "bytes": 26982,
+          "sha256": "236cc58239240daddbba7ae02b035e4de9a1d5f0b132e94e35c689c5d28d0f95"
         }
       },
       "target_firmware": "2.03"
     },
     "zoom-dial-dryrun-203": {
       "generation": "e572995b5e1e57f31d047cd0",
-      "manifest_sha256": "59086ee80d10219f9c66bb14e477cab543219eaaddf68d3aa71f09f90e00b919",
+      "manifest_sha256": "3afaa72d3c3a6961ebcfa943bcf1dc9faf19ea2d0deb64b25c4d202610e625f4",
       "files": {
         "zvc_fl4.ko": {
           "bytes": 19572,
@@ -178,15 +178,15 @@
           "sha256": "7ee6054460fa69b34df77dc66046c0add70c8459fa940198d1c4c6c8cc69e065"
         },
         "zvc_zoom_lever.bin": {
-          "bytes": 29214,
-          "sha256": "8fdd50fb13545d464f93ba5b5e8e4f4715a6183d42167b6f003931f54b98db4b"
+          "bytes": 30302,
+          "sha256": "f3bc1573e12bf3e8e2937d3f8ba1ef8531b00d57c0802b4d105a067d0684e50c"
         }
       },
       "target_firmware": "2.03"
     },
     "zoom-lever-203": {
       "generation": "e572995b5e1e57f31d047cd0",
-      "manifest_sha256": "d4baf5499a24bcda47a17525eab9e4080aff6d96dfd904756d1f6822c9473e99",
+      "manifest_sha256": "cd93fdf7adccbbfa0e7bf60b587b0e3919775374ed4e4d6d48087f4d80c80b70",
       "files": {
         "zvc_fl4.ko": {
           "bytes": 19572,
@@ -225,15 +225,15 @@
           "sha256": "7ee6054460fa69b34df77dc66046c0add70c8459fa940198d1c4c6c8cc69e065"
         },
         "zvc_zoom_lever.bin": {
-          "bytes": 27826,
-          "sha256": "358b14a7d0bc9c8c57ea513b4f3ad160d56b478a3a2e80c2c1e610cac981c771"
+          "bytes": 28882,
+          "sha256": "cc59646267564d7e3fb8d8b54925e821133475b19173a5a7f61c32ff0075f68d"
         }
       },
       "target_firmware": "2.03"
     },
     "zoom-lever-203-diag": {
       "generation": "e572995b5e1e57f31d047cd0",
-      "manifest_sha256": "309cecd6ed135b614f444c2426d86d4d9ecab4c8e1ec6d9afe4048d277d4f929",
+      "manifest_sha256": "292c009e67b744ab37dbcd9379e138e14067f2b15b04097550498f6aa38c072e",
       "files": {
         "zvc_fl4.ko": {
           "bytes": 19572,
@@ -272,8 +272,8 @@
           "sha256": "74bd1d9eb7a68efc6c030f1c0d46fc29f85c21f92932de46fae51eeafac45f37"
         },
         "zvc_zoom_lever.bin": {
-          "bytes": 28290,
-          "sha256": "36aa814a7bed97f3ec4932a6e304f4901726bfe0614456db8e69838f73a85d86"
+          "bytes": 29906,
+          "sha256": "a4b58c6a41ef95e8b29047a9c06cec1636c6ec1df4e28a2ab6484f2ef8c122df"
         }
       },
       "target_firmware": "2.03"

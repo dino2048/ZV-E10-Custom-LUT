@@ -145,7 +145,7 @@ A PC-side workflow calibrates the ZV-E10 forward color model and fits target sty
 | [Color Science, 4-Pipeline ISP, and Architecture](docs/technical.en.md) | Recommended if you are interested in color science, BIONZ X 4-pipeline internals, Gen-3 vs. Gen-4 differences, and LUT fitting metrics |
 | [4-Pipeline look training & calibration](training/README.en.md) | Complete ZV-E10 4-stage calibration and `.cube` / `.dcp` / graded-TIFF → `.zvelook` training CLI (NumPy/SciPy, no photo assets) |
 | [BIONZ X imaging and menu notes](docs/bionz-x-dev-notes.en.md) | Low-level implementation and hooking notes for developers exploring or porting to other BIONZ X cameras (A6400, A7 III, etc.) |
-| [Build and offline verification](CONTRIBUTING.en.md) | Build all six payloads from source and run offline unit and ARM emulation tests |
+| [Build and offline verification](CONTRIBUTING.en.md) | Build the nine-file stable package and run offline unit and ARM emulation tests |
 
 ### For AI Agents (assisted-installation rules)
 

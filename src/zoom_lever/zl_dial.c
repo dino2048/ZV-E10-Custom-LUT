@@ -92,6 +92,7 @@ static void stop_motion(ZvlDial *dial)
 
 static void hide(ZvlDial *dial)
 {
+    dial->last_submit_ms = 0;
     dial->phase = ZVL_DIAL_HIDDEN;
     dial->candidate = ZVL_DIAL_MODE_UNKNOWN;
     dial->start_mode = ZVL_DIAL_MODE_UNKNOWN;
@@ -392,6 +393,7 @@ bool zvl_dial_rocker(ZvlDial *dial, int direction, const ZvlDialBackend *backend
 
 void zvl_dial_note_presented(ZvlDial *dial, int32_t angle_mdeg, uint64_t at_ms)
 {
+    dial->last_submit_ms = at_ms;
     if (dial->phase == ZVL_DIAL_SELECTING)
         dial->presented_in_gesture = true;
     if (dial->moving && dial->lever_level[dial->repeat_direction > 0] == ROCKER_LEVEL &&

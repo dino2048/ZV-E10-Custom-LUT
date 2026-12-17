@@ -36,6 +36,12 @@ extern void *zvl_bound_state(void);
 #endif
 #define ZVL_GUARD_PATH           "/setting/zvc/zoom_lever.guard"
 #define ZVL_DIAG_LOG_PATH        "/setting/zvc/zoom_diag.log"
+#if defined(ZVC_FLIGHT_DIAG) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+#define ZVL_FRAME_TRACE 1
+#define TRACE_ROWS 112u
+#define TRACE_REPORTS 6u
+#define TRACE_WIDTH 74u  /* marker + nine hex words + newline */
+#endif
 #define ZVL_PROBE_LOG_PATH       "/setting/zvc/zoom_probe.log"
 #define ZVL_STAGE2_LOG_PATH      "/setting/zvc/zoom_stage2.log"
 #define ZVL_STAGE3_LOG_PATH      "/setting/zvc/zoom_stage3.log"
@@ -70,13 +76,18 @@ typedef struct {
     uint64_t          first_anim_ms;
     uint32_t          anim_frames;
     bool              guard_cleared;
-    uint32_t          diag_key_logs;
     int32_t           last_drawn_angle;
     int32_t           last_drawn_phase;
     int32_t           last_drawn_cand;
     int32_t           last_drawn_actual;
     uint8_t           last_drawn_writable;
     bool              drawn_once;
+#ifdef ZVL_FRAME_TRACE
+    struct {
+        uint32_t count, last_entry, first, init, reports, submitted, failures, first_wait;
+        char rows[TRACE_ROWS + 1][TRACE_WIDTH];
+    } perf;
+#endif
 
     /* Deferred still-mode view commit (bound to driver generation) */
     int32_t           commit_raw;
@@ -195,6 +206,15 @@ static void zl_write_hex_bytes(long fd, const uint8_t *p, uint32_t n)
 #endif
 
 #ifdef ZVC_FLIGHT_DIAG
+static void diag_append(const char *buf, unsigned size)
+{
+    long fd = rt_sc3(5, (long)ZVL_DIAG_LOG_PATH, 1 | 0x40 | 0x400, 0600);
+    if (fd >= 0) {
+        (void)rt_sc3(4, fd, (long)buf, (long)size);
+        (void)rt_sc3(6, fd, 0, 0);
+    }
+}
+
 static void zl_diag_log(const char *tag, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
     int32_t ts[2] = { 0, 0 };
@@ -213,11 +233,7 @@ static void zl_diag_log(const char *tag, uint32_t a, uint32_t b, uint32_t c, uin
         n += 8;
     }
     line[n++] = '\n';
-    long fd = rt_sc3(5, (long)ZVL_DIAG_LOG_PATH, 1 | 0x40 | 0x400, 0600);
-    if (fd >= 0) {
-        (void)rt_sc3(4, fd, (long)line, (long)n);
-        (void)rt_sc3(6, fd, 0, 0);
-    }
+    diag_append(line, n);
 }
 #else
 #define zl_diag_log(tag, a, b, c, d) ((void)0)
@@ -790,14 +806,62 @@ static void step_deferred_still_commit(ZvlRuntimeState *rt, uint64_t now,
 #endif
 }
 
+#ifdef ZVL_FRAME_TRACE
+static uint32_t perf_us(void)
+{
+    uint32_t ts[2] = {0};
+    (void)rt_sc3(263, 1, (long)ts, 0);
+    return ts[0] * 1000000u + ts[1] / 1000u;
+}
+static uint32_t thread_us(void)
+{
+    uint32_t ts[2] = {0};
+    /* CLOCK_THREAD_CPUTIME_ID may be unavailable on a camera kernel. */
+    if (rt_sc3(263, 3, (long)ts, 0) != 0) return UINT32_MAX;
+    return ts[0] * 1000000u + ts[1] / 1000u;
+}
+
+static void trace_row(char *dst, char marker, const uint32_t words[9])
+{
+    dst[0] = marker;
+    for (unsigned i = 0; i < 9; ++i) zl_hex8(dst + 1 + i * 8, words[i]);
+    dst[TRACE_WIDTH - 1] = '\n';
+}
+
+static void trace_flush(ZvlRuntimeState *rt)
+{
+    if (!rt->perf.count || rt->perf.reports >= TRACE_REPORTS) return;
+    unsigned n = rt->perf.count > TRACE_ROWS ? TRACE_ROWS : rt->perf.count;
+    const uint32_t header[9] = { ++rt->perf.reports, n, rt->perf.count,
+        rt->perf.first, rt->perf.init, rt->canvas.cache.base != 0,
+        rt->perf.submitted, rt->perf.failures, rt->perf.first_wait };
+    trace_row(rt->perf.rows[0], '#', header);
+    diag_append((const char *)rt->perf.rows, (n + 1) * TRACE_WIDTH);
+    rt->perf.count = rt->perf.init = rt->perf.submitted = rt->perf.failures = 0;
+    rt->perf.first = 0;
+}
+#define PERF_START(name) uint32_t name = perf_us()
+#define PERF_ELAPSED(dst, start) ((dst) = perf_us() - (start))
+#else
+#define PERF_START(name) ((void)0)
+#define PERF_ELAPSED(dst, start) ((void)0)
+#endif
+
 /* ---- Sony UI main-thread frame callback (WidgetBase::onAnimate) --------- */
 
 static void on_animate_trampoline(void *self)
 {
     ZvlRuntimeState *rt = (ZvlRuntimeState *)zvl_bound_state();
     if (!rt || !rt->initialized) return;
+#ifdef ZVL_FRAME_TRACE
+    uint32_t cpu_entry = thread_us();
+#endif
+    PERF_START(entry);
     if (rt->canvas.orig_on_animate)
         rt->canvas.orig_on_animate(self);
+#ifdef ZVL_FRAME_TRACE
+    uint32_t original = perf_us() - entry;
+#endif
 
     long tid = rt_gettid();
     if (rt->ui_tid == 0L) rt->ui_tid = tid;
@@ -808,6 +872,7 @@ static void on_animate_trampoline(void *self)
         __atomic_store_n(&rt->input.mode_dial_ready, false, __ATOMIC_RELEASE);
         __atomic_store_n(&rt->input.mode_dial_visible, false, __ATOMIC_RELEASE);
         __atomic_store_n(&rt->input.mode_dial_applying, false, __ATOMIC_RELEASE);
+        rt->drawn_once = false;
         if (rt->canvas.visible)
             zvl_canvas_set_visible(&rt->canvas, false);
         return;
@@ -816,6 +881,10 @@ static void on_animate_trampoline(void *self)
     if (!__atomic_compare_exchange_n(&rt->in_anim, &(uint32_t){0u}, 1u, false,
                                      __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
         return;
+#ifdef ZVL_FRAME_TRACE
+    uint32_t entry_gap = entry - rt->perf.last_entry;
+    rt->perf.last_entry = entry;
+#endif
     /* Guard health check: requires BOTH >= 30 real animation frames AND >= 3000 ms
      * elapsed since the FIRST real animation frame, plus verified unlink (-ENOENT). */
     if (!rt->guard_cleared) {
@@ -865,6 +934,7 @@ static void on_animate_trampoline(void *self)
     }
     rt->last_poll_ms = t_start;
 
+    PERF_START(frame_start);
     ZvlShootState sh;
     zvl_cam_read_shoot_state(&rt->cam, &sh);
     __atomic_store_n(&rt->input.playback_active, sh.valid && sh.playback, __ATOMIC_RELEASE);
@@ -901,6 +971,7 @@ static void on_animate_trampoline(void *self)
     step_leave_iauto(rt, t_start, &env);
 
     ZvlDialStepResult step;
+    rt->driver.pace_frames = true;
     zvl_dial_driver_step(&rt->driver, &env, &rt->queue, t_start, &step);
 
     __atomic_store_n(&rt->input.mode_dial_ready, step.ready, __ATOMIC_RELEASE);
@@ -911,17 +982,28 @@ static void on_animate_trampoline(void *self)
     bool dial_busy = step.visible || (rt->driver.dial.phase == ZVL_DIAL_APPLYING) ||
                      zvl_dial_queue_pending(&rt->queue);
     step_deferred_still_commit(rt, t_start, &env, dial_busy);
-
-    if (step.visible) {
-        if (!rt->canvas.canvas_ready && !rt->canvas.canvas_failed) {
-#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
-            dry_trace(rt, "D01", (uint32_t)rt->driver.dial.phase, (uint32_t)rt->driver.dial.actual);
+#ifdef ZVL_FRAME_TRACE
+    uint32_t state_us = perf_us() - frame_start;
+    uint32_t draw_us = 0, blit_us = 0, flags = rt->driver.dial.moving ? 1u : 0u;
+    if (step.coalesced) flags |= 8u;
 #endif
-            (void)zvl_canvas_ensure_overlay(&rt->canvas);
-            zl_diag_log("ZL_CANV", (uint32_t)rt->canvas.canvas_ready,
-                        (uint32_t)(uint16_t)rt->canvas.bmp_pitch, rt->canvas.res_id, 0u);
-        }
-        if (rt->canvas.canvas_ready && rt->canvas.tile_buf) {
+
+    /* Prime on the UI thread after startup, retaining on-demand initialization. */
+    bool prime = !busy && !step.visible && step.ready && env.standby && rt->guard_cleared &&
+                 !zvl_dial_queue_pending(&rt->queue) && t_start >= rt->first_anim_ms + 3500u;
+    if ((prime || step.visible) && !rt->canvas.canvas_ready && !rt->canvas.canvas_failed) {
+#if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
+        dry_trace(rt, "D01", (uint32_t)rt->driver.dial.phase, (uint32_t)rt->driver.dial.actual);
+#endif
+        PERF_START(init_start);
+        (void)zvl_canvas_ensure_overlay(&rt->canvas);
+        /* Seed the hidden bitmap too. Only a real visible frame may count as presented. */
+        if (prime && rt->canvas.canvas_ready && rt->canvas.cache.base)
+            (void)zvl_canvas_blit_tile(&rt->canvas, rt->canvas.tile_buf);
+        PERF_ELAPSED(rt->perf.init, init_start);
+    }
+    if (step.visible) {
+        if (!step.coalesced && rt->canvas.canvas_ready && rt->canvas.tile_buf) {
             ZvlDialLayout layout;
             if (zvl_dial_layout(&rt->driver.dial, t_start, ZVL_SCREEN_W, ZVL_SCREEN_H, &layout)) {
                 bool dirty = !rt->drawn_once ||
@@ -934,7 +1016,11 @@ static void on_animate_trampoline(void *self)
 #if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
                     if (!rt->drawn_once) dry_trace(rt, "R01", (uint32_t)layout.rotation_mdeg, (uint32_t)(uintptr_t)rt->canvas.tile_buf);
 #endif
-                    if (zvl_dial_render_tile(&rt->driver.dial, &layout, rt->canvas.tile_buf)) {
+                    PERF_START(render_start);
+                    if (zvl_dial_render_cached(&rt->driver.dial, &layout, rt->canvas.tile_buf,
+                                               &rt->canvas.cache)) {
+                        PERF_ELAPSED(draw_us, render_start);
+                        PERF_START(blit_start);
 #if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
                         if (!rt->drawn_once) dry_trace(rt, "R02", (uint32_t)rt->canvas.visible, 0u);
 #endif
@@ -951,7 +1037,14 @@ static void on_animate_trampoline(void *self)
 #if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
                             if (!rt->drawn_once) dry_trace(rt, "R05", 1u, 0u);
 #endif
-                            zvl_dial_note_presented(&rt->driver.dial, layout.rotation_mdeg, t_start);
+                            uint64_t submitted = rt_monotonic_ms();
+                            zvl_dial_note_presented(&rt->driver.dial, layout.rotation_mdeg, submitted);
+#ifdef ZVL_FRAME_TRACE
+                            PERF_ELAPSED(blit_us, blit_start);
+                            flags |= 2u;
+                            if (rt->perf.submitted++ == 0)
+                                rt->perf.first = (uint32_t)(submitted - rt->driver.rocker_start_ms);
+#endif
                             rt->last_drawn_angle    = layout.rotation_mdeg;
                             rt->last_drawn_phase    = (int32_t)rt->driver.dial.phase;
                             rt->last_drawn_cand     = (int32_t)rt->driver.dial.candidate;
@@ -961,15 +1054,35 @@ static void on_animate_trampoline(void *self)
 #ifdef ZVL_STAGE_DIAL_DRYRUN
                             rt->dry_blits++;
 #endif
+                        } else {
+#ifdef ZVL_FRAME_TRACE
+                            PERF_ELAPSED(blit_us, blit_start);
+                            flags |= 4u;
+                            ++rt->perf.failures;
+#endif
+                            rt->drawn_once = false;
                         }
                     }
                 }
             }
         }
+#ifdef ZVL_FRAME_TRACE
+        if (rt->perf.reports < TRACE_REPORTS && ++rt->perf.count <= TRACE_ROWS) {
+            uint32_t angle = (uint32_t)rt->last_drawn_angle & 0xffffffu;
+            if (rt->perf.count == 1)
+                rt->perf.first_wait = (uint32_t)(t_start - rt->driver.rocker_start_ms);
+            const uint32_t values[9] = { entry, entry_gap, original, state_us, draw_us,
+                blit_us, perf_us() - entry, (flags << 24) | angle, cpu_entry };
+            trace_row(rt->perf.rows[rt->perf.count], '@', values);
+        }
+#endif
     } else {
         rt->drawn_once = false;
         if (rt->canvas.visible)
             zvl_canvas_set_visible(&rt->canvas, false);
+#ifdef ZVL_FRAME_TRACE
+        trace_flush(rt);
+#endif
     }
 
 #if defined(ZVL_STAGE_DIAL_DRYRUN) && defined(__arm__) && !defined(ZVL_HOST_TEST)
@@ -1195,10 +1308,7 @@ static int dispatch_common(bool is_snd, void *real_fn, int dev, ZvlInfraEvent *e
         bool is_w = (act & ZVL_ACT_ZOOM_W_REMAP) != 0u;
         remap_kc = zvl_input_remap_keycode(&rt->input, is_w);
     }
-    if (act != ZVL_ACT_NONE && rt->diag_key_logs < 64u) {
-        rt->diag_key_logs++;
-        zl_diag_log("ZL_KEY", keycode, (uint32_t)is_press, act, remap_kc);
-    }
+    /* Keep logging off the input path, including consume-only repeats. */
     bool consumed = (act & ZVL_ACT_CONSUME_SYS) != 0u;
     bool suppress = consumed && (remap_kc == 0u);
 

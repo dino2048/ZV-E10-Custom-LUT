@@ -10,14 +10,15 @@
 
 | 项目 | 当前状态 |
 | --- | --- |
-| **开发分支** | `feat/zoom-lever-debug`（`main` 与 `prebuilt/` 9 件稳定版保持原样，与 `stable-release` 0-bit 漂移） |
+| **开发分支** | `feat/zoom-lever-debug` 保留仓库 `prebuilt/` 九件套。源码构建基线与已发布预构建包各自按对应清单校验。 |
+| **阶段 11** | 一代 ZV-E10 固件 2.03 实机使用常规无日志版，机主反馈动画明显改善。参见[实机记录和回放结果](zoom-lever-debug-plan.md#阶段-911动画稳定性与无日志版实机反馈)。 |
 | **目标机型与固件** | 实验功能**仅限**第一代 Sony ZV-E10 **FW 2.03**（`/version.txt` = `30110_06.2026060501`，`jiritsu` 后端）；稳定版 9 件套继续兼容 FW 2.02 与 2.03 |
 | **P3 统一拨杆功能** | 四行菜单，W/T 共用一个功能，禁用并入功能列表。机主确认升级后在 FW 2.03 上工作正常，见[阶段 8 验收记录](zoom-lever-debug-plan.md#阶段-8p3-统一拨杆功能实机通过)。 |
 | **P2 图像配置文件（PP）恢复** | 已通过宿主模拟和 FW 2.03 实机验收。机主确认连续切换预设、切回 M、经 AUTO 返回和手动更改 PP 等场景均符合预期。 |
 | **P0 / P1 实机验收** | 2026-12-17，机主确认 FW 2.03 上禁用拨杆、确认速度、重启及 P1 旋转速度与六行菜单功能正常。见[阶段 5、6 验收记录](zoom-lever-debug-plan.md)。 |
 | **基线实机验收** | **阶段 0 / 1 / 2 / 3 / 4A / 4B / 4C 全部在 FW 2.03 真机通过**（含拍照专用波轮 `ZVL_DIAL_STILL_ONLY=1`、单槽拒收提示 `ZVC_TXT_ZOOM_FAILED`、电源开关休眠唤醒、C4 原值 `0x3B/0xA2` 事务恢复与 `zoom_lever.disable` L1 隔离恢复） |
 | **关键安全架构（方案 B）** | ① `libzvc_preload.so` **零 Sony 输入符号导出**（输入改由 `zvc_boot.elf` 冻结 `im.elf` 后写入的字节门禁休眠跳板 `zoom_lever_gates.S` 转发），`zvc.disable`、`boot.guard` 与 `zoom_lever.disable` 可 100% 恢复原厂输入<br>② 构建默认输出稳定 9 件套；实验包需显式传 `--zoom-probe` / `--zoom-passthrough` / `--zoom-dial-dryrun` / `--experimental-zoom-lever`，并在安装器与运行时双重锁死 FW 2.03<br>③ 菜单读文案与模块加载彻底解耦；`zoom_lever.guard` 全入口强制校验 + 连续 ≥30 帧且 ≥3 s + `unlink` 复核清除<br>④ 虚拟槽首期收敛为 **C4 单槽事务化**（先存盘备份→写→回读→失败回滚→保留恢复掩码→不覆盖用户手动修改，绝不触碰镜头 `Focus Hold`），单槽冲突弹出专用提示 `ZVC_TXT_ZOOM_FAILED`<br>⑤ 虚拟模式拨盘默认 **`ZVL_DIAL_STILL_ONLY = 1`**（仅拍照模式生效，视频与 S&Q 透传原生变焦），强制有效呈现才允许提交、拒接管未知曝光值、尊重外部切换、30 Hz 原厂节拍（`ZVL_ENABLE_WS_60HZ = 0`） |
-| **离线验证状态** | 宿主 C 单测 **9/9 PASS**、`tools/test_install.py` **20/20 PASS**、`src/zoom_lever/test_zoom_gates_offline.py` **PASS**、**全部 6 套构建**双清重编 100% 逐字节一致、零宿主路径泄漏、零 Sony 输入符号导出、VFPv3-D16 指令门禁全绿 |
+| **离线验证状态** | Windows 上 20 组宿主测试、23 项安装器测试、4 项分析测试及 8 处跳板检查通过。6 种配置各两次干净构建逐字节一致。 |
 | **下一步（发布前收尾）** | 在另一操作系统（macOS 或 Linux）用同一 xPack GCC `15.2.1-1.1` 复验 `python3 -B tools/verify_repro_build.py --all` 确认跨 OS 0-bit 漂移后，再决定正式发版与合入 `main` |
 
 ---
@@ -36,7 +37,7 @@
 4. **虚拟模式拨盘默认仅拍照模式启用（`ZVL_DIAL_STILL_ONLY = 1`）**：
    - `src/zoom_lever/zl_main.c` 默认定义 `ZVL_DIAL_STILL_ONLY = 1`，仅在 `category == ZVL_DIAL_CATEGORY_STILL && !sh.movie_mode` 时拦截 W/T 弹出虚拟波轮；选择虚拟模式拨盘时，视频与 S&Q 模式透传原生变焦，规避视频模式叠加层动画卡顿并保留拍视频时的电动变焦手感。
 5. **稳定版 0-bit 隔离与 `jiritsu` 64 KiB 传输边界**：
-   - 所有实验菜单文案（如 `ZVC_TXT_ZOOM_FAILED`）均用 `#ifdef ZVC_ZOOM_LEVER` 严格包裹，确保 `stable-release` 与 `prebuilt/` 零字节变化。
+   - 所有实验菜单文案（如 `ZVC_TXT_ZOOM_FAILED`）均用 `#ifdef ZVC_ZOOM_LEVER` 严格包裹，拨盘变更不改变 `stable-release` 的锁定哈希。仓库 `prebuilt/` 的引导器和预加载库与此源码构建不同，勿混用两份清单。
    - `zoom-lever-203` 的 `libzvc_preload.so` 尺寸为 `64,664 B`（距离 `jiritsu` 单次 `SET_FILE2` 65,536 B 上限余量 `872 B`）；若需通过 `jiritsu` shell 只读拉取 > 32 KiB 的文件，需分块读取，参见 [jiritsu-64k-output-limit.md](jiritsu-64k-output-limit.md)。
 
 ---
@@ -77,6 +78,8 @@ $env:ZVC_ARM_TOOLCHAIN = "C:\Users\<你>\toolchains\xpack-arm-none-eabi-gcc-15.2
 
 ### 3.3 构建与跨 OS 校验命令
 
+日常使用拨盘请选择下方第 5 个构建，安装命令见第六节。构建器会检查稳定版和拨盘常规版中的诊断日志路径。`tools/install.py` 默认在访问相机前拒绝包含 `/setting/zvc/*.log` 路径的程序文件，包括单独替换了计时模块的包。只有开发者明确要收集日志时才使用 `--allow-diagnostics`，固件门禁及文件校验仍然生效。
+
 ```bash
 # 一键验证全部 6 套构建（每套双清重编 + 零宿主泄漏 + 零输入导出 + 锁哈希比对）
 python3 -B tools/verify_repro_build.py --all
@@ -107,7 +110,7 @@ python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag
 
 ### 3.4 锁定产物 SHA-256 对照表（同步自 `tools/repro_hashes.json`）
 
-- 全部 6 套共享的 7 个基础/UI 文件（与 `prebuilt/manifest.json` 逐字节一致）：
+- 基础与 UI 文件（诊断版的触控模块单独列出）：
   - `zvc_fl4.ko` (`19,572 B`): `f82feb63a363d0613f5133d49074aaf319e0e8d8aff3580c858395793c58f601`
   - `style_menu.bin` (`4,064 B`): `4c1d78b073faeda52f0497fd955092437dd0dcc35d6d187f062666f3943374ec`
   - `lut_view.bin` (`200 B`): `2fdb1afee19d3734af2f5c4950ab800516eeb9f048bb95cbc992a5148b9a8798`
@@ -121,11 +124,11 @@ python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag
 | 档位 | `zvc_boot.elf` | `libzvc_preload.so` | `zvc_zoom_lever.bin` | `manifest.json` SHA-256 |
 | --- | --- | --- | --- | --- |
 | `stable-release` | `29352 B`<br>`ceaf3a74c59d0dc2…` | `60412 B`<br>`793a685158cb8ccd…` | — | `8f0feff10adfc3736681590185682739f3222437941591ec575ec40db1c5ddef` |
-| `zoom-probe-203` | `29352 B`<br>`a1d9f1ba1595c869…` | `64144 B`<br>`57fd2261dd67a310…` | `27456 B`<br>`53fb971a90411496…` | `c763d3d43d00defab81e8a7f34c7f3372d62be3394477ad77cd2bfb077974db4` |
-| `zoom-passthrough-203` | `32716 B`<br>`d977dea745df7b40…` | `64296 B`<br>`9a66453fb3ed8ee2…` | `26046 B`<br>`7a810a964f2db580…` | `3824e33582b55ee1250ece241824c5c6f13539d72c83f20e3f5b6149cd93ce7a` |
-| `zoom-dial-dryrun-203` | `32716 B`<br>`d977dea745df7b40…` | `64296 B`<br>`9a66453fb3ed8ee2…` | `29214 B`<br>`8fdd50fb13545d46…` | `59086ee80d10219f9c66bb14e477cab543219eaaddf68d3aa71f09f90e00b919` |
-| `zoom-lever-203` | `32712 B`<br>`a5d643293181b1e8…` | `64664 B`<br>`ba4fb0cdb0b57758…` | `27826 B`<br>`358b14a7d0bc9c8c…` | `d4baf5499a24bcda47a17525eab9e4080aff6d96dfd904756d1f6822c9473e99` |
-| `zoom-lever-203-diag` | `32720 B`<br>`75f1cfa805e10c79…` | `68360 B`<br>`66306d9dc4ab88c6…` | `28290 B`<br>`36aa814a7bed97f3…` | `309cecd6ed135b614f444c2426d86d4d9ecab4c8e1ec6d9afe4048d277d4f929` |
+| `zoom-probe-203` | `29352 B`<br>`a1d9f1ba1595c869…` | `64144 B`<br>`57fd2261dd67a310…` | `28368 B`<br>`df231237cac629e7…` | `d474dc95a36a5f421bdb654941b166b0548add861f451716897760cd73275947` |
+| `zoom-passthrough-203` | `32716 B`<br>`d977dea745df7b40…` | `64296 B`<br>`9a66453fb3ed8ee2…` | `26982 B`<br>`236cc58239240dad…` | `0901b0fc5c3d1903df22cbe1df4289db9da1597593f5736d353df495a20b7b9f` |
+| `zoom-dial-dryrun-203` | `32716 B`<br>`d977dea745df7b40…` | `64296 B`<br>`9a66453fb3ed8ee2…` | `30302 B`<br>`f3bc1573e12bf3e8…` | `3afaa72d3c3a6961ebcfa943bcf1dc9faf19ea2d0deb64b25c4d202610e625f4` |
+| `zoom-lever-203` | `32712 B`<br>`a5d643293181b1e8…` | `64664 B`<br>`ba4fb0cdb0b57758…` | `28882 B`<br>`cc59646267564d7e…` | `cd93fdf7adccbbfa0e7bf60b587b0e3919775374ed4e4d6d48087f4d80c80b70` |
+| `zoom-lever-203-diag` | `32720 B`<br>`75f1cfa805e10c79…` | `68360 B`<br>`66306d9dc4ab88c6…` | `29906 B`<br>`a4b58c6a41ef95e8…` | `292c009e67b744ab37dbcd9379e138e14067f2b15b04097550498f6aa38c072e` |
 
 完整 64 位 SHA-256 见 [tools/repro_hashes.json](../tools/repro_hashes.json)。
 
@@ -280,7 +283,7 @@ export ZVC_ARM_TOOLCHAIN="<xpack-arm-none-eabi-gcc-15.2.1-1.1/bin>"
 # 2. 跨 OS 可复现构建校验（全部 6 套构建 + 双清一致 + 零泄漏 + 零输入导出 + VFPv3-D16 + 锁哈希比对）
 python3 -B tools/verify_repro_build.py --all
 
-# 3. 宿主 C 单元测试（17 组宿主回归）
+# 3. 宿主 C 单元测试（20 组宿主回归）
 gcc -std=c11 -DZVL_HOST_TEST -Wall -Wextra -Isrc/zoom_lever \
   src/zoom_lever/test_zoom_lever_host.c \
   src/zoom_lever/zl_input.c src/zoom_lever/zl_dial.c \
@@ -288,8 +291,9 @@ gcc -std=c11 -DZVL_HOST_TEST -Wall -Wextra -Isrc/zoom_lever \
   src/zoom_lever/zl_dial_render.c src/zoom_lever/zl_elf.c \
   src/zoom_lever/zl_canvas.c -lm -o /tmp/test_zl && /tmp/test_zl
 
-# 4. 安装器与 FW 2.02/2.03 门禁测试（20 项）
+# 4. 安装器与 FW 2.02/2.03 门禁测试（23 项）
 python3 -B tools/test_install.py
+python3 -B src/zoom_lever/test_analyze_frames.py
 
 # 5. 构建最终 FW 2.03 正式加固实验包并执行离线跳板门禁校验
 python3 -B tools/build_release.py --experimental-zoom-lever
@@ -311,6 +315,23 @@ python3 -B tools/install.py \
 
 ---
 
-## 七、开源许可说明
+## 七、拨盘动画与实机计时
+
+沿用原厂 UI 回调节拍。启动保护通过且首个动画回调已过去 3.5 秒后，在已启用拨盘的拍照待机空闲期预热隐藏画布。提前拨动仍可按需初始化。静态盘面缓存额外占用 153 KiB，分配失败时沿用完整绘制。每帧恢复旧文字与标记覆盖的 16×16 块，在新旧范围内对比显存影子。锁定失败保留待更新范围，解锁失败则下一帧全量同步。
+
+Stage 11 在上次成功提交后 10 ms 内合并没有新输入的持拨或回弹回调，保留持拨经过的时间。松手、反向、确认和取消立即处理。持拨首步上限为 16 ms，后续步长以 33 ms 为参考，每步调整剩余时间与参考周期差值的三分之一，上限 46 ms。最多留 33 ms 给后续帧，不预支时间。例如 45、22 ms 交替时，步长为 37、30 ms。持续超时会降低转速。松手参考已提交画面，回弹曲线、确认和超时按真实时间执行。
+
+使用 `python -B src/zoom_lever/build_zoom_lever.py --flight-diag` 构建计时模块。Stage 10 去掉输入线程的按键日志，动画期间在内存采样，收起后一次追加到 `/setting/zvc/zoom_diag.log`。每次启动最多 6 组，每组取前 112 个可见回调。常规构建不记录。若日志超过客户端单次读取上限，分块取回并校验后再运行 `python -B src/zoom_lever/analyze_frames.py zoom_diag.log`。
+
+每行包含标记与 9 个 8 位十六进制字段。分析脚本输出毫秒，忽略旧版汇总行。只统计持续持拨期间的相邻提交，松手后静止等待不计入分位数。
+
+- `#` 依次记录组号、采样数、可见回调数、首次提交延迟 ms、初始化 µs、缓存可用、提交数、写位图失败数，以及事件到首轮处理时刻的间隔 ms。事件时间经过队列校正，首轮处理时刻在原厂函数之后。
+- `@` 依次记录回调入口时间、入口间隔、原厂函数耗时、状态与事件处理耗时、绘制耗时、显示与提交耗时、入口到采样末尾耗时、标志与角度、线程 CPU 时间。时间均为 µs，CPU 时钟不可用时为 `ffffffff`。标志在高 8 位，位 0、1、2 分别为持拨、成功提交、写位图失败。低 24 位为上次提交角度的有符号毫度数。
+
+Stage 11 增加标志位 3，表示主动合并。对超过 50 ms 的间隔，查看 `slow` 内同一段的耗时与 `coalesced` 次数。回调间未覆盖的时间含系统等待、其他 UI 任务及采样开销。结合入口间线程 CPU 增量与实际经过时间来判断线程是否持续运行。仅凭未覆盖时间无法归因于某个原厂组件。同转速对比 `under_15`、`over_80` 和相邻提交角度步长标准差 `angle_step_sd_deg`。
+
+在同一拍照档位和转速下，分别测开机待机 5 秒后的第一次、连续呼出、菜单返回和反向拨动。持拨约 2 秒后按 MENU 取消。比较首帧延迟与长间隔次数。提交时间只反映软件调用完成，LCD 实际显示需观察机身。
+
+## 八、开源许可说明
 
 本模块移植参考了 GPLv3 许可的 [nolan2628/ZVE10-Plugin](https://github.com/nolan2628/ZVE10-Plugin)，版权与许可声明见 [licenses/ZVE10-Plugin-GPLv3-Notice.txt](../licenses/ZVE10-Plugin-GPLv3-Notice.txt)。

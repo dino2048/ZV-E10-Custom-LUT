@@ -356,16 +356,8 @@ static const char *mode_desc(unsigned mode)
     }
 }
 
-bool zvl_dial_render_tile(const ZvlDial *dial, const ZvlDialLayout *layout,
-                          uint16_t *tile_rgba4444)
+static void background(uint16_t *tile_rgba4444, int32_t cx, int32_t cy, int32_t r)
 {
-    if (!dial || !layout || !tile_rgba4444 || dial->phase == ZVL_DIAL_HIDDEN)
-        return false;
-
-    const int32_t cx = layout->center.x;
-    const int32_t cy = layout->center.y;
-    const int32_t r  = layout->radius;
-
     /* 1. Main disc, 3 px rim, outer halo, center hub */
     draw_disc_and_hub(tile_rgba4444, cx, cy, r);
 
@@ -374,6 +366,59 @@ bool zvl_dial_render_tile(const ZvlDial *dial, const ZvlDialLayout *layout,
                        0u, 0u, 0u, EDGE_ALPHA);
     draw_triangle_down(tile_rgba4444, cx, cy - r - 15, 9, cy - r - 3,
                        COL_INK_R, COL_INK_G, COL_INK_B, 255u);
+}
+
+void zvl_dial_prepare(ZvlDialCache *cache, uint16_t *tile)
+{
+    if (!cache->base) return;
+    background(cache->base, ZVL_SCREEN_W / 2, ZVL_SCREEN_H / 2, ZVL_SCREEN_H * 11 / 40);
+    for (unsigned i = 0; i < ZVL_TILE_W * ZVL_TILE_H; ++i)
+        tile[i] = cache->base[i];
+    for (unsigned i = 0; i < ZVL_TILE_H / 16; ++i) {
+        cache->previous[i] = 0;
+        cache->dirty[i] = (1u << (ZVL_TILE_W / 16)) - 1u;
+    }
+}
+
+static void bounds(ZvlDialCache *cache, int x, int y, int w, int h)
+{
+    if (!cache) return;
+    x -= ZVL_TILE_X;
+    y -= ZVL_TILE_Y;
+    int left = x - w, right = x + w, top = y - h, bottom = y + h;
+    if (left < 0) left = 0;
+    if (right >= ZVL_TILE_W) right = ZVL_TILE_W - 1;
+    if (top < 0) top = 0;
+    if (bottom >= ZVL_TILE_H) bottom = ZVL_TILE_H - 1;
+    if (left > right || top > bottom) return;
+    uint32_t mask = (2u << (right / 16)) - (1u << (left / 16));
+    for (int row = top / 16; row <= bottom / 16; ++row)
+        cache->previous[row] |= mask;
+}
+
+bool zvl_dial_render_cached(const ZvlDial *dial, const ZvlDialLayout *layout,
+                            uint16_t *tile_rgba4444, ZvlDialCache *cache)
+{
+    if (!dial || !layout || !tile_rgba4444 || dial->phase == ZVL_DIAL_HIDDEN)
+        return false;
+    const int32_t cx = layout->center.x, cy = layout->center.y;
+    if (!cache || !cache->base) {
+        cache = 0;
+        background(tile_rgba4444, cx, cy, layout->radius);
+    } else {
+        for (unsigned row = 0; row < ZVL_TILE_H / 16; ++row) {
+            uint32_t mask = cache->previous[row];
+            cache->dirty[row] |= mask;
+            cache->previous[row] = 0;
+            while (mask) {
+                unsigned offset = row * 16 * ZVL_TILE_W + __builtin_ctz(mask) * 16;
+                for (unsigned y = 0; y < 16; ++y, offset += ZVL_TILE_W)
+                    for (unsigned x = 0; x < 16; ++x)
+                        tile_rgba4444[offset + x] = cache->base[offset + x];
+                mask &= mask - 1u;
+            }
+        }
+    }
 
     /* 3. Eight detents around the ring */
     const bool rejected = (dial->phase == ZVL_DIAL_REJECTED);
@@ -389,12 +434,14 @@ bool zvl_dial_render_tile(const ZvlDial *dial, const ZvlDialLayout *layout,
         const ZvlDialMark *m = &layout->modes[i];
         const ZvlFont *font = (i == ZVL_DIAL_AUTO) ? &font_value : &font_label;
         const char *label = mode_name(i);
+        int32_t tw = measure_text(font, label);
+        bounds(cache, m->label.x, m->label.y, tw / 2 + 6,
+               font->height / 2 > 16 ? font->height / 2 : 16);
 
         if (!m->writable) {
             draw_text_centered(tile_rgba4444, font, label, m->label.x, m->label.y,
                                false, COL_DIM_R, COL_DIM_G, COL_DIM_B);
         } else if (m->selected) {
-            int32_t tw = measure_text(font, label);
             int32_t half_w = tw / 2 + 6;
             int32_t half_h = (i == ZVL_DIAL_AUTO) ? 12 : 16;
             draw_round_rect(tile_rgba4444,
@@ -409,6 +456,7 @@ bool zvl_dial_render_tile(const ZvlDial *dial, const ZvlDialLayout *layout,
         }
 
         if (m->active) {
+            bounds(cache, m->marker.x, m->marker.y, 4, 4);
             draw_dot(tile_rgba4444, m->marker.x, m->marker.y, 3,
                      COL_INK_R, COL_INK_G, COL_INK_B, 255u);
         }
@@ -418,6 +466,7 @@ bool zvl_dial_render_tile(const ZvlDial *dial, const ZvlDialLayout *layout,
     unsigned mode = (unsigned)dial->candidate;
     if (mode < ZVL_DIAL_MODE_COUNT) {
         const ZvlFont *font = (mode == ZVL_DIAL_AUTO) ? &font_value : &font_label;
+        bounds(cache, cx, cy - 10, measure_text(font, mode_name(mode)) / 2, font->height / 2);
         draw_text_centered(tile_rgba4444, font, mode_name(mode), cx, cy - 10,
                            false, mark_r, mark_g, mark_b);
         const char *detail = rejected ? "NOT SET" :
@@ -427,9 +476,18 @@ bool zvl_dial_render_tile(const ZvlDial *dial, const ZvlDialLayout *layout,
         uint32_t dr = rejected ? COL_WARN_R : COL_SOFT_R;
         uint32_t dg = rejected ? COL_WARN_G : COL_SOFT_G;
         uint32_t db = rejected ? COL_WARN_B : COL_SOFT_B;
+        bounds(cache, cx, cy + 17, measure_text(&font_caption, detail) / 2, font_caption.height / 2);
         draw_text_centered(tile_rgba4444, &font_caption, detail, cx, cy + 17,
                            false, dr, dg, db);
     }
 
+    if (cache)
+        for (unsigned row = 0; row < ZVL_TILE_H / 16; ++row)
+            cache->dirty[row] |= cache->previous[row];
     return true;
+}
+
+bool zvl_dial_render_tile(const ZvlDial *dial, const ZvlDialLayout *layout, uint16_t *tile)
+{
+    return zvl_dial_render_cached(dial, layout, tile, 0);
 }

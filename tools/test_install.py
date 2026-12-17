@@ -97,6 +97,31 @@ class PublicInstallTest(unittest.TestCase):
             manager.__enter__()
             self.addCleanup(manager.__exit__, None, None, None)
 
+    def test_public_prebuilt_is_standard(self):
+        payloads = read_payloads(ROOT / "prebuilt")
+        self.assertEqual(len(payloads), 9)
+        self.assertNotIn(ZOOM_LEVER, payloads)
+        install(MemoryCamera(), payloads)
+
+    def test_diagnostics_are_rejected_before_camera_access(self):
+        for name, log in ((ZOOM_LEVER, "zoom_diag"), (ZOOM_LEVER, "zoom_probe"),
+                          (ZOOM_LEVER, "zoom_stage2"), (ZOOM_LEVER, "zoom_stage3_trace"),
+                          ("libzvc_preload.so", "flight"), ("zvc_menu_touch.bin", "touch_diag")):
+            with self.subTest(log=log):
+                camera = MemoryCamera()
+                data = b"prefix\0" + f"{DEVICE_DIR}/{log}.log".encode() + b"\0"
+                with self.assertRaisesRegex(ValueError, "diagnostic logging"):
+                    install(camera, {**camera.bundled, name: data})
+                self.assertFalse(hasattr(camera, "checked_firmware"))
+                self.assertEqual(camera.commands, [])
+
+    def test_diagnostics_opt_in_preserves_firmware_gate(self):
+        camera = MemoryCamera()
+        payloads = {**camera.bundled, ZOOM_LEVER: b"/setting/zvc/zoom_diag.log\0"}
+        install(camera, payloads, allow_diagnostics=True)
+        self.assertEqual(camera.checked_firmware, "2.03")
+        self.assertIn(f"{DEVICE_DIR}/{ZOOM_LEVER}", camera.promotions)
+
     def test_optional_lcd_modules_are_verified_and_promoted(self):
         camera = MemoryCamera()
         code = bytes.fromhex("1eff2fe1")  # ARM bx lr, only header validation is exercised here.

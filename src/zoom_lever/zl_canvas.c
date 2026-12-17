@@ -443,8 +443,14 @@ int zvl_canvas_ensure_overlay(ZvlCanvas *cv)
         return -1;
     }
     cv->tile_buf   = (uint16_t *)(uintptr_t)mem;
-    cv->shadow_buf = (uint16_t *)(uintptr_t)(mem + tile_bytes);
+    cv->shadow_buf = cv->tile_buf + tile_bytes / 2u;
     cv->shadow_valid = true;
+    /* Optional 153 KiB. The original full renderer remains usable under pressure. */
+    long base = cv_mmap_rw(tile_bytes);
+    if ((uint32_t)base < (uint32_t)-4095) {
+        cv->cache.base = (uint16_t *)(uintptr_t)base;
+        zvl_dial_prepare(&cv->cache, cv->tile_buf);
+    }
 
     cv->bmp_obj = bmp;
     cv->gfx_img = gfx_img;
@@ -511,30 +517,45 @@ bool zvl_canvas_blit_tile(ZvlCanvas *cv, const uint16_t *tile_rgba4444)
                         + ZVL_TILE_X;
         if (cv->shadow_valid && cv->shadow_buf) {
             uint16_t *sh = cv->shadow_buf + row * ZVL_TILE_W;
-            int32_t col = 0;
-            while (col < ZVL_TILE_W) {
-                while (col < ZVL_TILE_W && src[col] == sh[col]) ++col;
-                if (col >= ZVL_TILE_W) break;
-                int32_t l = col++;
-                while (col < ZVL_TILE_W) {
-                    if (src[col] != sh[col]) {
-                        ++col;
-                    } else if (col + 1 < ZVL_TILE_W && src[col + 1] != sh[col + 1]) {
-                        col += 2;
-                    } else {
-                        break;
+            uint32_t mask = cv->cache.base ? cv->cache.dirty[row / 16] :
+                            (1u << (ZVL_TILE_W / 16)) - 1u;
+            while (mask) {
+                int32_t col = __builtin_ctz(mask) * 16;
+                int32_t end = col;
+                do {
+                    mask &= mask - 1u;
+                    end += 16;
+                } while (mask & (1u << (end / 16)));
+                while (col < end) {
+                    while (col < end && src[col] == sh[col]) ++col;
+                    if (col >= end) break;
+                    int32_t l = col++;
+                    while (col < end) {
+                        if (src[col] != sh[col]) {
+                            ++col;
+                        } else if (col + 1 < end && src[col + 1] != sh[col + 1]) {
+                            col += 2;
+                        } else {
+                            break;
+                        }
                     }
+                    int32_t cnt = col - l;
+                    for (int32_t k = 0; k < cnt; ++k) sh[l + k] = src[l + k];
+                    write_rgba4444_span(dst + l, src + l, cnt);
                 }
-                int32_t cnt = col - l;
-                for (int32_t k = 0; k < cnt; ++k) sh[l + k] = src[l + k];
-                write_rgba4444_span(dst + l, src + l, cnt);
             }
         } else {
             write_rgba4444_span(dst, src, ZVL_TILE_W);
+            if (cv->shadow_buf)
+                for (int x = 0; x < ZVL_TILE_W; ++x)
+                    cv->shadow_buf[row * ZVL_TILE_W + x] = src[x];
         }
     }
 
-    return cv->grm_unlock_bits(cv->bmp_obj) == 0;
+    cv->shadow_valid = cv->grm_unlock_bits(cv->bmp_obj) == 0;
+    if (cv->shadow_valid)
+        for (unsigned i = 0; i < ZVL_TILE_H / 16; ++i) cv->cache.dirty[i] = 0;
+    return cv->shadow_valid;
 }
 
 void zvl_canvas_commit(ZvlCanvas *cv)

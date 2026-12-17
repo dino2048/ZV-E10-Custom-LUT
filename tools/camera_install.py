@@ -48,6 +48,17 @@ def md5(data):
     return hashlib.md5(data).hexdigest()
 
 
+def reject_diagnostic_payloads(payloads):
+    """Catch logging builds even when renamed or repackaged with a valid manifest."""
+    for name, data in payloads.items():
+        if name == BUNDLE:
+            continue
+        path = re.search(rb"/setting/zvc/[A-Za-z0-9_.-]+\.log\b", data)
+        if path:
+            raise ValueError(f"diagnostic logging in {name} ({path[0].decode('ascii')}). "
+                             "Use a standard build or explicitly opt in with --allow-diagnostics.")
+
+
 def read_payloads(directory):
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     entries = manifest["files"]

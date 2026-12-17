@@ -79,6 +79,7 @@ typedef struct {
     bool visible;
     bool applied;
     bool confirmed;
+    bool coalesced;
 } ZvlDialStepResult;
 
 typedef struct {
@@ -103,6 +104,8 @@ typedef struct {
     ZvlDialApply     apply;
     int8_t           waiting_direction;
     uint64_t         rocker_start_ms;
+    bool             pace_frames;
+    uint8_t          motion_carry_ms;
     uint64_t         last_ms;
     uint32_t         input_dropped;
     int32_t          last_raw;

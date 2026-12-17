@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 from arm_toolchain import EXPECTED_GCC_VENDOR, EXPECTED_GCC_VERSION, arm_gcc_version_line
+from camera_install import read_payloads, reject_diagnostic_payloads
 
 BUILD_OUT = ROOT / "src/zvc_boot/build/lcd-ui-icons-release/manual-install"
 PREBUILT = ROOT / "prebuilt"
@@ -104,6 +105,10 @@ def main() -> None:
     if args.flight_diag:
         boot_cmd.append("--flight-diag")
     run(boot_cmd)
+
+    if not (args.flight_diag or args.zoom_probe or args.zoom_passthrough or args.zoom_dial_dryrun):
+        directory = BUILD_OUT.parent / "zoom-lever-203" / "manual-install" if zoom else BUILD_OUT
+        reject_diagnostic_payloads(read_payloads(directory))
 
     if args.sync_prebuilt:
         sync_verified_prebuilt()
