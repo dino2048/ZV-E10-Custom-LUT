@@ -1865,6 +1865,12 @@ class SdUpdateTest(unittest.TestCase):
         cam.right()
         self.assertEqual(cam.page_indicator(), "3/3")
         self.assertEqual(cam.labels(), ["变焦拨杆 W", "变焦拨杆 T"])
+        # Virtual 3/3 page resets cached page index (0x1F4=3 -> 1) before Up/Down so Down never jumps to tab bar.
+        put32(cam.u, OBJECT + 0x1F4, 3)
+        cam.press(1, 2)
+        self.assertEqual(cam.word(OBJECT + 0x1D8), 0)
+        self.assertEqual(cam.cursor(), 1)
+        cam.set_cursor(0)
         self.assertEqual(cam.texts[OBJECT + 0x9350 + 0xB60], "原厂变焦")
         self.assertEqual(cam.texts[OBJECT + 0x9350 + 0x1118 + 0xB60], "原厂变焦")
         # Open W picker: 60 options across 10 pages (6 per page); official Sony options

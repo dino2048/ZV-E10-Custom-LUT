@@ -1144,7 +1144,8 @@ static void draw_zoom_label(u32 label, u32 idx)
         return;
     }
     u32 tid = idx == 0 ? ZVC_TXT_ZOOM_STOCK :
-              idx == 1 ? ZVC_TXT_ZOOM_DISABLE : ZVC_TXT_ZOOM_STILL_MOVIE;
+              idx == 1 ? ZVC_TXT_ZOOM_DISABLE :
+              idx == 10 ? ZVC_TXT_ZOOM_SPOT_AEL : ZVC_TXT_ZOOM_STILL_MOVIE;
     set_text(label, zvc_sd_lang_text(tid));
 }
 
@@ -1763,10 +1764,11 @@ int zvc_sd_menu_action(u32 view, u32 action)
         return 0;
     zvc_lcd_start_after_ui();
     int flip = action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT;
-    if ((action == 2u || action == 3u) && browser.depth && frame()->page == LCD) {
+    if ((action == 2u || action == 3u) && browser.depth &&
+        (frame()->page == LCD || frame()->page == ZOOM)) {
         MenuNode *p = pack_page();
         u32 m = active_menu(view, p);
-        if (m && *(u32 *)(m + 0x1F4u) == 2u)
+        if (m && *(u32 *)(m + 0x1F4u) > 1u)
             *(u32 *)(m + 0x1F4u) = 1u;
         return 0;
     }

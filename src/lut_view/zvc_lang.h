@@ -47,6 +47,7 @@ enum {
     ZVC_TXT_ZOOM_STOCK,
     ZVC_TXT_ZOOM_DISABLE,
     ZVC_TXT_ZOOM_STILL_MOVIE,
+    ZVC_TXT_ZOOM_SPOT_AEL,
     ZVC_TXT_COUNT
 };
 
@@ -110,7 +111,8 @@ enum {
     X(ZOOM_T, "变焦拨杆 T", "變焦撥桿 T", "Zoom Lever T") \
     X(ZOOM_STOCK, "原厂变焦", "原廠變焦", "Stock Zoom") \
     X(ZOOM_DISABLE, "禁用(仅拍摄)", "禁用(僅拍攝)", "Disable (Shoot)") \
-    X(ZOOM_STILL_MOVIE, "照片/视频/S&Q", "相片/影片/S&Q", "Still/Movie/S&Q")
+    X(ZOOM_STILL_MOVIE, "照片/视频/S&Q", "相片/影片/S&Q", "Still/Movie/S&Q") \
+    X(ZOOM_SPOT_AEL, "点测光 AEL 切换", "點測光 AEL 切換", "Spot AEL Toggle")
 
 static inline const char *zvc_lang_pick(int mode, const char *zh_cn,
                                         const char *zh_tw, const char *en)
