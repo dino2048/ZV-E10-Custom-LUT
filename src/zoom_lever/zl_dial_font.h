@@ -318,4 +318,3 @@ static inline ZvlFont zvl_get_font_caption(void) {
     f.glyphs = zvl_font_caption_glyphs; f.bitmap = zvl_font_caption_bits;
     return f;
 }
-

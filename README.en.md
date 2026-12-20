@@ -1,5 +1,7 @@
 <h1 align="center">📸 ZV-E10 Custom LUT</h1>
 
+> **Fork build** adds the optional virtual mode dial on FW 2.03. Turn it off on tab 7, page 3 to restore independent W/T shortcuts. The combined build awaits camera testing. The nine files in `prebuilt/` come from upstream v0.4.8. See the [build instructions](CONTRIBUTING.en.md).
+
 <p align="center"><a href="README.md">中文</a> · English</p>
 
 <p align="center">

@@ -98,7 +98,7 @@ def main() -> None:
         assert mf.get("target_firmware") == "2.03"
         assert len(payloads) == 10 and "zvc_zoom_lever.bin" in payloads
         preload = payloads["libzvc_preload.so"]
-        # Above the fast upload limit camera_install uses verified chunking.
+        # Match the preload size budget in build_boot.py.
         assert len(preload) <= 131072
         assert b"/zoom_keys.cfg" in preload or variant != "zoom-lever-203"
         assert b"/zoom_dial.cfg" in preload

@@ -20,6 +20,8 @@ python -B tools/build_release.py --experimental-zoom-lever
 
 验收本地生成的九件套时，将 `ZVC_TEST_INSTALL_SET` 指向 `src/zvc_boot/build/lcd-ui-icons-release/manual-install`，使测试读取同一次构建的文件。
 
+构建 FW 2.03 拨盘版后，使用安装了 Unicorn 的 Python 运行 `python -B src/zoom_lever/test_shared_gate_arm.py`，可在无固件样本时验证两条输入路径。
+
 ## 离线测试
 
 ```powershell

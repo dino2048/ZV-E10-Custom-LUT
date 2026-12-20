@@ -69,6 +69,8 @@ python -B -c "import sys,pathlib; sys.path.insert(0,'tools'); from camera_instal
 | `zvc_lcd_icons.bin` | LCD interface icons |
 | `zvc_menu_touch.bin` | Menu touch controls |
 
+Before upgrading or rolling back a dial build, back up any existing `zoom_lever.cfg`, `zoom_keys.cfg` and `zoom_dial.cfg` in `/setting/zvc/`. If a legacy C4 assignment is still active, restore it with the FW 2.03 dial build before switching to upstream.
+
 ## 3. Install and verify
 
 Run from the repository root, adjusting the paths to match your environment. Pass the toolkit's virtual environment interpreter to `--python` if required:
@@ -80,7 +82,7 @@ python -B tools/install.py `
   --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
 ```
 
-The installer checks firmware, session state, and local SHA-256 hashes, backs up any on-camera files that will be replaced, stages and verifies each new file before atomic promotion, and re-verifies after promotion. When the session's `state.json` advertises the toolkit's `upload` action, files use a single transfer (FileControl on 2.02, SET_FILE2 on 2.03). Older toolkit builds use chunked upload with the same checks. Existing entries in `/etc/ld.so.preload` are preserved.
+The installer checks firmware, session state, and local SHA-256 hashes, backs up any on-camera files that will be replaced, stages and verifies each new file before atomic promotion, and re-verifies after promotion. The installer selects the transfer method advertised by the Toolkit session and verifies the MD5 readback. Existing entries in `/etc/ld.so.preload` are preserved.
 
 After installation, run in the toolkit client prompt:
 

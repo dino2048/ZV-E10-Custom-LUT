@@ -20,6 +20,8 @@ Every entry uses `zve10-look/2`. The `coef24` field holds eight base values foll
 
 Set `ZVC_TEST_INSTALL_SET` to `src/zvc_boot/build/lcd-ui-icons-release/manual-install` to verify a locally built install set.
 
+After building the FW 2.03 dial package, run `python -B src/zoom_lever/test_shared_gate_arm.py` with Unicorn to exercise both input paths without firmware fixtures.
+
 ## Offline tests
 
 ```powershell

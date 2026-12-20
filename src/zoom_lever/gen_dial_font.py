@@ -144,7 +144,7 @@ def generate(out_path: Path) -> None:
         )
         lines.append("")
 
-    out_path.write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
+    out_path.write_text("\n".join(lines), encoding="ascii", newline="\n")
     print(f"Generated {out_path} ({total_bytes} bitmap bytes)")
 
 

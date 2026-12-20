@@ -293,7 +293,7 @@ def main():
     preload_data = preload_so.read_bytes()
     preload_limit = 131072
     if len(preload_data) > preload_limit:
-        raise SystemExit(f"libzvc_preload.so exceeds the {preload_limit // 1024} KiB upload limit ({len(preload_data)} B)")
+        raise SystemExit(f"libzvc_preload.so exceeds the {preload_limit // 1024} KiB build size limit ({len(preload_data)} B)")
     print(f"libzvc_preload.so headroom: {preload_limit - len(preload_data)} B below {preload_limit} B cap")
 
     cfg = f"""#pragma once

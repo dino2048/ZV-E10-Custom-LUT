@@ -346,7 +346,17 @@ class FastUploadTest(unittest.TestCase):
         self.assertTrue(any("printf %s" in call.args[0]
                             for call in shell.call_args_list))
 
-    def test_routes_at_65536_boundary_and_falls_back_above(self):
+    def test_uses_session_upload_limit_for_large_payload(self):
+        camera = self.make_camera({"state": "ready", "write_mode": True,
+                                   "upload": {"action": "upload-file", "max_bytes": 1 << 20}})
+        data = b"A" * 67556
+        dest = f"{DEVICE_DIR}/stage-ab12/preload"
+        with patch.object(camera, "upload_file") as upload, patch.object(camera, "verify") as verify:
+            camera.write_stage(data, dest)
+        upload.assert_called_once_with(data, dest)
+        verify.assert_called_once_with(dest, md5(data))
+
+    def test_routes_at_advertised_boundary_and_falls_back_above(self):
         camera = self.make_camera({"state": "ready", "write_mode": True,
                                    "upload": {"action": "upload-file", "max_bytes": 65536}})
         exact = b"A" * 65536

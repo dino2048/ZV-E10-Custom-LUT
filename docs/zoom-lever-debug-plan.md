@@ -1,25 +1,16 @@
 # W/T 变焦拨杆与虚拟模式拨盘 — FW 2.03 分阶段真机安全验证与回退方案（方案 B）
 
 > [!NOTE]
-> **阶段 11**　FW 2.03 常规拨盘版默认关闭诊断，机主反馈动画比之前明显流畅。日常安装请使用常规包，保留安装器的默认日志检查。
->
-> **P3 更新**　阶段 8 将 W/T 合并为「拨杆功能」。机主确认四行菜单版本在一代 ZV-E10 固件 2.03 上工作正常。阶段 5–7 记录的是旧版六行菜单的实机结果。
->
-> **实机验证状态（2026-12-16）**：本实验分支（`feat/zoom-lever-debug`）已在第一代 Sony ZV-E10 **固件 2.03**（`/version.txt` = `30110_06.2026060501`，`jiritsu` 后端）上完整通过 **阶段 0 → 阶段 1 → 阶段 2 → 阶段 3 → 阶段 4A → 阶段 4B → 阶段 4C** 全部实机验收。
-> - 安装器已强制校验：含 `zvc_zoom_lever.bin` 或 `target_firmware == "2.03"` 的实验包在 FW 2.02 会话上会在**零写入前直接拒绝**。
-> - 跨 OS 复验 `verify_repro_build.py --all` 与正式发版决策前，**保持 `prebuilt/`（稳定 9 件套）与 `main` 原样未改动**。
-> - 架构说明、关键硬件约束、跨 OS 可复现构建与完整哈希锁定表见：[zoom-lever-handoff.md](zoom-lever-handoff.md)。
-
----
+> 第三节记录合并上游 v0.4.8 之前的实机测试，保留当时的功能和结果。当前分支的独立快捷键、拨盘切换和升级步骤见[交接文档](zoom-lever-handoff.md)。合并版仍待实机验收。
 
 ## 一、安全边界与真实风险声明
 
 ### 代码可证实的隔离边界
 1. **不改写 `/usr` 只读固件分区**：部署仅写入 `/setting/zvc/` 与 `/etc/ld.so.preload`（沿用现有稳定版预加载入口，完整保留第三方预加载项如 `/setting/zvm/libzvm_preload.so`）。
-2. **`libzvc_preload.so` 零 Sony 输入符号导出**：与稳定版 `v0.4.6` 一致，`.dynsym` 不导出任何 `snd_InfraInputEvent_to_InputServant` 或 `InputService::*` 符号。输入拦截通过 `zvc_boot.elf` 在 `im.elf` 冻结窗口内安装的字节门禁休眠跳板（`src/zoom_lever/zoom_lever_gates.S`）实现；这意味着 `zvc.disable`、`boot.guard`、`zoom_lever.disable`、默认关闭状态、FW 2.02 及非 `im.elf` 进程均 **100% 保持原厂输入路径**。
+2. **输入入口**：预加载库不导出 Sony 输入符号。触控模块统一处理 `createEvent`，拨盘模块只在 2.03 十件套中启用。
 3. **浏览菜单不加载模块、不修改 `WidgetSystem`**：第 7 标签文案由宿主只读返回，不会绕过 `zoom_lever.guard` 或触发 `zvl_init()`。
 4. **首期收敛高风险面**：
-   - W/T 共用 **C4 单槽**（`ZVL_ENABLE_VSLOT_B = 0`，不触碰镜头实体 `Focus Hold`）。设置失败时提示「无法应用变焦拨杆设置」；
+   - 快捷键直接使用原厂事件。C4 仅用于处理旧配置恢复，保留用户手动修改。
    - **虚拟模式拨盘默认仅在拍照（Still）模式下生效（`ZVL_DIAL_STILL_ONLY = 1`）**，选择虚拟模式拨盘后，W/T在视频与 S&Q 模式透传回原厂变焦；
    - **关闭全局 60 Hz 刷新率修改**（`ZVL_ENABLE_WS_60HZ = 0`，保持 30 Hz 原厂节拍）；
    - 5 个 `libObj.so` 精灵脏标辅助函数（`SPR[0..4]`）均锁定 FW 2.03 实机捕获的完整 16B/10B 机器码签名后启用（`ZVL_ENABLE_UNEXPORTED_SPRITE = 1`）。
@@ -28,24 +19,23 @@
 ### 明确不作无证据承诺的风险点
 - **不能保证“零 NVRAM 写入”或“拔电池必然复原”**：本模块代码不显式调用 `Backup_sync_subsystem`，但原厂系统正常关机或其他模块可能将内存中的 Backup 值同步至 NVRAM；曝光模式、`Shoot Mode`、PP 及 C4 快捷槽（`Backup_write`）均属于机身设置写入。实机验证中已对写前、写后、切回原厂与冷启动后的实际读回值完成核验。
 - **不能假设崩溃后一定能进 USB 服务会话**：若异常导致无法切入大容量存储或 `im.elf` 反复崩溃，软件停用标记可能无法写入，最终硬件恢复兜底依赖阶段 0 的完整 eMMC 备份（用户区 + B0/B1）与 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 恢复流程。
-- **`jiritsu` 64 KiB 输出上限运维提示**：使用 `zv-e10-toolkit` 的 `jiritsu` 后端只读备份相机文件时，单条 shell 命令输出不得超过 `65,536 B`（否则 `base64` 大于 ~32 KiB 的文件会触发协议响应超限）。需按 24 KiB 分块 `dd | busybox base64` 读取，详见 [jiritsu-64k-output-limit.md](jiritsu-64k-output-limit.md)。
 
 ---
 
 ## 二、构建档位说明（全部 6 档均纳入 `verify_repro_build.py --all` 锁定）
 
-| 构建命令 | 输出目录（`src/zvc_boot/build/lcd-ui-icons-release/...`） | `libzvc_preload.so` 尺寸与传输 | 用途与实机状态 |
-| --- | --- | --- | --- |
-| `python3 -B tools/build_release.py` | `manual-install/`（9 件） | `60,412 B`（余量 `5,124 B`） | 源码稳定版基线（FW 2.02 & 2.03），按本次构建清单核验 |
-| `python3 -B tools/build_release.py --zoom-probe` | `zoom-probe-203/manual-install/`（10 件） | `64,144 B`（余量 `1,392 B`） | **阶段 1 只读探针**（零输入 Hook、零写入）— 基线实机通过 |
-| `python3 -B tools/build_release.py --zoom-passthrough` | `zoom-passthrough-203/manual-install/`（10 件） | `64,296 B`（余量 `1,240 B`） | **阶段 2 仅转发计数**（字节门禁跳板、零消费、零写入）— 基线实机通过 |
-| `python3 -B tools/build_release.py --zoom-dial-dryrun` | `zoom-dial-dryrun-203/manual-install/`（10 件） | `64,296 B`（余量 `1,240 B`） | **阶段 3 仅拨盘显示演练**（30 Hz 渲染、零机身写入）— 基线实机通过 |
-| `python3 -B tools/build_release.py --experimental-zoom-lever` | `zoom-lever-203/manual-install/`（10 件） | `64,664 B`（余量 `872 B`） | **正式实验版**（单槽 C4、拍照专用虚拟拨盘、独立旋转与确认速度）— P3 实机通过 |
-| `python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag` | `zoom-lever-203/flight-diag/manual-install/`（10 件） | `68,360 B`（自动分块上传） | 带 `flight.log` / `crash.log` / `zoom_diag.log` 诊断版 |
+| 构建命令 | 输出目录（`src/zvc_boot/build/lcd-ui-icons-release/...`） | 用途 |
+| --- | --- | --- |
+| `python3 -B tools/build_release.py` | `manual-install/`（9 件） | 独立 W/T 快捷键，支持 2.02 和 2.03 |
+| `python3 -B tools/build_release.py --zoom-probe` | `zoom-probe-203/manual-install/`（10 件） | 只读探针 |
+| `python3 -B tools/build_release.py --zoom-passthrough` | `zoom-passthrough-203/manual-install/`（10 件） | 输入透传计数 |
+| `python3 -B tools/build_release.py --zoom-dial-dryrun` | `zoom-dial-dryrun-203/manual-install/`（10 件） | 拨盘显示演练 |
+| `python3 -B tools/build_release.py --experimental-zoom-lever` | `zoom-lever-203/manual-install/`（10 件） | 独立快捷键和虚拟拨盘，日常使用 |
+| `python3 -B tools/build_release.py --experimental-zoom-lever --flight-diag` | `zoom-lever-203/flight-diag/manual-install/`（10 件） | 拨盘诊断日志，仅用于排查 |
 
 ---
 
-## 三、分阶段隔离验证流程与实机验收记录（FW 2.03）
+## 三、历史实机验收记录（合并前，FW 2.03）
 
 ### 阶段 0：离线验证与只读基线核对 — **PASS**
 1. 主机配置 xPack GNU Arm Embedded GCC `15.2.1-1.1`（`ZVC_ARM_TOOLCHAIN`），通过 `verify_repro_build.py --all`、宿主 C 单测（9/9）、`tools/test_install.py`（20/20）与 `test_zoom_gates_offline.py`。
@@ -205,5 +195,5 @@ Windows 离线验证已通过 17 组宿主测试、20 项安装器测试、8 处
 - **L2（怀疑预加载库或跳板异常，仍可连接 `jiritsu`）**：
   1. 先拉日志与文件清单；
   2. 用仓库稳定版 `prebuilt/`（9 件套）重跑 `tools/install.py --no-seed-packs` 回退；或运行 `tools/uninstall.py --remove-preload`（保留 `/etc/ld.so.preload` 第三方条目与用户滤镜数据，详见 [recovery.md](recovery.md)）；
-  3. 若需清理残留实验文件，确认已备份后再手动删除 `/setting/zvc/zvc_zoom_lever.bin`、`zoom_lever.cfg`、`zoom_lever.guard`（重装稳定版不会主动删除，也不会加载它们）。
+  3. 若需清理残留实验文件，确认已备份后再手动删除 `/setting/zvc/zvc_zoom_lever.bin`、`zoom_dial.cfg`、`zoom_keys.cfg`、`zoom_lever.guard`（重装稳定版不会主动删除，也不会加载它们）。
 - **L3（无法开机或无法建立 USB 服务会话）**：停止反复拔插电池重试，保留阶段 0 的完整 eMMC 备份，按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 的硬件恢复流程处理。

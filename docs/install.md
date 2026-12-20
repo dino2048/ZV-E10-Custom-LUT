@@ -69,6 +69,8 @@ python -B -c "import sys,pathlib; sys.path.insert(0,'tools'); from camera_instal
 | `zvc_lcd_icons.bin` | 屏幕界面图标 |
 | `zvc_menu_touch.bin` | 菜单触控 |
 
+升级或回退拨盘版前，请备份 `/setting/zvc/` 下已有的 `zoom_lever.cfg`、`zoom_keys.cfg` 和 `zoom_dial.cfg`。若旧版仍占用 C4，先通过 2.03 拨盘版恢复并核对原设置，再切回上游。
+
 ## 3. 安装并验收
 
 在本仓库根目录运行，将两处路径替换为实际路径。若 toolkit 客户端需要其虚拟环境，在 `--python` 中填入对应解释器。
@@ -80,7 +82,7 @@ python -B tools/install.py `
   --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
 ```
 
-脚本先检查固件、会话和整套文件的 SHA-256，再备份将被替换的文件，通过暂存回读后才替换正式文件，并再次回读。如果 `state.json` 声明了 toolkit 的 `upload` 动作，文件会使用单次传输（2.02 FileControl、2.03 SET_FILE2）。旧版 toolkit 使用分块上传，采用同样的校验。安装会保留已有的预加载项。安装后，在 toolkit 客户端的相机提示符执行：
+脚本先检查固件、会话和整套文件的 SHA-256，再备份将被替换的文件，通过暂存回读后才替换正式文件，并再次回读。安装器根据 Toolkit 会话声明的能力上传文件，并回读核对 MD5。安装会保留已有的预加载项。安装后，在 toolkit 客户端的相机提示符执行：
 
 ```sh
 cd /setting/zvc && busybox md5sum zvc_fl4.ko style_menu.bin lut_view.bin zve10_looks.bin zvc_boot.elf libzvc_preload.so zvc_lcd_ui.bin zvc_lcd_icons.bin zvc_menu_touch.bin
