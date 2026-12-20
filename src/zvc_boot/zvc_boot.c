@@ -475,9 +475,17 @@ typedef struct {
 #define TOUCH_UNDO_COUNT 0
 #define TOUCH_UNDO_BYTES 0
 #endif
-static UndoWrite undo[32 + ICON_UNDO_COUNT + TOUCH_UNDO_COUNT];
+#ifdef ZOOM_BRIDGE_SO
+#include "../zoom_lever/zoom_lever.h"
+#define ZOOM_UNDO_COUNT 10
+#define ZOOM_UNDO_BYTES (sizeof(zoom_gates) + sizeof(ZvlBridge) + 80)
+#else
+#define ZOOM_UNDO_COUNT 0
+#define ZOOM_UNDO_BYTES 0
+#endif
+static UndoWrite undo[32 + ICON_UNDO_COUNT + TOUCH_UNDO_COUNT + ZOOM_UNDO_COUNT];
 /* The native patch sites take ~110 bytes, including menu and ProductEntry branches. */
-static u8 original[DA_SIZE + LV_SIZE + sizeof(ZvcUiBinding) + sizeof(LvState) + 256 + sizeof(u32) + ICON_UNDO_BYTES + TOUCH_UNDO_BYTES];
+static u8 original[DA_SIZE + LV_SIZE + sizeof(ZvcUiBinding) + sizeof(LvState) + 256 + sizeof(u32) + ICON_UNDO_BYTES + TOUCH_UNDO_BYTES + ZOOM_UNDO_BYTES];
 static u32 undo_count, undo_bytes;
 
 static int journal_write(long fd, u32 va, const u8 *buf, u32 n)
@@ -609,6 +617,47 @@ static CheckedFile icon_file;
 #ifdef TOUCH_BRIDGE_SO
 static CheckedFile touch_file;
 #endif
+#ifdef ZOOM_BRIDGE_SO
+static CheckedFile zoom_file;
+static u8 zl_image[ZVL_LIMIT + 44u];
+
+static void check_zoom_image(void)
+{
+    const char *path = ZVC_SETTINGS "/zvc_zoom_lever.bin";
+    long fd = sc6(SYS_OPEN, (long)path, 0, 0, 0, 0, 0);
+    if (fd < 0) {
+        zoom_file.path = 0;
+        return;
+    }
+    if (sc6(197, fd, (long)&zoom_file.stamp, 0, 0, 0, 0)) {
+        sc6(SYS_CLOSE, fd, 0, 0, 0, 0, 0);
+        zoom_file.path = 0;
+        return;
+    }
+    int n = read_and_close(fd, zl_image, sizeof(zl_image));
+    zoom_file.path = path;
+    if (n < 48 || zoom_file.stamp.size != (u32)n || !unchanged(&zoom_file) ||
+        get32(zl_image) != ZVL_MAGIC || get32(zl_image + 4) != ZVL_ABI ||
+        get32(zl_image + 8) != (u32)n - 16u ||
+        get32(zl_image + 12) != zvc_crc32(zl_image + 16, (u32)n - 16u)) {
+        zoom_file.path = 0;
+        return;
+    }
+    u32 code_size = (u32)n - 44u;
+    for (u32 i = 0; i < 6u; ++i) {
+        u32 e = get32(zl_image + 16u + i * 4u);
+        if ((e & 1u) == 0u || (e & ~1u) >= code_size) {
+            zoom_file.path = 0;
+            return;
+        }
+    }
+    u32 slot_state = get32(zl_image + 40u);
+    if ((slot_state & 3u) != 0u || slot_state > code_size - 4u ||
+        get32(zl_image + 44u + slot_state) != 0u) {
+        zoom_file.path = 0;
+    }
+}
+#endif
 #if defined(ICON_BRIDGE_SO) || defined(TOUCH_BRIDGE_SO)
 static void check_optional(CheckedFile *file, const char *path, u32 limit,
                            int minimum, u32 magic, u32 abi)
@@ -637,6 +686,9 @@ static int prepare_ui_files(void)
     _Static_assert(sizeof(ZvtImageHeader) + ZVT_LIMIT <= sizeof(image), "touch scratch size");
     check_optional(&touch_file, ZVC_SETTINGS "/zvc_menu_touch.bin", sizeof(ZvtImageHeader) + ZVT_LIMIT,
                    (int)sizeof(ZvtImageHeader) + 4, ZVT_MAGIC, ZVT_ABI);
+#endif
+#ifdef ZOOM_BRIDGE_SO
+    check_zoom_image();
 #endif
     return 0;
 }
@@ -874,6 +926,109 @@ static int install_menu_touch_gates(long fd, u32 libobj, u32 lv_base, u32 preloa
 }
 #endif
 
+#ifdef ZOOM_BRIDGE_SO
+static int is_fw_203_boot(void)
+{
+    u8 ver[32];
+    int n = read_file_all("/version.txt", ver, sizeof(ver));
+    return n >= 19 && memeq(ver, (const u8 *)"30110_06.2026060501", 19u) &&
+           (n == 19 || ver[19] == '\n' || ver[19] == '\r' || ver[19] == '\0');
+}
+
+/* Handles both 4-byte aligned (8B+) and halfword-aligned 4k+2 (10B+: nop + ldr.w pc) Thumb sites. */
+static int install_zoom_jump(long fd, u32 physical, u32 target, u32 len)
+{
+    if ((physical & 2u) == 0u) {
+        if (len < 8u || len > 16u)
+            return -22;
+        return install_jump(fd, physical, target, len);
+    }
+    if (len < 10u || len > 16u)
+        return -22;
+    u8 instruction[16] = {
+        0x00, 0xbf,
+        0xdf, 0xf8, 0x00, 0xf0,
+        0, 0, 0, 0,
+        0x00, 0xbf, 0x00, 0xbf, 0x00, 0xbf
+    };
+    put32(instruction + 6, target | 1u);
+    return journal_write(fd, physical, instruction, len);
+}
+
+static int install_zoom_lever_gates(long fd, u32 libobj, u32 lv_base, u32 preload)
+{
+    if (!is_fw_203_boot() || !unchanged(&zoom_file) ||
+        file_exists(ZVC_SETTINGS "/zoom_lever.disable") ||
+        file_exists(ZVC_SETTINGS "/zoom_lever.guard"))
+        return 0;
+
+    _Static_assert(ZVL_CAVE_OFFSET >= ZVT_CAVE_OFFSET + sizeof(touch_gates) &&
+                   ZVL_CAVE_OFFSET + sizeof(zoom_gates) <= 6880u,
+                   "zoom lever gates must stay within the native cave");
+
+    static const u8 orig_snd[16]        = {0xf0,0xb5,0x83,0xb0,0x00,0xaf,0x04,0x46,0xeb,0xf7,0x06,0xef,0xc8,0xb9,0x07,0xf1};
+    static const u8 orig_panel[16]      = {0x2d,0xe9,0xf0,0x47,0x0d,0x46,0x2c,0x4e,0x00,0xaf,0x2c,0x4c,0x7e,0x44,0xd1,0xf8};
+    static const u8 orig_direct[16]     = {0x80,0xb5,0x00,0x22,0x00,0xaf,0xff,0xf7,0x36,0xff,0xbd,0xe8,0x80,0x40,0xeb,0xf7};
+    static const u8 orig_convert[16]    = {0x80,0xb5,0x00,0xaf,0xff,0xf7,0x80,0xff,0xbd,0xe8,0x80,0x40,0xeb,0xf7,0x58,0xbf};
+    static const u8 orig_direct_nu[14]  = {0x80,0xb5,0x00,0x22,0x00,0xaf,0xbd,0xe8,0x80,0x40,0xff,0xf7,0x5d,0xbf};
+    static const u8 orig_cap[16]        = {0x2d,0xe9,0xf0,0x47,0x0e,0x46,0x00,0xaf,0x3c,0x4c,0xec,0xf7,0xee,0xec,0xb0,0x68};
+    static const u8 orig_fmag[16]       = {0x2d,0xe9,0xf0,0x41,0x08,0x46,0x00,0xaf,0x20,0x4d,0x0c,0x46,0xd1,0xf8,0x00,0x80};
+    static const u8 zero_cave[sizeof(zoom_gates)];
+    static const ZvlBridge empty;
+    u32 cave = lv_base + ZVL_CAVE_OFFSET;
+    u32 bridge = preload + ZOOM_BRIDGE_SO;
+    u8 cur[sizeof(zoom_gates)];
+    u8 lit_panel_raw[4];
+
+    if (mem_rd(fd, libobj + 0x11C62Cu, cur, sizeof(orig_snd)) || !memeq(cur, orig_snd, sizeof(orig_snd)) ||
+        mem_rd(fd, libobj + 0x11FAE0u, cur, sizeof(orig_panel)) || !memeq(cur, orig_panel, sizeof(orig_panel)) ||
+        mem_rd(fd, libobj + 0x11FD46u, cur, sizeof(orig_direct)) || !memeq(cur, orig_direct, sizeof(orig_direct)) ||
+        mem_rd(fd, libobj + 0x11FE50u, cur, sizeof(orig_convert)) || !memeq(cur, orig_convert, sizeof(orig_convert)) ||
+        mem_rd(fd, libobj + 0x11FCF4u, cur, sizeof(orig_direct_nu)) || !memeq(cur, orig_direct_nu, sizeof(orig_direct_nu)) ||
+        mem_rd(fd, libobj + 0x11F32Cu, cur, sizeof(orig_cap)) || !memeq(cur, orig_cap, sizeof(orig_cap)) ||
+        mem_rd(fd, libobj + 0x11E650u, cur, sizeof(orig_fmag)) || !memeq(cur, orig_fmag, sizeof(orig_fmag)) ||
+        mem_rd(fd, libobj + 0x11FB98u, lit_panel_raw, sizeof(lit_panel_raw)) ||
+        mem_rd(fd, cave, cur, sizeof(zoom_gates)) || !memeq(cur, zero_cave, sizeof(zoom_gates)) ||
+        mem_rd(fd, bridge, cur, sizeof(empty)) || !memeq(cur, (const u8 *)&empty, sizeof(empty))) {
+        log_s("zoom lever gate unavailable\n");
+        return 0;
+    }
+
+    u8 code[sizeof(zoom_gates)];
+    memcp(code, zoom_gates, sizeof(code));
+    put32(code + ZOOM_BRIDGE_PTR,     bridge);
+    put32(code + ZOOM_RESUME_SND,     libobj + 0x11C635u);
+    put32(code + ZOOM_RESUME_PANEL,   libobj + 0x11FAE9u);
+    put32(code + ZOOM_LIT_PANEL,      get32(lit_panel_raw));
+    put32(code + ZOOM_TARGET_DIRECT,  libobj + 0x11FBBDu);
+    put32(code + ZOOM_RESUME_DIRECT,  libobj + 0x11FD51u);
+    put32(code + ZOOM_TARGET_CONVERT, libobj + 0x11FD59u);
+    put32(code + ZOOM_RESUME_CONVERT, libobj + 0x11FE59u);
+    put32(code + ZOOM_RESUME_CAP,     libobj + 0x11F335u);
+    put32(code + ZOOM_RESUME_FMAG,    libobj + 0x11E659u);
+    put32(code + ZOOM_RESUME_CREATE,  libobj + 0x11C8A5u);
+
+    u32 mark = undo_count;
+    /* Only the touch gate patches createEvent. Its destination switches
+     * between the native shortcuts and this dial ABI adapter. */
+    ZvlBridge binding = {0, 0, 0, ZVL_BRIDGE_READY, cave + ZOOM_GATE_CREATE + 1u};
+    if (journal_write(fd, cave, code, sizeof(code)) ||
+        journal_write(fd, bridge, (const u8 *)&binding, sizeof(binding)) ||
+        install_zoom_jump(fd, libobj + 0x11C62Cu, cave + ZOOM_GATE_SND,         8u) ||
+        install_zoom_jump(fd, libobj + 0x11FAE0u, cave + ZOOM_GATE_CB_PANEL,    8u) ||
+        install_zoom_jump(fd, libobj + 0x11FD46u, cave + ZOOM_GATE_CB_DIRECT,  10u) ||
+        install_zoom_jump(fd, libobj + 0x11FE50u, cave + ZOOM_GATE_CB_CONVERT,  8u) ||
+        install_zoom_jump(fd, libobj + 0x11FCF4u, cave + ZOOM_GATE_CB_DIRECT_NU, 10u) ||
+        install_zoom_jump(fd, libobj + 0x11F32Cu, cave + ZOOM_GATE_CB_CAP,      8u) ||
+        install_zoom_jump(fd, libobj + 0x11E650u, cave + ZOOM_GATE_CB_FMAG,     8u)) {
+        log_s("zoom lever gate write failed\n");
+        return rollback_to(fd, mark) ? -5 : 0;
+    }
+    log_s("zoom lever gates installed dormant\n");
+    return 0;
+}
+#endif
+
 static int install_ui(long fd, u32 view, u32 libobj, u32 preload)
 {
     u32 cave = view + 0xA6EA30u;
@@ -910,6 +1065,10 @@ static int install_ui(long fd, u32 view, u32 libobj, u32 preload)
 #endif
 #ifdef TOUCH_BRIDGE_SO
     if (install_menu_touch_gates(fd, libobj, lv_base, preload))
+        return -5;
+#endif
+#ifdef ZOOM_BRIDGE_SO
+    if (install_zoom_lever_gates(fd, libobj, lv_base, preload))
         return -5;
 #endif
     return 0;

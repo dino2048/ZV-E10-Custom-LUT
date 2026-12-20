@@ -2,6 +2,8 @@
 
 中文 | [English](install.en.md)
 
+**默认安装**使用 `prebuilt/` 中的稳定版九件套，不含实验拨盘，也不启用诊断日志。需要虚拟拨盘时，请选用 [FW 2.03 拨盘常规版](zoom-lever-handoff.md#四跨-os-可复现构建测试与部署)。如果安装器提示 `diagnostic logging`，请换用常规包。
+
 适用于 Sony ZV-E10 一代（ILCE-ZVE10），支持机身固件 **2.02**（`terminal` 后端）与 **2.03**（`jiritsu` 后端），两版固件均已通过实机安装与菜单激活验证。 [2.03 实机反馈](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
 
 下面以 Windows PowerShell 为例（macOS / Linux 用户可按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 说明启动对应固件的会话，再用相同参数运行 `tools/install.py`）。
@@ -49,10 +51,10 @@ $session = 'C:\zve10\sessions\custom-lut-install'
 - **整机 eMMC 备份（强烈建议）**。同一台相机已有 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 的完整备份时，核对用户区和 B0/B1 的备份文件与校验记录后即可复用。首次备份按 Toolkit 指南将这三个区域各读取两遍并核对哈希。
 - **已装过 5GHz Wi-Fi 解锁的相机**：可直接安装本插件，二者修改范围完全不重叠（本插件不碰 `CautionConfig.so`、Backup 属性或 `/usr`），安装或卸载均不会影响 5GHz Wi-Fi 功能。
 - 在电脑上保留 `/etc/ld.so.preload` 的原始内容，若文件不存在也记录下来。已有安装时另存 `/setting/zvc/` 中的组件、`zve10_looks.bin`、`zvc.cfg`、`packs/`、`last-sd-lut` 和 `look_adj.bin` 中已存在的文件。用读回的文件或哈希确认备份可用。
-- `prebuilt/manifest.json` 记录六个发行文件的字节数和 SHA-256。安装前，在本仓库根目录核对六项均匹配。
+- 在仓库根目录按 `prebuilt/manifest.json` 校验九件套的大小和 SHA-256，同时检查是否混入诊断版。
 
 ```powershell
-python -B -c "import hashlib,json,pathlib; p=pathlib.Path('prebuilt'); m=json.loads((p/'manifest.json').read_text(encoding='utf-8'))['files']; bad=[n for n,x in m.items() if (p/n).stat().st_size!=x['bytes'] or hashlib.sha256((p/n).read_bytes()).hexdigest()!=x['sha256']]; print(bad or 'All payloads match'); raise SystemExit(bool(bad) or len(m)!=6)"
+python -B -c "import sys,pathlib; sys.path.insert(0,'tools'); from camera_install import read_payloads,reject_diagnostic_payloads; p=read_payloads(pathlib.Path('prebuilt')); reject_diagnostic_payloads(p); print('Verified',len(p),'payloads'); raise SystemExit(len(p)!=9 or 'zvc_zoom_lever.bin' in p)"
 ```
 
 | 文件 | 用途 |
@@ -63,6 +65,11 @@ python -B -c "import hashlib,json,pathlib; p=pathlib.Path('prebuilt'); m=json.lo
 | `lut_view.bin` | 滤镜选择与微调面板 |
 | `style_menu.bin` | 主菜单「自定义」标签 |
 | `zve10_looks.bin` | 随附的默认 18 款滤镜包 |
+| `zvc_lcd_ui.bin` | 屏幕校色界面 |
+| `zvc_lcd_icons.bin` | 屏幕界面图标 |
+| `zvc_menu_touch.bin` | 菜单触控 |
+
+升级或回退拨盘版前，请备份 `/setting/zvc/` 下已有的 `zoom_lever.cfg`、`zoom_keys.cfg` 和 `zoom_dial.cfg`。若旧版仍占用 C4，先通过 2.03 拨盘版恢复并核对原设置，再切回上游。
 
 ## 3. 安装并验收
 
@@ -75,14 +82,14 @@ python -B tools/install.py `
   --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
 ```
 
-脚本先检查固件、会话和整套文件的 SHA-256，再备份将被替换的文件，通过暂存回读后才替换正式文件，并再次回读。如果 `state.json` 声明了 toolkit 的 `upload` 动作，文件会使用单次传输（2.02 FileControl、2.03 SET_FILE2）。旧版 toolkit 使用分块上传，采用同样的校验。安装会保留已有的预加载项。安装后，在 toolkit 客户端的相机提示符执行：
+脚本先检查固件、会话和整套文件的 SHA-256，再备份将被替换的文件，通过暂存回读后才替换正式文件，并再次回读。安装器根据 Toolkit 会话声明的能力上传文件，并回读核对 MD5。安装会保留已有的预加载项。安装后，在 toolkit 客户端的相机提示符执行：
 
 ```sh
-cd /setting/zvc && busybox md5sum zvc_fl4.ko style_menu.bin lut_view.bin zve10_looks.bin zvc_boot.elf libzvc_preload.so
+cd /setting/zvc && busybox md5sum zvc_fl4.ko style_menu.bin lut_view.bin zve10_looks.bin zvc_boot.elf libzvc_preload.so zvc_lcd_ui.bin zvc_lcd_icons.bin zvc_menu_touch.bin
 cat /etc/ld.so.preload
 ```
 
-已写入的正式文件的 MD5 应与本地 `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` 一致。机内滤镜包应与六件套中的默认包一致。预加载文件中应出现 `/setting/zvc/libzvc_preload.so`。遇到断连、未收到结果或哈希不符，先停止写入。会话仍可用时保持连接，核对正式文件与脚本输出的备份目录，再决定是否重试。中断可能保留 `zvc.disable` 和 `.maintenance-lock`。确认旧版或新版文件齐全后，再按[恢复指南](recovery.md)处理。
+已写入的正式文件的 MD5 应与本地 `Get-ChildItem prebuilt -File -Exclude manifest.json | Get-FileHash -Algorithm MD5` 一致。升级时保留的有效滤镜包应与升级前备份一致。预加载文件中应出现 `/setting/zvc/libzvc_preload.so`。遇到断连、未收到结果或哈希不符，先停止写入。会话仍可用时保持连接，核对正式文件与脚本输出的备份目录，再决定是否重试。中断可能保留 `zvc.disable` 和 `.maintenance-lock`。确认旧版或新版文件齐全后，再按[恢复指南](recovery.md)处理。
 
 校验通过后，在 toolkit 客户端提示符输入 `exit`，确认 `state.json` 显示会话正常关闭（使用 `jiritsu` 后端时，确认 `loader_files_removed` 和 `service_returned` 均为 `true`）。拔掉 USB，关机，取下电池 5–10 秒再装回后开机。在主菜单第 7 个「自定义」标签中找到滤镜选择和「从SD卡导入LUT」。选一款滤镜，查看实时取景并拍一张 JPEG，确认回放中可见对应效果。用方向键选择微调项，试改一项后按 MENU 取消。再修改并半按快门保存，重新打开滤镜确认值。需要停用时，参阅[恢复指南](recovery.md)。
 

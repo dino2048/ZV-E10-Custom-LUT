@@ -1,5 +1,5 @@
 /* Internal C calls interwork with the ARM preload entry points. Keep the
- * LCD worker in Thumb-2 to fit the 64 KiB upload budget. */
+ * LCD worker in Thumb-2 to reduce preload size. */
 #ifdef ZVC_SHARED_CRC
 #pragma GCC target("thumb")
 #endif

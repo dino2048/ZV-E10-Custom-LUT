@@ -4,6 +4,10 @@
 #include "lcd_cal.h"
 #include "flight_diag.h"
 #include "menu_touch_loader.h"
+#if defined(ZVC_ZOOM_LEVER) && !defined(ZVC_ZOOM_PROBE) && !defined(ZVC_ZOOM_PASSTHROUGH) && !defined(ZVC_ZOOM_DIAL_DRYRUN)
+#include "zoom_lever_loader.h"
+#define ZVC_DIAL_MENU 1
+#endif
 #include "../lut_view/zvc_lang.h"
 
 #define CALL PACK_CALL
@@ -822,7 +826,7 @@ enum PackPage {
 };
 enum RowAction {
     PACK, IMPORT_ALL, DELETE, CANCEL, CONFIRM, ACK, LCD_TOGGLE, LCD_EDIT, LCD_OPEN,
-    LCD_PICK_PRESET, LCD_APPLY, LCD_EXECUTE, LCD_RESET, MENU_TOUCH, ZOOM_OPEN, ZOOM_SET
+    LCD_PICK_PRESET, LCD_APPLY, LCD_EXECUTE, LCD_RESET, MENU_TOUCH, ZOOM_OPEN, ZOOM_SET, DIAL_TOGGLE, DIAL_OPTION
 };
 
 typedef struct {
@@ -1278,10 +1282,25 @@ void zvc_sd_menu_redraw(u32 menu, u32 flags)
             set_text(menu + MENU_FIRST_BUTTON + 4 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
                      zvc_sd_lang_text(zvc_menu_touch_enabled() ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
         } else if (frame()->page == ZOOM) {
-            draw_zoom_label(menu + MENU_FIRST_BUTTON + BUTTON_VALUE_LABEL,
-                            zvc_zoom_lever_get(1));
-            draw_zoom_label(menu + MENU_FIRST_BUTTON + 1 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
-                            zvc_zoom_lever_get(0));
+            for (u32 i = 0; i < browser.row_count; ++i) {
+                PackRow row = browser.rows[i];
+                u32 label = menu + MENU_FIRST_BUTTON + i * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL;
+#ifdef ZVC_DIAL_MENU
+                const ZvlConfig *cfg = zvc_zoom_lever_config();
+                if (row.action == DIAL_TOGGLE) {
+                    set_text(label, zvc_sd_lang_text(zvc_zoom_selected(cfg) == ZVL_FUNC_MODE_DIAL
+                                                    ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
+                    continue;
+                }
+                if (row.action == DIAL_OPTION) {
+                    u32 value = row.index == ZL_DIRECTION ? !!cfg->dial_reverse :
+                                row.index == ZL_ROTATION ? cfg->rotation_speed : cfg->settle_speed;
+                    set_text(label, zvc_zoom_lever_func_name(row.index + 1 + value, ui_lang_mode()));
+                    continue;
+                }
+#endif
+                draw_zoom_label(label, zvc_zoom_lever_get(row.index));
+            }
         }
     } else if (is_custom_tab(menu_root(menu), pack_page())) {
         set_text(menu + MENU_TITLE_LABEL, zvc_sd_lang_text(ZVC_TXT_MENU_LUT));
@@ -1344,6 +1363,15 @@ static void make_lcd_list(PageFrame *current)
                 append_row(LCD_APPLY, i, ZVC_TXT_LCD_MINUS2 + i);
         break;
     case ZOOM:
+#ifdef ZVC_DIAL_MENU
+        append_row(DIAL_TOGGLE, 0, ZVC_TXT_DIAL);
+        if (zvc_zoom_selected(zvc_zoom_lever_config()) == ZVL_FUNC_MODE_DIAL) {
+            append_row(DIAL_OPTION, ZL_DIRECTION, ZVC_TXT_DIRECTION);
+            append_row(DIAL_OPTION, ZL_ROTATION, ZVC_TXT_ROTATION);
+            append_row(DIAL_OPTION, ZL_CONFIRM, ZVC_TXT_CONFIRM);
+            break;
+        }
+#endif
         append_row(ZOOM_OPEN, 1, ZVC_TXT_ZOOM_W);
         append_row(ZOOM_OPEN, 0, ZVC_TXT_ZOOM_T);
         break;
@@ -1583,6 +1611,17 @@ static void choose_row(u32 index)
         if (zvc_menu_touch_set(!zvc_menu_touch_enabled()))
             notice(ZVC_TXT_LCD_FAILED, 0);
         break;
+#ifdef ZVC_DIAL_MENU
+    case DIAL_TOGGLE:
+        if (zvc_zoom_lever_set_func(zvc_zoom_selected(zvc_zoom_lever_config()) == ZVL_FUNC_MODE_DIAL
+                                    ? ZVL_FUNC_STOCK : ZVL_FUNC_MODE_DIAL))
+            notice(ZVC_TXT_ZOOM_FAILED, 0);
+        break;
+    case DIAL_OPTION:
+        if (zvc_zoom_lever_cycle_option(row.index))
+            notice(ZVC_TXT_ZOOM_FAILED, 0);
+        break;
+#endif
     case ZOOM_OPEN: {
         browser.zoom_side = row.index;
         u32 cur = zvc_zoom_lever_get((int)browser.zoom_side);
@@ -1594,7 +1633,7 @@ static void choose_row(u32 index)
     }
     case ZOOM_SET:
         if (zvc_zoom_lever_set((int)browser.zoom_side, row.index))
-            notice(ZVC_TXT_LCD_FAILED, 0);
+            notice(ZVC_TXT_ZOOM_FAILED, 0);
         else
             go_back();
         break;

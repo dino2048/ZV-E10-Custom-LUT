@@ -5,6 +5,8 @@
 #define ZVC_ZOOM_OPT_COUNT 60u
 
 #ifdef ZVC_MENU_TOUCH
+int zvc_touch_gate_ready(void);
+void zvc_select_dial_gate(uint32_t gate);
 int zvc_menu_touch_enabled(void);
 int zvc_menu_touch_set(int enable);
 void zvc_menu_touch_on_boot(void);

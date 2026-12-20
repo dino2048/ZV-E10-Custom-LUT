@@ -1,0 +1,282 @@
+{
+  "toolchain": "xPack GNU Arm Embedded GCC 15.2.1-1.1",
+  "profiles": {
+    "stable-release": {
+      "generation": "e572995b5e1e57f31d047cd0",
+      "manifest_sha256": "d2733d9a96a481bbd9cdf36b79335cee9f2520ce6d2e13727cb16f4e2d87d270",
+      "files": {
+        "zvc_fl4.ko": {
+          "bytes": 19572,
+          "sha256": "f82feb63a363d0613f5133d49074aaf319e0e8d8aff3580c858395793c58f601"
+        },
+        "style_menu.bin": {
+          "bytes": 4064,
+          "sha256": "4c1d78b073faeda52f0497fd955092437dd0dcc35d6d187f062666f3943374ec"
+        },
+        "lut_view.bin": {
+          "bytes": 200,
+          "sha256": "2fdb1afee19d3734af2f5c4950ab800516eeb9f048bb95cbc992a5148b9a8798"
+        },
+        "zve10_looks.bin": {
+          "bytes": 39696,
+          "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
+        },
+        "zvc_boot.elf": {
+          "bytes": 29668,
+          "sha256": "7f3a5bbda402d190a26fbef1b78a171f8a3adaeec205d393d04ddca8dd3fdbb3"
+        },
+        "libzvc_preload.so": {
+          "bytes": 64556,
+          "sha256": "1b58ca9f1cd768ba6f06796f6502d4e80bf36272eba73c0453d175ad3910abb1"
+        },
+        "zvc_lcd_ui.bin": {
+          "bytes": 6564,
+          "sha256": "65d4444e57fe09d48403d2f835963b069a7dcbbd83f964e8d4c12f736db5599c"
+        },
+        "zvc_lcd_icons.bin": {
+          "bytes": 17692,
+          "sha256": "0b12026f99cdc300cb890ec227f878bf81996ee0ebd8451acba72ccb3a59df10"
+        },
+        "zvc_menu_touch.bin": {
+          "bytes": 4950,
+          "sha256": "84fe475a61e7801da1a7839f7d84c148f36f443595fc08ecaf224b085730af97"
+        }
+      }
+    },
+    "zoom-probe-203": {
+      "generation": "e572995b5e1e57f31d047cd0",
+      "manifest_sha256": "698bc01a7acdf73daf15b081c171168b465b5dfadd65cab9e2123edf4bd7cded",
+      "files": {
+        "zvc_fl4.ko": {
+          "bytes": 19572,
+          "sha256": "f82feb63a363d0613f5133d49074aaf319e0e8d8aff3580c858395793c58f601"
+        },
+        "style_menu.bin": {
+          "bytes": 4064,
+          "sha256": "4c1d78b073faeda52f0497fd955092437dd0dcc35d6d187f062666f3943374ec"
+        },
+        "lut_view.bin": {
+          "bytes": 200,
+          "sha256": "2fdb1afee19d3734af2f5c4950ab800516eeb9f048bb95cbc992a5148b9a8798"
+        },
+        "zve10_looks.bin": {
+          "bytes": 39696,
+          "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
+        },
+        "zvc_boot.elf": {
+          "bytes": 29672,
+          "sha256": "5b637234332062ebac908582336d7cb485b06a634fe1f9e9667ef511d836700d"
+        },
+        "libzvc_preload.so": {
+          "bytes": 65932,
+          "sha256": "6fde27b6da01581194cec1c2fb626ecb96bd30e7824915b050c539e2b768af1e"
+        },
+        "zvc_lcd_ui.bin": {
+          "bytes": 6564,
+          "sha256": "65d4444e57fe09d48403d2f835963b069a7dcbbd83f964e8d4c12f736db5599c"
+        },
+        "zvc_lcd_icons.bin": {
+          "bytes": 17692,
+          "sha256": "0b12026f99cdc300cb890ec227f878bf81996ee0ebd8451acba72ccb3a59df10"
+        },
+        "zvc_menu_touch.bin": {
+          "bytes": 4950,
+          "sha256": "84fe475a61e7801da1a7839f7d84c148f36f443595fc08ecaf224b085730af97"
+        },
+        "zvc_zoom_lever.bin": {
+          "bytes": 28368,
+          "sha256": "df231237cac629e7f537969547de7228e942fe90f4c3b0dabb6370f865a6196d"
+        }
+      },
+      "target_firmware": "2.03"
+    },
+    "zoom-passthrough-203": {
+      "generation": "e572995b5e1e57f31d047cd0",
+      "manifest_sha256": "84c5a5eaf1137780b9c5eec43c438c5024be69e793e5c8dc1fcba4dd112f1077",
+      "files": {
+        "zvc_fl4.ko": {
+          "bytes": 19572,
+          "sha256": "f82feb63a363d0613f5133d49074aaf319e0e8d8aff3580c858395793c58f601"
+        },
+        "style_menu.bin": {
+          "bytes": 4064,
+          "sha256": "4c1d78b073faeda52f0497fd955092437dd0dcc35d6d187f062666f3943374ec"
+        },
+        "lut_view.bin": {
+          "bytes": 200,
+          "sha256": "2fdb1afee19d3734af2f5c4950ab800516eeb9f048bb95cbc992a5148b9a8798"
+        },
+        "zve10_looks.bin": {
+          "bytes": 39696,
+          "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
+        },
+        "zvc_boot.elf": {
+          "bytes": 32940,
+          "sha256": "d9257fbbe4a5fd396ec1644c48f85a5b98eeb84b2b6b8bf7a48cbae2c7951e7d"
+        },
+        "libzvc_preload.so": {
+          "bytes": 66172,
+          "sha256": "4eabdf76911445bf58c3bb0c89714653f9d24c383f657268f5f3348cd1dae643"
+        },
+        "zvc_lcd_ui.bin": {
+          "bytes": 6564,
+          "sha256": "65d4444e57fe09d48403d2f835963b069a7dcbbd83f964e8d4c12f736db5599c"
+        },
+        "zvc_lcd_icons.bin": {
+          "bytes": 17692,
+          "sha256": "0b12026f99cdc300cb890ec227f878bf81996ee0ebd8451acba72ccb3a59df10"
+        },
+        "zvc_menu_touch.bin": {
+          "bytes": 4950,
+          "sha256": "84fe475a61e7801da1a7839f7d84c148f36f443595fc08ecaf224b085730af97"
+        },
+        "zvc_zoom_lever.bin": {
+          "bytes": 26982,
+          "sha256": "236cc58239240daddbba7ae02b035e4de9a1d5f0b132e94e35c689c5d28d0f95"
+        }
+      },
+      "target_firmware": "2.03"
+    },
+    "zoom-dial-dryrun-203": {
+      "generation": "e572995b5e1e57f31d047cd0",
+      "manifest_sha256": "74274c1ecbee7c12513a2306464e9d0eaee3055f1295d5ddf557c03b0298d737",
+      "files": {
+        "zvc_fl4.ko": {
+          "bytes": 19572,
+          "sha256": "f82feb63a363d0613f5133d49074aaf319e0e8d8aff3580c858395793c58f601"
+        },
+        "style_menu.bin": {
+          "bytes": 4064,
+          "sha256": "4c1d78b073faeda52f0497fd955092437dd0dcc35d6d187f062666f3943374ec"
+        },
+        "lut_view.bin": {
+          "bytes": 200,
+          "sha256": "2fdb1afee19d3734af2f5c4950ab800516eeb9f048bb95cbc992a5148b9a8798"
+        },
+        "zve10_looks.bin": {
+          "bytes": 39696,
+          "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
+        },
+        "zvc_boot.elf": {
+          "bytes": 32940,
+          "sha256": "d9257fbbe4a5fd396ec1644c48f85a5b98eeb84b2b6b8bf7a48cbae2c7951e7d"
+        },
+        "libzvc_preload.so": {
+          "bytes": 66172,
+          "sha256": "4eabdf76911445bf58c3bb0c89714653f9d24c383f657268f5f3348cd1dae643"
+        },
+        "zvc_lcd_ui.bin": {
+          "bytes": 6564,
+          "sha256": "65d4444e57fe09d48403d2f835963b069a7dcbbd83f964e8d4c12f736db5599c"
+        },
+        "zvc_lcd_icons.bin": {
+          "bytes": 17692,
+          "sha256": "0b12026f99cdc300cb890ec227f878bf81996ee0ebd8451acba72ccb3a59df10"
+        },
+        "zvc_menu_touch.bin": {
+          "bytes": 4950,
+          "sha256": "84fe475a61e7801da1a7839f7d84c148f36f443595fc08ecaf224b085730af97"
+        },
+        "zvc_zoom_lever.bin": {
+          "bytes": 30302,
+          "sha256": "f3bc1573e12bf3e8e2937d3f8ba1ef8531b00d57c0802b4d105a067d0684e50c"
+        }
+      },
+      "target_firmware": "2.03"
+    },
+    "zoom-lever-203": {
+      "generation": "e572995b5e1e57f31d047cd0",
+      "manifest_sha256": "b3c84f3ceba0f713308eb6e0290133a2e3337efe2e5abc8e943222e749cfa25a",
+      "files": {
+        "zvc_fl4.ko": {
+          "bytes": 19572,
+          "sha256": "f82feb63a363d0613f5133d49074aaf319e0e8d8aff3580c858395793c58f601"
+        },
+        "style_menu.bin": {
+          "bytes": 4064,
+          "sha256": "4c1d78b073faeda52f0497fd955092437dd0dcc35d6d187f062666f3943374ec"
+        },
+        "lut_view.bin": {
+          "bytes": 200,
+          "sha256": "2fdb1afee19d3734af2f5c4950ab800516eeb9f048bb95cbc992a5148b9a8798"
+        },
+        "zve10_looks.bin": {
+          "bytes": 39696,
+          "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
+        },
+        "zvc_boot.elf": {
+          "bytes": 32944,
+          "sha256": "c3063495a6a92b18fe53ae648501c3e64adbba62169a6757b472a1e6a4717b74"
+        },
+        "libzvc_preload.so": {
+          "bytes": 67556,
+          "sha256": "f83d103503e1ff04c2e1871bed800bccfdabe0ad707b5ef69ace2f5a452ec36a"
+        },
+        "zvc_lcd_ui.bin": {
+          "bytes": 6564,
+          "sha256": "65d4444e57fe09d48403d2f835963b069a7dcbbd83f964e8d4c12f736db5599c"
+        },
+        "zvc_lcd_icons.bin": {
+          "bytes": 17692,
+          "sha256": "0b12026f99cdc300cb890ec227f878bf81996ee0ebd8451acba72ccb3a59df10"
+        },
+        "zvc_menu_touch.bin": {
+          "bytes": 4950,
+          "sha256": "84fe475a61e7801da1a7839f7d84c148f36f443595fc08ecaf224b085730af97"
+        },
+        "zvc_zoom_lever.bin": {
+          "bytes": 28882,
+          "sha256": "cc59646267564d7e3fb8d8b54925e821133475b19173a5a7f61c32ff0075f68d"
+        }
+      },
+      "target_firmware": "2.03"
+    },
+    "zoom-lever-203-diag": {
+      "generation": "e572995b5e1e57f31d047cd0",
+      "manifest_sha256": "ee66d4435c98e29b4099f36d48d6853ee60f38e7e09390be0f596adbfd43ce49",
+      "files": {
+        "zvc_fl4.ko": {
+          "bytes": 19572,
+          "sha256": "f82feb63a363d0613f5133d49074aaf319e0e8d8aff3580c858395793c58f601"
+        },
+        "style_menu.bin": {
+          "bytes": 4064,
+          "sha256": "4c1d78b073faeda52f0497fd955092437dd0dcc35d6d187f062666f3943374ec"
+        },
+        "lut_view.bin": {
+          "bytes": 200,
+          "sha256": "2fdb1afee19d3734af2f5c4950ab800516eeb9f048bb95cbc992a5148b9a8798"
+        },
+        "zve10_looks.bin": {
+          "bytes": 39696,
+          "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
+        },
+        "zvc_boot.elf": {
+          "bytes": 32944,
+          "sha256": "223ada925c971c4c30b14bb7d6511ebc876970fc395379ed8a389b51c8f9a33f"
+        },
+        "libzvc_preload.so": {
+          "bytes": 71244,
+          "sha256": "bd4954f7a14d626928ce551aefb787143ea4e080450904b4333782840956e16f"
+        },
+        "zvc_lcd_ui.bin": {
+          "bytes": 6564,
+          "sha256": "65d4444e57fe09d48403d2f835963b069a7dcbbd83f964e8d4c12f736db5599c"
+        },
+        "zvc_lcd_icons.bin": {
+          "bytes": 17692,
+          "sha256": "0b12026f99cdc300cb890ec227f878bf81996ee0ebd8451acba72ccb3a59df10"
+        },
+        "zvc_menu_touch.bin": {
+          "bytes": 5134,
+          "sha256": "9046dbeece70827b584a554a28552f27b546b8aa09aeeab24a0f288578629bd3"
+        },
+        "zvc_zoom_lever.bin": {
+          "bytes": 29906,
+          "sha256": "a4b58c6a41ef95e8b29047a9c06cec1636c6ec1df4e28a2ab6484f2ef8c122df"
+        }
+      },
+      "target_firmware": "2.03"
+    }
+  }
+}

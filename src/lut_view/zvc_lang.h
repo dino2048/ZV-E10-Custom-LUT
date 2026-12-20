@@ -41,6 +41,11 @@ enum {
     ZVC_TXT_LCD_PRESET_STORED,
     ZVC_TXT_MENU_TOUCH,
     ZVC_TXT_DISPLAY_PAGE,
+    ZVC_TXT_ZOOM_FAILED,
+    ZVC_TXT_DIAL,
+    ZVC_TXT_DIRECTION,
+    ZVC_TXT_ROTATION,
+    ZVC_TXT_CONFIRM,
     ZVC_TXT_ZOOM_PAGE,
     ZVC_TXT_ZOOM_W,
     ZVC_TXT_ZOOM_T,
@@ -106,6 +111,11 @@ enum {
     X(LCD_PRESET_STORED, "已应用到", "已套用至", "Applied: ") \
     X(MENU_TOUCH, "菜单触控", "選單觸控", "Menu Touch") \
     X(DISPLAY_PAGE, "屏幕校色与触控", "螢幕校色與觸控", "Display & Touch") \
+    X(ZOOM_FAILED, "拨杆设置失败", "撥桿設定失敗", "Lever setting failed") \
+    X(DIAL, "虚拟模式拨盘", "虛擬模式撥盤", "Virtual Mode Dial") \
+    X(DIRECTION, "拨盘方向", "撥盤方向", "Dial Direction") \
+    X(ROTATION, "旋转速度", "旋轉速度", "Rotation Speed") \
+    X(CONFIRM, "确认速度", "確認速度", "Confirm Speed") \
     X(ZOOM_PAGE, "变焦拨杆", "變焦撥桿", "Zoom Lever") \
     X(ZOOM_W, "变焦拨杆 W", "變焦撥桿 W", "Zoom Lever W") \
     X(ZOOM_T, "变焦拨杆 T", "變焦撥桿 T", "Zoom Lever T") \

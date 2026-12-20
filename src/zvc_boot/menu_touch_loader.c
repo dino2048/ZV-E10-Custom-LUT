@@ -1,13 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifdef ZVC_MENU_TOUCH
 #include "menu_touch_loader.h"
+#include "../zoom_lever/zoom_lever.h"
 #include "pack_store.h"
+#include "zvc_guard.h"
 #include "sd_update.h"
 #include "../menu_touch/menu_touch.h"
 #include "../lut_view/zvc_lang.h"
 
+#define MT_THUMB __attribute__((target("thumb")))
+
 #define TOUCH_CFG_PATH ZVC_SETTINGS "/menu_touch.cfg"
-#define ZOOM_CFG_PATH  ZVC_SETTINGS "/zoom_lever.cfg"
+#define ZOOM_CFG_PATH  ZVC_SETTINGS "/zoom_keys.cfg"
 #define TOUCH_BIN_PATH ZVC_SETTINGS "/zvc_menu_touch.bin"
 
 __attribute__((used)) ZvtBridge zvc_touch_bridge;
@@ -24,7 +28,7 @@ static int live_touch_menu(void *unused, ZvtMenu *snapshot)
 
 static int touch_cfg_loaded;
 static int touch_cfg_on;
-static int zoom_cfg_loaded;
+static int zoom_cfg_loaded, zoom_blocked;
 static uint32_t zoom_w_idx, zoom_t_idx;
 static void *touch_code;
 static uint32_t touch_press_entry, touch_release_entry, touch_create_entry;
@@ -98,7 +102,7 @@ uint32_t zvc_zoom_lever_res_id(uint32_t idx)
     return idx < ZVC_ZOOM_OPT_COUNT ? zoom_res_id[idx] : 0u;
 }
 
-static long map_rw_touch(uint32_t size)
+MT_THUMB long zvc_map_rw(uint32_t size)
 {
     register long r0 __asm__("r0") = 0;
     register long r1 __asm__("r1") = size;
@@ -111,7 +115,7 @@ static long map_rw_touch(uint32_t size)
     return r0;
 }
 
-static int read_exact_touch(long fd, void *buf, uint32_t n)
+MT_THUMB int zvc_read_exact(long fd, void *buf, uint32_t n)
 {
     uint8_t *p = buf;
     while (n) {
@@ -126,15 +130,23 @@ static int read_exact_touch(long fd, void *buf, uint32_t n)
     return 1;
 }
 
-static uint32_t find_caution_base_maps(void)
+MT_THUMB uint32_t zvc_find_so_base(const char *needle, uint32_t nlen)
 {
+    if (!needle || !nlen)
+        return 0;
     long fd = PACK_CALL(5, "/proc/self/maps", 0, 0);
     if (fd < 0)
         return 0;
     char buf[512];
     uint32_t line_addr = 0, found = 0;
-    int in_addr = 1, match = 0;
-    static const char needle[] = "CautionConfig.so";
+    int col = 0; /* 0=start_addr, 1=end_addr, 2=perms, 3=offset, 4=dev/inode/path */
+    char perm[4] = {0, 0, 0, 0};
+    int perm_idx = 0;
+    int off_nonzero = 0;
+    int saw_off_char = 0;
+    char path_tail[40];
+    uint32_t tail_len = 0;
+    int in_path = 0;
     for (;;) {
         long n = PACK_CALL(3, fd, buf, sizeof(buf));
         if (n <= 0)
@@ -142,16 +154,28 @@ static uint32_t find_caution_base_maps(void)
         for (long i = 0; i < n; ++i) {
             char c = buf[i];
             if (c == '\n') {
-                if (match == 16) {
-                    found = line_addr;
-                    goto done;
+                if (perm[0] == 'r' && perm[2] == 'x' && saw_off_char && !off_nonzero &&
+                    tail_len == nlen) {
+                    int eq = 1;
+                    for (uint32_t k = 0; k < nlen; ++k) {
+                        if (path_tail[k] != needle[k]) { eq = 0; break; }
+                    }
+                    if (eq) {
+                        found = line_addr;
+                        goto done;
+                    }
                 }
                 line_addr = 0;
-                in_addr = 1;
-                match = 0;
+                col = 0;
+                perm[0] = perm[1] = perm[2] = perm[3] = 0;
+                perm_idx = 0;
+                off_nonzero = 0;
+                saw_off_char = 0;
+                tail_len = 0;
+                in_path = 0;
                 continue;
             }
-            if (in_addr) {
+            if (col == 0) {
                 if (c >= '0' && c <= '9')
                     line_addr = (line_addr << 4) | (uint32_t)(c - '0');
                 else if (c >= 'a' && c <= 'f')
@@ -159,12 +183,28 @@ static uint32_t find_caution_base_maps(void)
                 else if (c >= 'A' && c <= 'F')
                     line_addr = (line_addr << 4) | (uint32_t)(c - 'A' + 10);
                 else
-                    in_addr = 0;
-            } else if (match < 16) {
-                if (c == needle[match])
-                    ++match;
-                else
-                    match = (c == needle[0]) ? 1 : 0;
+                    col = 1;
+            } else if (col == 1) {
+                if (c == ' ') col = 2;
+            } else if (col == 2) {
+                if (c == ' ') col = 3;
+                else if (perm_idx < 4) perm[perm_idx++] = c;
+            } else if (col == 3) {
+                if (c == ' ') col = 4;
+                else {
+                    saw_off_char = 1;
+                    if (c != '0') off_nonzero = 1;
+                }
+            } else {
+                if (c == '/') {
+                    in_path = 1;
+                    tail_len = 0;
+                } else if (in_path) {
+                    if (tail_len < sizeof(path_tail))
+                        path_tail[tail_len++] = c;
+                    else
+                        tail_len = sizeof(path_tail) + 1; /* overflow -> won't match */
+                }
             }
         }
     }
@@ -173,7 +213,7 @@ done:
     return found;
 }
 
-static int load_touch_module(void)
+MT_THUMB static int load_touch_module(void)
 {
     if (touch_code)
         return 1;
@@ -183,19 +223,19 @@ static int load_touch_module(void)
     if (fd < 0)
         return 0;
     ZvtImageHeader hdr;
-    if (!read_exact_touch(fd, &hdr, sizeof(hdr)) || hdr.magic != ZVT_MAGIC ||
+    if (!zvc_read_exact(fd, &hdr, sizeof(hdr)) || hdr.magic != ZVT_MAGIC ||
         hdr.abi != ZVT_ABI || hdr.size < 36 || hdr.size > ZVT_LIMIT + 32) {
         PACK_CALL(6, fd, 0, 0);
         return 0;
     }
     uint32_t code_size = hdr.size - 32u;
-    long mapping = map_rw_touch(code_size);
+    long mapping = zvc_map_rw(code_size);
     if ((uint32_t)mapping >= (uint32_t)-4095) {
         PACK_CALL(6, fd, 0, 0);
         return 0;
     }
     uint8_t *code = (uint8_t *)mapping;
-    int ok = read_exact_touch(fd, code, code_size);
+    int ok = zvc_read_exact(fd, code, code_size);
     PACK_CALL(6, fd, 0, 0);
     /* Verify CRC over the 32-byte table + code body. */
     uint32_t crc = 0xffffffffu;
@@ -229,7 +269,7 @@ static int load_touch_module(void)
             caution = *root - 0x00fab968u;
     }
     if (!caution)
-        caution = find_caution_base_maps();
+        caution = zvc_find_so_base("CautionConfig.so", 16u);
     if (!view || !caution) {
         PACK_CALL(91, code, code_size, 0);
         return 0;
@@ -311,8 +351,35 @@ static void load_zoom_cfg(void)
     if (zoom_cfg_loaded)
         return;
     zoom_w_idx = zoom_t_idx = 0;
-    uint8_t buf[16];
-    int n = zvc_read_all(PACK_CALL(5, ZOOM_CFG_PATH, O_NOFOLLOW | O_NONBLOCK, 0), buf, sizeof(buf));
+    /* A previous failed dial start must leave all lever input stock. */
+    const char *guards[] = { ZVC_SETTINGS "/zoom_lever.disable", ZVC_SETTINGS "/zoom_lever.guard" };
+    for (unsigned i = 0; i < 2; ++i) {
+        long fd = PACK_CALL(5, guards[i], O_NOFOLLOW | O_NONBLOCK, 0);
+        if (fd >= 0) PACK_CALL(6, fd, 0, 0);
+        if (fd != -2) zoom_blocked = 1;
+    }
+#if defined(ZVC_ZOOM_PROBE) || defined(ZVC_ZOOM_PASSTHROUGH) || defined(ZVC_ZOOM_DIAL_DRYRUN)
+    zoom_blocked = 1;
+#endif
+    if (zoom_blocked) {
+        zoom_cfg_loaded = 1;
+        return;
+    }
+    ZvlConfig legacy;
+    uint8_t *buf = (uint8_t *)&legacy;
+    int n = zvc_read_all(PACK_CALL(5, ZOOM_CFG_PATH, O_NOFOLLOW | O_NONBLOCK, 0), buf, sizeof(legacy));
+    /* Import upstream text only when no Fork shortcuts exist. Never
+     * overwrite zoom_lever.cfg: it can contain legacy C4 recovery data. */
+    if (n == -2)
+        n = zvc_read_all(PACK_CALL(5, ZVC_SETTINGS "/zoom_lever.cfg",
+                         O_NOFOLLOW | O_NONBLOCK, 0), buf, sizeof(legacy));
+    if (n == sizeof(legacy) && legacy.magic == ZVL_CFG_MAGIC &&
+        legacy.version == ZVL_CFG_VERSION &&
+        legacy.crc32 == zvc_crc32(buf, sizeof(legacy) - 4u)) {
+        /* Legacy shortcut IDs are C4 selectors, not native event indices. */
+        zoom_w_idx = legacy.lever_disabled || legacy.w_func == ZVL_FUNC_DISABLE;
+        zoom_t_idx = legacy.lever_disabled || legacy.t_func == ZVL_FUNC_DISABLE;
+    }
     if (n == 10 && buf[0] == 'w' && buf[1] == '=' && buf[4] == '\n' &&
         buf[5] == 't' && buf[6] == '=' && buf[9] == '\n' &&
         buf[2] >= '0' && buf[2] <= '9' && buf[3] >= '0' && buf[3] <= '9' &&
@@ -327,6 +394,8 @@ static void load_zoom_cfg(void)
     zoom_cfg_loaded = 1;
 }
 
+static uint32_t dial_gate;
+
 static void publish_zoom_hooks(void)
 {
     uint32_t w_ev = zoom_idx_to_ev(zoom_w_idx);
@@ -334,7 +403,19 @@ static void publish_zoom_hooks(void)
     __atomic_store_n(&zvc_touch_bridge.zoom_w_ev, w_ev, __ATOMIC_RELEASE);
     __atomic_store_n(&zvc_touch_bridge.zoom_t_ev, t_ev, __ATOMIC_RELEASE);
     __atomic_store_n(&zvc_touch_bridge.create_event,
-                     (w_ev || t_ev) ? touch_create_entry : 0u, __ATOMIC_RELEASE);
+                     dial_gate ? dial_gate : ((w_ev || t_ev) ? touch_create_entry : 0u), __ATOMIC_RELEASE);
+}
+
+int zvc_touch_gate_ready(void)
+{
+    return zvc_touch_bridge.ready == ZVT_BRIDGE_READY;
+}
+
+void zvc_select_dial_gate(uint32_t gate)
+{
+    load_zoom_cfg();
+    dial_gate = gate;
+    publish_zoom_hooks();
 }
 
 uint32_t zvc_zoom_lever_get(int is_w)
@@ -348,6 +429,7 @@ int zvc_zoom_lever_set(int is_w, uint32_t idx)
     if (idx >= ZVC_ZOOM_OPT_COUNT)
         return -1;
     load_zoom_cfg();
+    if (zoom_blocked || dial_gate) return -1;
     uint32_t nw = is_w ? idx : zoom_w_idx;
     uint32_t nt = is_w ? zoom_t_idx : idx;
     if ((nw || nt) && !load_touch_module())
