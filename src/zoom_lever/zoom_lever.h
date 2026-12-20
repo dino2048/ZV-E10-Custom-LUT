@@ -42,7 +42,7 @@ typedef enum {
 
 enum { ZVL_SPEED_NORMAL, ZVL_SPEED_FAST, ZVL_SPEED_SLOW, ZVL_SPEED_COUNT };
 
-/* Persisted configuration stored in /setting/zvc/zoom_lever.cfg (32 bytes, CRC32-checked). */
+/* Persisted configuration stored in /setting/zvc/zoom_dial.cfg (32 bytes, CRC32-checked). */
 #define ZVL_CFG_MAGIC   0x434C565Au /* "ZVLC" */
 #define ZVL_CFG_VERSION 1u
 #define ZVL_VSLOT_COUNT 2u
@@ -120,4 +120,5 @@ typedef struct {
     uint32_t on_cb;
     uint32_t on_create;
     uint32_t ready;
+    uint32_t create_gate; /* Thumb adapter for the shared touch gate */
 } ZvlBridge;

@@ -4,12 +4,16 @@
 #include <stdint.h>
 
 enum {
-    ZVT_ABI = 1,
+    ZVT_ABI = 2,
     ZVT_RELEASE = 0x618000,
     ZVT_PRESS = 0x61810c,
     ZVT_HIT = 0x613334,
     ZVT_POSITION = 0x6172cc,
     ZVT_PROLOGUE = 12,
+    ZVT_CREATE_EVENT = 0x11c89a,
+    ZVT_CREATE_EVENT_PROLOGUE = 10,
+    ZVT_ZOOM_STOCK = 0,
+    ZVT_ZOOM_DISABLE = 1,
     ZVT_TAB = 1,
     ZVT_ROW = 2,
     ZVT_PAGE = 3,
@@ -20,13 +24,14 @@ enum {
 };
 
 typedef struct {
-    uint32_t press, release, ready;
+    uint32_t press, release, create_event, ready;
+    uint32_t zoom_w_ev, zoom_t_ev;
 } ZvtBridge;
 
 typedef struct {
     uint32_t magic, abi, size, crc;
-    uint32_t entry_prepare, entry_press, entry_release;
-    uint32_t slot_state, slot_resume_press, slot_resume_release;
+    uint32_t entry_prepare, entry_press, entry_release, entry_create_event;
+    uint32_t slot_state, slot_resume_press, slot_resume_release, slot_resume_create_event;
 } ZvtImageHeader;
 
 typedef struct ZvtNode {

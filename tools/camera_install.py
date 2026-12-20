@@ -30,7 +30,7 @@ ZOOM_LEVER = "zvc_zoom_lever.bin"
 OPTIONAL_IMAGES = {
     LCD_UI: (b"ZVUI", (1,)),
     LCD_ICONS: (b"ZVIC", (3, 4)),
-    MENU_TOUCH: (b"ZVMT", (1,)),
+    MENU_TOUCH: (b"ZVMT", (1, 2)),
     ZOOM_LEVER: (b"ZVZL", (1,)),
 }
 SUPPORTED_SESSIONS = {

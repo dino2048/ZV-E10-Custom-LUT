@@ -363,9 +363,11 @@ class Camera(Boot):
         elif addr == VIEW + 0x301D4E:
             self.events.append(("stock-confirm", a, b))
             result = 1
+        elif addr == LIBOBJ + 0x116574:
+            self.texts[a] = f"res:0x{b:08x}"
         elif addr in (VIEW + 0x2F67D2, VIEW + 0x2FB3E8, VIEW + 0x18BED4,
                       VIEW + 0x18E24C, VIEW + 0x18DFE0, VIEW + 0x18AAA8,
-                      VIEW + 0x88C622, LIBOBJ + 0x11673E, LIBOBJ + 0x116574,
+                      VIEW + 0x88C622, LIBOBJ + 0x11673E,
                       VIEW + 0x861BB4, VIEW + 0x860E70,
                       VIEW + 0x861084, VIEW + 0x861668, VIEW + 0x862868):
             pass
@@ -550,6 +552,13 @@ class Camera(Boot):
 
     def labels(self):
         return [self.label(i) for i in range(self.word(self.page + 8))]
+
+    def value(self, index):
+        assert self.full_screen and index < self.word(self.page + 8)
+        return self.texts.get(OBJECT + 0x9350 + index * LABEL_STRIDE + 0xB60, "")
+
+    def values(self):
+        return [self.value(i) for i in range(self.word(self.page + 8))]
 
     def page_indicator(self):
         return f"{self.texts[PAGE_NUMBER]}/{self.texts[PAGE_COUNT]}"
@@ -857,7 +866,9 @@ class SdUpdateTest(unittest.TestCase):
         self.assertEqual(cam.files[DEST], self.new)
         restarted = Camera(self.new, cam.files[DATA + "zvc.cfg"], storage=cam.storage())
         restarted.enter(restarted.manage)
-        self.assertEqual(restarted.label(1, heading="管理机内滤镜包"), "* Second.bin")
+        self.assertEqual(restarted.label(1, heading="管理机内滤镜包"), "Second.bin")
+        self.assertEqual(restarted.value(1), "●")
+        self.assertEqual(restarted.value(0), "")
         restarted.cancel()
         # The two bundles have the same outer CRC but different contents.
         self.assertNotEqual(self.old, self.new)
@@ -951,7 +962,8 @@ class SdUpdateTest(unittest.TestCase):
                 self.assertEqual(cam.adjustment(1), ((2, -1, 3, -2, 4, 5), 3))
                 self.assertIn(MEMORY, cam.files)
                 cam.enter(cam.manage)
-                self.assertEqual(cam.labels(), ["* " + name])
+                self.assertEqual(cam.labels(), [name])
+                self.assertEqual(cam.values(), ["●"])
                 cam.cancel()
 
     def test_codec_import_switch_cold_boot_delete(self):
@@ -972,8 +984,9 @@ class SdUpdateTest(unittest.TestCase):
         self.assertEqual(cam.files[DEST], self.new)
         self.assertEqual(cam.files[ACTIVE], a.encode())
         cam.enter(cam.manage)
-        self.assertIn("* " + a, cam.labels())
-        cam.pick("删除机内滤镜包...")
+        self.assertIn(a, cam.labels())
+        self.assertEqual(cam.value(cam.labels().index(a)), "●")
+        cam.pick("删除机内滤镜包")
         cam.pick(b)
         cam.select(1)
         self.assertNotIn(PACKS + quote(b), cam.files)
@@ -1003,7 +1016,8 @@ class SdUpdateTest(unittest.TestCase):
         cam = Camera(self.old, None, storage=stored)
         self.assertEqual(cam.files[DEST], self.new)
         cam.enter(cam.manage)
-        self.assertEqual(cam.labels(), ["* " + legacy])
+        self.assertEqual(cam.labels(), [legacy])
+        self.assertEqual(cam.values(), ["●"])
 
     def test_codec_length_limit(self):
         from urllib.parse import quote
@@ -1064,12 +1078,14 @@ class SdUpdateTest(unittest.TestCase):
         self.assertEqual(cam.labels(), ["已导入 1 个滤镜包"])
         cam.save_look(1, (1, -2, 3, -4, 5, 6), -3)
         cam.enter(cam.manage)
-        self.assertEqual(cam.labels(), ["Default.bin", "* Look2.bin", "删除机内滤镜包..."])
+        self.assertEqual(cam.labels(), ["Default.bin", "Look2.bin", "删除机内滤镜包"])
+        self.assertEqual(cam.values(), ["", "●", ""])
         cam.select(0)
         self.assertEqual(cam.files[ACTIVE], b"Default.bin")
-        self.assertEqual(cam.label(0), "* Default.bin")
+        self.assertEqual(cam.label(0), "Default.bin")
+        self.assertEqual(cam.values(), ["●", "", ""])
 
-        cam.pick("删除机内滤镜包...")
+        cam.pick("删除机内滤镜包")
         self.assertEqual(cam.labels(), ["Look2.bin"])
         cam.select(0)
         self.assertEqual(cam.label(0, heading="Look2.bin"), "取消")
@@ -1091,7 +1107,8 @@ class SdUpdateTest(unittest.TestCase):
         cam.select(1)
         self.assertNotIn(PACKS + "Look2.bin", cam.files)
         self.assertEqual(cam.files[MEMORY], memory)
-        self.assertEqual(cam.labels(), ["* Default.bin"])
+        self.assertEqual(cam.labels(), ["Default.bin"])
+        self.assertEqual(cam.values(), ["●"])
         cam.enter()
         cam.select(1)
         self.assertEqual(cam.adjustment(1), ((1, -2, 3, -4, 5, 6), -3))
@@ -1186,7 +1203,7 @@ class SdUpdateTest(unittest.TestCase):
         self.assertEqual(cam.labels(), ["B.bin", "C.bin"])
         self.assertEqual(cam.cursor(), 1)
         cam.menu_key()
-        self.assertEqual(cam.label(3), "删除机内滤镜包...")
+        self.assertEqual(cam.label(3), "删除机内滤镜包")
         self.assertEqual(cam.cursor(), 3)
         cam.menu_key()
         self.assertFalse(cam.full_screen)
@@ -1232,24 +1249,27 @@ class SdUpdateTest(unittest.TestCase):
         storage[ACTIVE] = b"Pack18.bin"
         cam = Camera(bundle, None, storage=storage)
         cam.enter(cam.manage)
-        self.assertEqual(cam.label(5), "* Pack18.bin")
+        self.assertEqual(cam.label(5), "Pack18.bin")
+        self.assertEqual(cam.value(5), "●")
         self.assertEqual(cam.cursor(), 5)
         cam.right()
         cam.right()
         self.assertEqual(cam.labels(), [f"Pack{i}.bin" for i in range(1, 7)])
+        self.assertEqual(cam.values(), [""] * 6)
         cam.left()
-        self.assertEqual(cam.labels(), ["删除机内滤镜包..."])
+        self.assertEqual(cam.labels(), ["删除机内滤镜包"])
         cam.right()
         self.assertEqual(cam.label(0), "Pack1.bin")
         for first in (7, 13):
             cam.right()
             self.assertIn(("native-draw", 6, 0), cam.events)
-            self.assertEqual(cam.labels(), [
-                f"{'* ' if i == 18 else ''}Pack{i}.bin" for i in range(first, first + 6)
-            ])
+            self.assertEqual(cam.labels(), [f"Pack{i}.bin" for i in range(first, first + 6)])
+            self.assertEqual(cam.values(), ["●" if i == 18 else "" for i in range(first, first + 6)])
         self.assertEqual(cam.label(2), "Pack15.bin")
         cam.select(2)
-        self.assertEqual(cam.label(2), "* Pack15.bin")
+        self.assertEqual(cam.label(2), "Pack15.bin")
+        self.assertEqual(cam.value(2), "●")
+        self.assertEqual(cam.value(5), "")
         self.assertEqual(cam.cursor(), 2)
         cam.right()
         cam.select(0)
@@ -1258,9 +1278,10 @@ class SdUpdateTest(unittest.TestCase):
             self.assertEqual(cam.labels(), remaining[offset:offset + 6])
             cam.right()
         cam.cancel()
-        self.assertEqual(cam.label(cam.cursor()), "删除机内滤镜包...")
+        self.assertEqual(cam.label(cam.cursor()), "删除机内滤镜包")
         cam.left()
-        self.assertEqual(cam.label(2), "* Pack15.bin")
+        self.assertEqual(cam.label(2), "Pack15.bin")
+        self.assertEqual(cam.value(2), "●")
 
     def test_native_page_indicator_tracks_subpages_and_stock_tabs(self):
         bundle = pack_bundle(self.recipes[:1])
@@ -1290,7 +1311,7 @@ class SdUpdateTest(unittest.TestCase):
         cam.menu_key()
         check("2/2", (2, 3))
         cam.menu_key()
-        check("1/2", (3, 2))
+        check("1/3", (3, 2))
 
         cam.enter()
         check("1/2", (3, 2))
@@ -1303,11 +1324,15 @@ class SdUpdateTest(unittest.TestCase):
         cam.menu_key()
         check("1/2", (3, 2))
         cam.menu_key()
-        check("1/2", (3, 2))
+        check("1/3", (3, 2))
         cam.right()
-        check("2/2", (2, 3))
+        check("2/3", (2, 2))
+        cam.right()
+        check("3/3", (2, 3))
         cam.left()
-        check("1/2", (3, 2))
+        check("2/3", (2, 2))
+        cam.left()
+        check("1/3", (3, 2))
 
         for tab in range(1, 7):
             put32(cam.u, cam.root + 0x18, tab)
@@ -1336,10 +1361,11 @@ class SdUpdateTest(unittest.TestCase):
                     self.assertEqual(cam.page_indicator(), page)
                     self.assertEqual((cam.arrow_modes[LEFT_ARROW], cam.arrow_modes[RIGHT_ARROW]), (2, right))
                     self.assertEqual(cam.cursor(), row)
-                    self.assertEqual(cam.label(row), "* " + active)
+                    self.assertEqual(cam.label(row), active)
+                    self.assertEqual(cam.value(row), "●")
                     cam.menu_key()
                     self.assertEqual(cam.cursor(), 1)
-                    self.assertEqual(cam.page_indicator(), "1/2")
+                    self.assertEqual(cam.page_indicator(), "1/3")
 
     def test_lcd_menu_presets_all_levels_and_reset(self):
         config = "/setting/zvc/lcd_cal.bin"
@@ -1395,7 +1421,7 @@ class SdUpdateTest(unittest.TestCase):
         cam.redraw()
         cam.set_cursor(1)
         cam.right()
-        self.assertEqual(cam.page_indicator(), "2/2")
+        self.assertEqual(cam.page_indicator(), "2/3")
         self.assertEqual(cam.word(cam.tab + 8), 1)
         self.assertEqual(cam.labels(), ["屏幕校色", "自定义校色", "应用预设", "重置校色", "菜单触控"])
         log = "/setting/zvc/lcd_write.log" if write_trace else "/setting/zvc/lcd_diag.log"
@@ -1415,7 +1441,7 @@ class SdUpdateTest(unittest.TestCase):
             cam.draw(0x0204E070)
             self.assertEqual(cam.texts[LABEL], "确认")
             cam.confirm_popup(int(confirm))
-            self.assertEqual(cam.page_indicator(), "2/2")
+            self.assertEqual(cam.page_indicator(), "2/3")
             self.assertEqual(cam.cursor(), 3)
             cam.native_radio = False
 
@@ -1436,7 +1462,7 @@ class SdUpdateTest(unittest.TestCase):
         cam.call(ACTION, SETTING_VIEW, 6)
         self.assertFalse(cam.is_open)
         self.assertEqual(cam.word(SETTING_VIEW + 0x164), 1)
-        self.assertEqual(cam.page_indicator(), "2/2")
+        self.assertEqual(cam.page_indicator(), "2/3")
         self.assertNotIn(config, cam.files)
         self.assertNotIn(log, cam.files)
 
@@ -1446,7 +1472,7 @@ class SdUpdateTest(unittest.TestCase):
         cam.confirm_popup(1)
         self.assertNotEqual(on, off)
         self.assertEqual(cam.texts[value_label], on)
-        self.assertEqual(cam.page_indicator(), "2/2")
+        self.assertEqual(cam.page_indicator(), "2/3")
         if readonly or write_trace:
             self.assertIn(b"enabled/level 00000001", cam.files[log])
             if readonly:
@@ -1544,7 +1570,7 @@ class SdUpdateTest(unittest.TestCase):
         reset_popup(True)
         self.assertEqual(cam.files[config][8:56], bytes(48))
         cam.left()
-        self.assertEqual(cam.page_indicator(), "1/2")
+        self.assertEqual(cam.page_indicator(), "1/3")
         self.assertEqual(cam.cursor(), 1)
         self.assertEqual(cam.word(cam.page + 4), cam.root_rows)
 
@@ -1574,7 +1600,7 @@ class SdUpdateTest(unittest.TestCase):
             put32(cam.u, cam.tab + 24, stale)
             cam.redraw()
             self.assertEqual(cam.word(cam.tab + 24), 1)
-            self.assertEqual(cam.page_indicator(), "1/2")
+            self.assertEqual(cam.page_indicator(), "1/3")
             cam.right()
             cam.set_cursor(4)
             put32(cam.u, cam.tab + 24, stale)
@@ -1595,13 +1621,13 @@ class SdUpdateTest(unittest.TestCase):
         cam.vcall(cam.root, 48, 7)
         cam.redraw()
         self.assertFalse(cam.full_screen)
-        self.assertEqual(cam.page_indicator(), "1/2")
+        self.assertEqual(cam.page_indicator(), "1/3")
 
     def test_lcd_page_resumes_after_menu_and_shutter_exit(self):
         cam = Camera(pack_bundle(self.recipes[:1]), None)
         cam.set_cursor(1)
         cam.right()
-        self.assertEqual(cam.page_indicator(), "2/2")
+        self.assertEqual(cam.page_indicator(), "2/3")
         cam.set_cursor(3)
         cam.menu_key()
         self.assertEqual(cam.events[-1], ("stock-menu",))
@@ -1610,7 +1636,7 @@ class SdUpdateTest(unittest.TestCase):
         self.assertFalse(cam.full_screen)
         cam.reopen_view()
         cam.redraw()
-        self.assertEqual(cam.page_indicator(), "2/2")
+        self.assertEqual(cam.page_indicator(), "2/3")
         self.assertEqual(cam.cursor(), 3)
 
         # S1 exits before any key binds the newly recreated overlay to its view.
@@ -1619,14 +1645,14 @@ class SdUpdateTest(unittest.TestCase):
         self.assertFalse(cam.full_screen)
         cam.reopen_view()
         cam.redraw()
-        self.assertEqual(cam.page_indicator(), "2/2")
+        self.assertEqual(cam.page_indicator(), "2/3")
         self.assertEqual(cam.cursor(), 3)
         cam.left()
-        self.assertEqual(cam.page_indicator(), "1/2")
+        self.assertEqual(cam.page_indicator(), "1/3")
         cam.menu_key()
         cam.reopen_view()
         cam.redraw()
-        self.assertEqual(cam.page_indicator(), "1/2")
+        self.assertEqual(cam.page_indicator(), "1/3")
 
     def test_raw_ok_reproduces_stock_gate_rejection_on_leaf(self):
         first = pack_bundle(self.recipes[:1])
@@ -1654,7 +1680,9 @@ class SdUpdateTest(unittest.TestCase):
         cam.press(5, 1)
         self.assertEqual(cam.files[ACTIVE], b"Second.bin")
         self.assertEqual(cam.files[DEST], second)
-        self.assertEqual(cam.label(1), "* Second.bin")
+        self.assertEqual(cam.label(1), "Second.bin")
+        self.assertEqual(cam.value(1), "●")
+        self.assertEqual(cam.value(0), "")
 
     def test_crc_memory_for_changed_recipe_and_corruption(self):
         first, second = self.recipes[:2]
@@ -1827,6 +1855,58 @@ class SdUpdateTest(unittest.TestCase):
         self.assertEqual(memory, reseal(memory))
         actual = [struct.unpack_from("<I", memory, 8 + i * 12)[0] for i in range(256)]
         self.assertEqual(actual, others[1:] + [first_crc, second_crc])
+
+    def test_zoom_lever_page3_picker_and_restore(self):
+        cam = Camera(pack_bundle(self.recipes[:1]), None)
+        cam.redraw()
+        self.assertEqual(cam.page_indicator(), "1/3")
+        cam.right()
+        self.assertEqual(cam.page_indicator(), "2/3")
+        cam.right()
+        self.assertEqual(cam.page_indicator(), "3/3")
+        self.assertEqual(cam.labels(), ["变焦拨杆 W", "变焦拨杆 T"])
+        # Virtual 3/3 page resets cached page index (0x1F4=3 -> 1) before Up/Down so Down never jumps to tab bar.
+        put32(cam.u, OBJECT + 0x1F4, 3)
+        cam.press(1, 2)
+        self.assertEqual(cam.word(OBJECT + 0x1D8), 0)
+        self.assertEqual(cam.cursor(), 1)
+        cam.set_cursor(0)
+        self.assertEqual(cam.texts[OBJECT + 0x9350 + 0xB60], "原厂变焦")
+        self.assertEqual(cam.texts[OBJECT + 0x9350 + 0x1118 + 0xB60], "原厂变焦")
+        # Open W picker: 60 options across 10 pages (6 per page); official Sony options
+        # use native GEN_Label::setText(res_id) for all camera languages, active row shows '●' on value label.
+        def row_width():
+            return struct.unpack("<f", cam.u.mem_read(FIRST_LABEL + 0x164, 4))[0]
+
+        self.assertEqual(row_width(), 390)
+        cam.select(0)
+        self.assertEqual(row_width(), 589)
+        self.assertEqual(cam.page_indicator(), "1/10")
+        self.assertEqual(cam.labels()[0], "原厂变焦")
+        self.assertEqual(cam.value(0), "●")
+        self.assertEqual(cam.value(1), "")
+        self.assertEqual(cam.labels()[1], "禁用(仅拍摄)")
+        self.assertEqual(cam.labels()[2], "res:0x0204e292")
+        self.assertEqual(cam.labels()[3], "res:0x0204e0e7")
+        for pg in range(2, 11):
+            cam.right()
+            self.assertEqual(cam.page_indicator(), f"{pg}/10")
+        self.assertEqual(len(cam.labels()), 6)
+        cam.menu_key()
+        self.assertEqual(cam.page_indicator(), "3/3")
+        self.assertEqual(row_width(), 390)
+        # Menu exit and reopen remembers Page 3 and cursor 1 (T row).
+        cam.set_cursor(1)
+        cam.menu_key()
+        cam.reopen_view()
+        cam.redraw()
+        self.assertEqual(cam.page_indicator(), "3/3")
+        self.assertEqual(cam.cursor(), 1)
+        # Left returns to Page 2, Left again to Page 1.
+        cam.left()
+        self.assertEqual(cam.page_indicator(), "2/3")
+        cam.left()
+        self.assertEqual(cam.page_indicator(), "1/3")
 
 
 if __name__ == "__main__":

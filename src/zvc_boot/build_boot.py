@@ -141,6 +141,8 @@ def main():
         parser.error("--zoom-probe, --zoom-passthrough, and --zoom-dial-dryrun are mutually exclusive")
     if args.zoom_probe or args.zoom_passthrough or args.zoom_dial_dryrun:
         args.zoom_lever = True
+    if args.zoom_lever:
+        args.menu_touch = True
     OUT.mkdir(exist_ok=True)
     out = OUT
     diagnostic_flags = []
@@ -289,10 +291,10 @@ def main():
     run([arm_tool("objcopy"), "--strip-unneeded",
          "--remove-section=.comment", "--remove-section=.ARM.attributes", preload_so])
     preload_data = preload_so.read_bytes()
-    preload_cap = 81920 if args.flight_diag else 65536
-    if len(preload_data) > preload_cap:
-        raise SystemExit(f"libzvc_preload.so exceeds the {preload_cap // 1024} KiB upload limit ({len(preload_data)} B)")
-    print(f"libzvc_preload.so headroom: {preload_cap - len(preload_data)} B below {preload_cap} B cap")
+    preload_limit = 131072
+    if len(preload_data) > preload_limit:
+        raise SystemExit(f"libzvc_preload.so exceeds the {preload_limit // 1024} KiB upload limit ({len(preload_data)} B)")
+    print(f"libzvc_preload.so headroom: {preload_limit - len(preload_data)} B below {preload_limit} B cap")
 
     cfg = f"""#pragma once
 #include <stdint.h>
@@ -391,10 +393,11 @@ def main():
         tg_syms = nm_syms(tg_elf)
         run([arm_tool("objcopy"), "-O", "binary", "-j", ".text", tg_elf, tg_bin])
         tg_data = tg_bin.read_bytes()
-        if not 0 < len(tg_data) <= 128:
+        if not 0 < len(tg_data) <= 256:
             raise SystemExit("Touch gates exceed the reserved cave")
         cfg += f"#define TOUCH_BRIDGE_SO {preload_syms['zvc_touch_bridge']:#x}u\n"
-        for name in ("gate_press", "gate_release", "bridge_ptr", "resume_press", "resume_release"):
+        for name in ("gate_press", "gate_release", "gate_create_event",
+                     "bridge_ptr", "resume_press", "resume_release", "resume_create_event"):
             cfg += f"#define TOUCH_{name.upper()} {tg_syms['zvt_' + name] & ~1:#x}u\n"
         tg_bytes = ", ".join(hex(byte) for byte in tg_data)
         cfg += f"static const uint8_t touch_gates[] = {{ {tg_bytes} }};\n"

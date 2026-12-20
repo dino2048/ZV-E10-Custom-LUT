@@ -41,19 +41,20 @@ enum {
     ZVC_TXT_LCD_PRESET_STORED,
     ZVC_TXT_MENU_TOUCH,
     ZVC_TXT_DISPLAY_PAGE,
-    ZVC_TXT_ZOOM_LEVER,
-#ifdef ZVC_ZOOM_LEVER
     ZVC_TXT_ZOOM_FAILED,
-#endif
+    ZVC_TXT_DIAL,
+    ZVC_TXT_DIRECTION,
+    ZVC_TXT_ROTATION,
+    ZVC_TXT_CONFIRM,
+    ZVC_TXT_ZOOM_PAGE,
+    ZVC_TXT_ZOOM_W,
+    ZVC_TXT_ZOOM_T,
+    ZVC_TXT_ZOOM_STOCK,
+    ZVC_TXT_ZOOM_DISABLE,
+    ZVC_TXT_ZOOM_STILL_MOVIE,
+    ZVC_TXT_ZOOM_SPOT_AEL,
     ZVC_TXT_COUNT
 };
-
-#ifdef ZVC_ZOOM_LEVER
-#define ZVC_ZOOM_UI_STRINGS(X) \
-    X(ZOOM_FAILED, "无法应用变焦拨杆设置", "無法套用變焦撥桿設定", "Cannot apply zoom lever setting")
-#else
-#define ZVC_ZOOM_UI_STRINGS(X)
-#endif
 
 /* All custom UI strings use the same language table. */
 #define ZVC_UI_STRINGS(X) \
@@ -70,7 +71,7 @@ enum {
     X(CANCEL, "取消", "取消", "Cancel") \
     X(MENU_MANAGE, "管理机内滤镜包", "管理機內濾鏡包", "Manage LUT Packs") \
     X(IMPORT_ALL, "全部导入 (%u个)", "全部匯入 (%u個)", "Import All (%u)") \
-    X(DELETE_PACK, "删除机内滤镜包...", "刪除機內濾鏡包...", "Delete LUT Pack...") \
+    X(DELETE_PACK, "删除机内滤镜包", "刪除機內濾鏡包", "Delete LUT Pack") \
     X(CONFIRM_DELETE, "确认删除", "確認刪除", "Confirm Delete") \
     X(STORAGE_FULL, "机内已满18个包，请先删除旧包", "機內已滿18個包，請先刪除舊包", "18 packs full; delete one first") \
     X(IMPORTED, "已导入 %u 个滤镜包", "已匯入 %u 個濾鏡包", "Imported %u pack(s)") \
@@ -110,8 +111,18 @@ enum {
     X(LCD_PRESET_STORED, "已应用到", "已套用至", "Applied: ") \
     X(MENU_TOUCH, "菜单触控", "選單觸控", "Menu Touch") \
     X(DISPLAY_PAGE, "屏幕校色与触控", "螢幕校色與觸控", "Display & Touch") \
-    X(ZOOM_LEVER, "变焦拨杆", "變焦撥桿", "Zoom Lever") \
-    ZVC_ZOOM_UI_STRINGS(X)
+    X(ZOOM_FAILED, "拨杆设置失败", "撥桿設定失敗", "Lever setting failed") \
+    X(DIAL, "虚拟模式拨盘", "虛擬模式撥盤", "Virtual Mode Dial") \
+    X(DIRECTION, "拨盘方向", "撥盤方向", "Dial Direction") \
+    X(ROTATION, "旋转速度", "旋轉速度", "Rotation Speed") \
+    X(CONFIRM, "确认速度", "確認速度", "Confirm Speed") \
+    X(ZOOM_PAGE, "变焦拨杆", "變焦撥桿", "Zoom Lever") \
+    X(ZOOM_W, "变焦拨杆 W", "變焦撥桿 W", "Zoom Lever W") \
+    X(ZOOM_T, "变焦拨杆 T", "變焦撥桿 T", "Zoom Lever T") \
+    X(ZOOM_STOCK, "原厂变焦", "原廠變焦", "Stock Zoom") \
+    X(ZOOM_DISABLE, "禁用(仅拍摄)", "禁用(僅拍攝)", "Disable (Shoot)") \
+    X(ZOOM_STILL_MOVIE, "照片/视频/S&Q", "相片/影片/S&Q", "Still/Movie/S&Q") \
+    X(ZOOM_SPOT_AEL, "点测光 AEL 切换", "點測光 AEL 切換", "Spot AEL Toggle")
 
 static inline const char *zvc_lang_pick(int mode, const char *zh_cn,
                                         const char *zh_tw, const char *en)

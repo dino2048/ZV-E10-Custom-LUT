@@ -1,5 +1,8 @@
 <h1 align="center">📸 ZV-E10 Custom LUT</h1>
 
+> **Fork 开发版** 已合入上游 v0.4.8 的 W/T 独立快捷键。FW 2.03 十件套可在第 7 标签第 3 页切换虚拟模式拨盘，关闭后恢复两端快捷键。合并版尚待实机验证，仓库 `prebuilt/` 仍为原稳定版。详见[配置迁移与验收说明](docs/zoom-lever-handoff.md)。
+
+
 <p align="center">中文 · <a href="README.en.md">English</a></p>
 
 <p align="center">

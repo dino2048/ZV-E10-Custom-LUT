@@ -4,7 +4,10 @@
 #include "lcd_cal.h"
 #include "flight_diag.h"
 #include "menu_touch_loader.h"
+#if defined(ZVC_ZOOM_LEVER) && !defined(ZVC_ZOOM_PROBE) && !defined(ZVC_ZOOM_PASSTHROUGH) && !defined(ZVC_ZOOM_DIAL_DRYRUN)
 #include "zoom_lever_loader.h"
+#define ZVC_DIAL_MENU 1
+#endif
 #include "../lut_view/zvc_lang.h"
 
 #define CALL PACK_CALL
@@ -823,8 +826,7 @@ enum PackPage {
 };
 enum RowAction {
     PACK, IMPORT_ALL, DELETE, CANCEL, CONFIRM, ACK, LCD_TOGGLE, LCD_EDIT, LCD_OPEN,
-    LCD_PICK_PRESET, LCD_APPLY, LCD_EXECUTE, LCD_RESET, MENU_TOUCH,
-    ZOOM_OPEN_PICK, ZOOM_SELECT_FUNC, ZOOM_CYCLE_OPTION
+    LCD_PICK_PRESET, LCD_APPLY, LCD_EXECUTE, LCD_RESET, MENU_TOUCH, ZOOM_OPEN, ZOOM_SET, DIAL_TOGGLE, DIAL_OPTION
 };
 
 typedef struct {
@@ -850,8 +852,7 @@ static struct {
     PackRow rows[MENU_ROWS];
     LabelSize widths[MENU_ROWS];
     u32 widened, row_count, page_count, notice_id, notice_count;
-    u32 lcd_preset;
-    u32 reserved; /* Preserve the stable build's browser layout after removing zoom_target. */
+    u32 lcd_preset, zoom_side;
     char delete_name[NAME_BYTES];
 } browser;
 
@@ -970,7 +971,15 @@ static void set_label_size(u32 label, float width, float height)
     ((void (*)(u32, float, float))(zvc_ui_binding.libobj_base + 0x1161F1u))(label, width, height);
 }
 
-static void size_rows(u32 menu)
+static void restore_row_widths(void)
+{
+    for (u32 i = 0; i < MENU_ROWS; i++)
+        if (browser.widened & (1u << i))
+            set_label_size(row_label(browser.menu, i), browser.widths[i].width, browser.widths[i].height);
+    browser.widened = 0;
+}
+
+static void size_rows(u32 menu, float right_reserve)
 {
     for (u32 i = 0; i < MENU_ROWS; i++) {
         u32 label = row_label(menu, i);
@@ -979,7 +988,7 @@ static void size_rows(u32 menu)
         size->height = *(const float *)(label + LABEL_HEIGHT);
         u32 value = label + BUTTON_VALUE_LABEL - BUTTON_NAME_LABEL;
         float width = *(const float *)(value + LABEL_POS_X) - *(const float *)(label + LABEL_POS_X)
-                      + *(const float *)(value + LABEL_WIDTH);
+                      + *(const float *)(value + LABEL_WIDTH) - right_reserve;
         if (width > size->width && width <= 720.0f && size->height > 0) {
             set_label_size(label, width, size->height);
             browser.widened |= 1u << i;
@@ -997,9 +1006,7 @@ static void reset_pages(int restore_labels)
         browser.page->selected = browser.root_cursor;
     }
     if (restore_labels)
-        for (u32 i = 0; i < MENU_ROWS; i++)
-            if (browser.widened & (1u << i))
-                set_label_size(row_label(browser.menu, i), browser.widths[i].width, browser.widths[i].height);
+        restore_row_widths();
     browser.depth = browser.widened = 0;
     browser.view = browser.menu = browser.row_count = browser.page_count = 0;
     browser.page = 0;
@@ -1008,10 +1015,11 @@ static void reset_pages(int restore_labels)
 
 static void remember_lcd_page(void)
 {
-    if (browser.frames[0].page != LCD || browser.page->children != browser.children)
+    if ((browser.frames[0].page != LCD && browser.frames[0].page != ZOOM) ||
+        browser.page->children != browser.children)
         return;
     restore_menu = 0;
-    restore_lcd = 1;
+    restore_lcd = browser.frames[0].page == ZOOM ? 2u : 1u;
     restore_cursor = browser.depth == 1 ? browser.page->selected - 1 : browser.frames[0].cursor;
 }
 
@@ -1121,29 +1129,35 @@ static const char *heading(enum PackPage page)
     case NOTICE: page = browser.frames[0].page; break;
     default: break;
     }
-    if (page >= LCD) {
-#ifdef ZVC_ZOOM_LEVER
-        if (page == ZOOM || page == ZOOM_PICK)
-            return zvc_sd_lang_text(ZVC_TXT_ZOOM_LEVER);
-#endif
+    if (page == ZOOM)
+        return zvc_sd_lang_text(ZVC_TXT_ZOOM_PAGE);
+    if (page == ZOOM_PICK)
+        return zvc_sd_lang_text(browser.zoom_side ? ZVC_TXT_ZOOM_W : ZVC_TXT_ZOOM_T);
+    if (page >= LCD)
         return zvc_sd_lang_text(page == LCD_SYNC ? ZVC_TXT_LCD_SYNC :
                                 page == LCD_PRESETS || page == LCD_TARGET ? ZVC_TXT_LCD_PRESET :
                                 page == LCD ? ZVC_TXT_DISPLAY_PAGE : ZVC_TXT_LCD);
-    }
     return zvc_sd_lang_text(page == IMPORT ? ZVC_TXT_MENU_SD : ZVC_TXT_MENU_MANAGE);
+}
+
+static void draw_zoom_label(u32 label, u32 idx)
+{
+    u32 res_id = zvc_zoom_lever_res_id(idx);
+    if (res_id && zvc_ui_binding.libobj_base) {
+        ((void (*)(u32, u32))(zvc_ui_binding.libobj_base + 0x116575u))(label, res_id);
+        return;
+    }
+    u32 tid = idx == 0 ? ZVC_TXT_ZOOM_STOCK :
+              idx == 1 ? ZVC_TXT_ZOOM_DISABLE :
+              idx == 10 ? ZVC_TXT_ZOOM_SPOT_AEL : ZVC_TXT_ZOOM_STILL_MOVIE;
+    set_text(label, zvc_sd_lang_text(tid));
 }
 
 static const char *row_text(PackRow row, char active[NAME_BYTES + 2])
 {
-    if (row.action == PACK) {
-        const char *name = names[row.index];
-        if (frame()->page != MANAGE || !same_name(name, zvc_current_pack_label()))
-            return name;
-        active[0] = '*';
-        active[1] = ' ';
-        zvc_copy(active + 2, name, zvc_name_length(name) + 1);
-        return active;
-    }
+    (void)active;
+    if (row.action == PACK)
+        return names[row.index];
     if (row.action == IMPORT_ALL)
         return format_count(ZVC_TXT_IMPORT_ALL, pack_count);
     if (row.text_id == ZVC_TXT_LCD_PRESET_STORED) {
@@ -1161,37 +1175,6 @@ static const char *row_text(PackRow row, char active[NAME_BYTES + 2])
     if (row.text_id == ZVC_TXT_IMPORTED || row.text_id == ZVC_TXT_IMPORTED_FULL ||
         row.text_id == ZVC_TXT_IMPORT_FAILED)
         return format_count(row.text_id, browser.notice_count);
-#ifdef ZVC_ZOOM_LEVER
-    if (row.action == ZOOM_OPEN_PICK || row.action == ZOOM_CYCLE_OPTION) {
-        const ZvlConfig *zc = zvc_zoom_lever_config();
-        int lang = ui_lang_mode();
-        const char *prefix = zvc_zoom_lever_func_name((uint8_t)row.text_id, lang);
-        uint8_t value = zvc_zoom_selected(zc);
-        if (row.text_id == ZL_DIRECTION) value = ZL_DIRECTION + 1u + !!zc->dial_reverse;
-        if (row.text_id == ZL_CONFIRM) value = ZL_CONFIRM + 1u + zc->settle_speed;
-        if (row.text_id == ZL_ROTATION) value = ZL_ROTATION + 1u + zc->rotation_speed;
-        const char *val = zvc_zoom_lever_func_name(value, lang);
-        u32 n = 0;
-        while (*prefix && n < sizeof(count_text) - 1) count_text[n++] = *prefix++;
-        while (*val && n < sizeof(count_text) - 1) count_text[n++] = *val++;
-        count_text[n] = 0;
-        return count_text;
-    }
-    if (row.action == ZOOM_SELECT_FUNC) {
-        const ZvlConfig *zc = zvc_zoom_lever_config();
-        uint8_t cur = zvc_zoom_selected(zc);
-        const char *name = zvc_zoom_lever_func_name((uint8_t)row.index, ui_lang_mode());
-        if (row.index == cur) {
-            u32 n = 0;
-            count_text[n++] = '*';
-            count_text[n++] = ' ';
-            while (*name && n < sizeof(count_text) - 1) count_text[n++] = *name++;
-            count_text[n] = 0;
-            return count_text;
-        }
-        return name;
-    }
-#endif
     return zvc_sd_lang_text(row.text_id);
 }
 
@@ -1240,26 +1223,28 @@ void zvc_sd_menu_redraw(u32 menu, u32 flags)
     if (restore_lcd && menu == restore_menu && !tab)
         restore_lcd = restore_menu = 0;
     if (!browser.depth && restore_lcd && menu == restore_menu && tab) {
+        enum PackPage target_page = restore_lcd == 2u ? ZOOM : LCD;
         restore_lcd = restore_menu = 0;
-        enter_pages(0, menu, page, LCD);
+        enter_pages(0, menu, page, target_page);
         frame()->cursor = restore_cursor;
         prepare_page();
     }
-    /* The two top-level pages share a row owner. Expose both positions
+    /* The top-level pages share a row owner. Expose all three positions
      * only for synchronous native pager layout, never for key navigation. */
-    int lcd = browser.depth && menu == browser.menu && frame()->page == LCD;
-    int virtual_pair = single_page && (!browser.depth || lcd);
+    int top_lcd = browser.depth && menu == browser.menu && frame()->page == LCD;
+    int top_zoom = browser.depth && menu == browser.menu && frame()->page == ZOOM;
+    int virtual_trio = single_page && (!browser.depth || top_lcd || top_zoom);
     MenuNode **original = 0;
-    static MenuNode *positions[2];
-    if (virtual_pair) {
+    static MenuNode *positions[3];
+    if (virtual_trio) {
         original = tab->children;
-        positions[0] = positions[1] = page;
+        positions[0] = positions[1] = positions[2] = page;
         tab->children = positions;
-        tab->child_count = 2;
-        tab->selected = lcd ? 2 : 1;
+        tab->child_count = 3;
+        tab->selected = top_zoom ? 3 : top_lcd ? 2 : 1;
     }
     ((void (*)(u32, u32))zvc_ui_binding.stock_menu_redraw)(menu, flags);
-    if (virtual_pair) {
+    if (virtual_trio) {
         tab->selected = 1;
         tab->child_count = 1;
         tab->children = original;
@@ -1268,11 +1253,26 @@ void zvc_sd_menu_redraw(u32 menu, u32 flags)
         char active[NAME_BYTES + 2];
         set_text(menu + MENU_TITLE_LABEL, heading(frame()->page));
         if (frame()->page == LCD)
-            draw_page_indicator(menu, 2, 2);
+            draw_page_indicator(menu, 2, 3);
+        else if (frame()->page == ZOOM)
+            draw_page_indicator(menu, 3, 3);
         else
             draw_page_indicator(menu, frame()->slice + 1, browser.page_count);
-        for (u32 i = 0; i < browser.row_count; i++)
-            set_text(row_label(menu, i), row_text(browser.rows[i], active));
+        for (u32 i = 0; i < browser.row_count; i++) {
+            u32 val_lbl = menu + MENU_FIRST_BUTTON + i * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL;
+            if (browser.rows[i].action == ZOOM_SET) {
+                draw_zoom_label(row_label(menu, i), browser.rows[i].index);
+                u32 cur = zvc_zoom_lever_get((int)browser.zoom_side);
+                set_text(val_lbl, browser.rows[i].index == cur ? "\xe2\x97\x8f" : "");
+            } else {
+                set_text(row_label(menu, i), row_text(browser.rows[i], active));
+                if (frame()->page == MANAGE) {
+                    int is_cur = browser.rows[i].action == PACK &&
+                                 same_name(names[browser.rows[i].index], zvc_current_pack_label());
+                    set_text(val_lbl, is_cur ? "\xe2\x97\x8f" : "");
+                }
+            }
+        }
         if (frame()->page == LCD) {
             set_text(menu + MENU_FIRST_BUTTON + BUTTON_VALUE_LABEL,
                      zvc_sd_lang_text(zvc_lcd_settings()->enabled ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
@@ -1281,13 +1281,30 @@ void zvc_sd_menu_redraw(u32 menu, u32 flags)
             set_text(menu + MENU_FIRST_BUTTON + 3 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL, "");
             set_text(menu + MENU_FIRST_BUTTON + 4 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
                      zvc_sd_lang_text(zvc_menu_touch_enabled() ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
-#if defined(ZVC_ZOOM_LEVER) && !defined(ZVC_ZOOM_PROBE) && !defined(ZVC_ZOOM_PASSTHROUGH) && !defined(ZVC_ZOOM_DIAL_DRYRUN)
-            set_text(menu + MENU_FIRST_BUTTON + 5 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL, "");
+        } else if (frame()->page == ZOOM) {
+            for (u32 i = 0; i < browser.row_count; ++i) {
+                PackRow row = browser.rows[i];
+                u32 label = menu + MENU_FIRST_BUTTON + i * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL;
+#ifdef ZVC_DIAL_MENU
+                const ZvlConfig *cfg = zvc_zoom_lever_config();
+                if (row.action == DIAL_TOGGLE) {
+                    set_text(label, zvc_sd_lang_text(zvc_zoom_selected(cfg) == ZVL_FUNC_MODE_DIAL
+                                                    ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
+                    continue;
+                }
+                if (row.action == DIAL_OPTION) {
+                    u32 value = row.index == ZL_DIRECTION ? !!cfg->dial_reverse :
+                                row.index == ZL_ROTATION ? cfg->rotation_speed : cfg->settle_speed;
+                    set_text(label, zvc_zoom_lever_func_name(row.index + 1 + value, ui_lang_mode()));
+                    continue;
+                }
 #endif
+                draw_zoom_label(label, zvc_zoom_lever_get(row.index));
+            }
         }
     } else if (is_custom_tab(menu_root(menu), pack_page())) {
         set_text(menu + MENU_TITLE_LABEL, zvc_sd_lang_text(ZVC_TXT_MENU_LUT));
-        draw_page_indicator(menu, 1, 2);
+        draw_page_indicator(menu, 1, 3);
     }
 }
 
@@ -1332,28 +1349,7 @@ static void make_lcd_list(PageFrame *current)
         append_row(LCD_OPEN, LCD_PRESETS, ZVC_TXT_LCD_PRESET);
         append_row(LCD_RESET, 0, ZVC_TXT_LCD_RESET);
         append_row(MENU_TOUCH, 0, ZVC_TXT_MENU_TOUCH);
-#if defined(ZVC_ZOOM_LEVER) && !defined(ZVC_ZOOM_PROBE) && !defined(ZVC_ZOOM_PASSTHROUGH) && !defined(ZVC_ZOOM_DIAL_DRYRUN)
-        append_row(LCD_OPEN, ZOOM, ZVC_TXT_ZOOM_LEVER);
-#endif
         break;
-#ifdef ZVC_ZOOM_LEVER
-    case ZOOM:
-        append_row(ZOOM_OPEN_PICK, 0, ZL_FUNCTION);
-        append_row(ZOOM_CYCLE_OPTION, 0, ZL_DIRECTION);
-        append_row(ZOOM_CYCLE_OPTION, 0, ZL_ROTATION);
-        append_row(ZOOM_CYCLE_OPTION, 0, ZL_CONFIRM);
-        break;
-    case ZOOM_PICK: {
-        u32 total = ZVL_FUNC_COUNT;
-        browser.page_count = (ZVL_FUNC_COUNT + MENU_ROWS - 1u) / MENU_ROWS;
-        if (current->slice >= browser.page_count)
-            current->slice = browser.page_count - 1;
-        u32 first = current->slice * MENU_ROWS;
-        for (u32 i = first; i < total && i < first + MENU_ROWS; ++i)
-            append_row(ZOOM_SELECT_FUNC, i, 0);
-        break;
-    }
-#endif
     case LCD_PRESETS:
         for (u32 i = 0; i < ZVC_LCD_PRESETS; ++i)
             append_row(LCD_PICK_PRESET, i, ZVC_TXT_LCD_FACTORY + i);
@@ -1366,6 +1362,28 @@ static void make_lcd_list(PageFrame *current)
             for (u32 i = 0; i < ZVC_LCD_LEVELS; ++i)
                 append_row(LCD_APPLY, i, ZVC_TXT_LCD_MINUS2 + i);
         break;
+    case ZOOM:
+#ifdef ZVC_DIAL_MENU
+        append_row(DIAL_TOGGLE, 0, ZVC_TXT_DIAL);
+        if (zvc_zoom_selected(zvc_zoom_lever_config()) == ZVL_FUNC_MODE_DIAL) {
+            append_row(DIAL_OPTION, ZL_DIRECTION, ZVC_TXT_DIRECTION);
+            append_row(DIAL_OPTION, ZL_ROTATION, ZVC_TXT_ROTATION);
+            append_row(DIAL_OPTION, ZL_CONFIRM, ZVC_TXT_CONFIRM);
+            break;
+        }
+#endif
+        append_row(ZOOM_OPEN, 1, ZVC_TXT_ZOOM_W);
+        append_row(ZOOM_OPEN, 0, ZVC_TXT_ZOOM_T);
+        break;
+    case ZOOM_PICK: {
+        browser.page_count = (ZVC_ZOOM_OPT_COUNT + MENU_ROWS - 1u) / MENU_ROWS;
+        if (current->slice >= browser.page_count)
+            current->slice = browser.page_count - 1u;
+        u32 first = current->slice * MENU_ROWS;
+        for (u32 i = first; i < ZVC_ZOOM_OPT_COUNT && i < first + MENU_ROWS; ++i)
+            append_row(ZOOM_SET, i, 0);
+        break;
+    }
     default:
         append_row(CANCEL, 0, ZVC_TXT_CANCEL);
         append_row(LCD_EXECUTE, 0, ZVC_TXT_LCD_CONFIRM);
@@ -1483,6 +1501,8 @@ static void go_back(void)
         --browser.depth;
         if (leaving == DELETE_LIST)
             scan_page(MANAGE);
+        else if (leaving == ZOOM_PICK)
+            restore_row_widths();
     }
 }
 
@@ -1591,28 +1611,32 @@ static void choose_row(u32 index)
         if (zvc_menu_touch_set(!zvc_menu_touch_enabled()))
             notice(ZVC_TXT_LCD_FAILED, 0);
         break;
-#ifdef ZVC_ZOOM_LEVER
-    case ZOOM_OPEN_PICK: {
+#ifdef ZVC_DIAL_MENU
+    case DIAL_TOGGLE:
+        if (zvc_zoom_lever_set_func(zvc_zoom_selected(zvc_zoom_lever_config()) == ZVL_FUNC_MODE_DIAL
+                                    ? ZVL_FUNC_STOCK : ZVL_FUNC_MODE_DIAL))
+            notice(ZVC_TXT_ZOOM_FAILED, 0);
+        break;
+    case DIAL_OPTION:
+        if (zvc_zoom_lever_cycle_option(row.index))
+            notice(ZVC_TXT_ZOOM_FAILED, 0);
+        break;
+#endif
+    case ZOOM_OPEN: {
+        browser.zoom_side = row.index;
+        u32 cur = zvc_zoom_lever_get((int)browser.zoom_side);
+        size_rows(browser.menu, 36.0f);
         push_page(ZOOM_PICK);
-        u32 cur = zvc_zoom_selected(zvc_zoom_lever_config());
-        if (cur == ZL_LEGACY) cur = 0;
-        u32 slice = 0;
-        while (cur >= MENU_ROWS) { cur -= MENU_ROWS; ++slice; }
-        frame()->slice = slice;
-        frame()->cursor = cur;
+        frame()->slice = cur / MENU_ROWS;
+        frame()->cursor = cur % MENU_ROWS;
         break;
     }
-    case ZOOM_SELECT_FUNC:
-        if (zvc_zoom_lever_set_func((uint8_t)row.index))
+    case ZOOM_SET:
+        if (zvc_zoom_lever_set((int)browser.zoom_side, row.index))
             notice(ZVC_TXT_ZOOM_FAILED, 0);
         else
             go_back();
         break;
-    case ZOOM_CYCLE_OPTION:
-        if (zvc_zoom_lever_cycle_option((uint8_t)row.text_id))
-            notice(ZVC_TXT_ZOOM_FAILED, 0);
-        break;
-#endif
     case LCD_APPLY:
     case LCD_EXECUTE: {
         if (row.action == LCD_APPLY)
@@ -1685,8 +1709,8 @@ static void enter_pages(u32 view, u32 menu, MenuNode *page, enum PackPage entry)
     browser.root_count = page->child_count;
     browser.root_cursor = (i32)page->selected;
     zvc_current_pack_label();
-    if (entry != LCD)
-        size_rows(menu);
+    if (entry != LCD && entry != ZOOM)
+        size_rows(menu, entry == MANAGE ? 36.0f : 0.0f);
     push_page(entry);
     if (entry == LCD) {
         if (view)
@@ -1694,6 +1718,8 @@ static void enter_pages(u32 view, u32 menu, MenuNode *page, enum PackPage entry)
         zvc_lcd_refresh();
         return;
     }
+    if (entry == ZOOM)
+        return;
     int rc = scan_page(entry);
     if (rc && rc != -2 && rc != -19)
         notice(error_text(rc), 0);
@@ -1777,10 +1803,11 @@ int zvc_sd_menu_action(u32 view, u32 action)
         return 0;
     zvc_lcd_start_after_ui();
     int flip = action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT;
-    if ((action == 2u || action == 3u) && browser.depth && frame()->page == LCD) {
+    if ((action == 2u || action == 3u) && browser.depth &&
+        (frame()->page == LCD || frame()->page == ZOOM)) {
         MenuNode *p = pack_page();
         u32 m = active_menu(view, p);
-        if (m && *(u32 *)(m + 0x1F4u) == 2u)
+        if (m && *(u32 *)(m + 0x1F4u) > 1u)
             *(u32 *)(m + 0x1F4u) = 1u;
         return 0;
     }
@@ -1798,7 +1825,7 @@ int zvc_sd_menu_action(u32 view, u32 action)
                 list_ready(m) && root->children[0] && root->children[0]->child_count > 1 &&
                 root->children[0]->selected == 1 && select_menu_index(root, 7)) {
                 *(unsigned char *)(m + MENU_TAB_FOCUS) = 0;
-                enter_pages(view, m, page, LCD);
+                enter_pages(view, m, page, ZOOM);
                 display_page(m);
                 return 1;
             }
@@ -1813,7 +1840,7 @@ int zvc_sd_menu_action(u32 view, u32 action)
 
     u32 index = page->selected - 1;
     if (action == MENU_ACTION_BACK) {
-        if (browser.depth == 1 && frame()->page == LCD) {
+        if (browser.depth == 1 && (frame()->page == LCD || frame()->page == ZOOM)) {
             remember_lcd_page();
             reset_pages(1);
             return 0; /* Let the camera exit to live view. */
@@ -1829,6 +1856,16 @@ int zvc_sd_menu_action(u32 view, u32 action)
             if (current->page == LCD && action == MENU_ACTION_LEFT) {
                 go_back();
             } else if (current->page == LCD && action == MENU_ACTION_RIGHT) {
+                current->page = ZOOM;
+                current->slice = 0;
+                current->cursor = 0;
+            } else if (current->page == ZOOM && action == MENU_ACTION_LEFT) {
+                current->page = LCD;
+                current->slice = 0;
+                current->cursor = 0;
+                lcd_observe_view();
+                zvc_lcd_refresh();
+            } else if (current->page == ZOOM && action == MENU_ACTION_RIGHT) {
                 MenuNode *root = menu_root(menu);
                 go_back();
                 if (mounted_root(root, page) && select_menu_index(root->children[0], 1) &&

@@ -11,6 +11,7 @@
  */
 #ifdef ZVC_ZOOM_LEVER
 #include "zoom_lever_loader.h"
+#include "menu_touch_loader.h"
 #include "pack_store.h"
 #include "sd_update.h"
 #include "zvc_guard.h"
@@ -21,7 +22,7 @@ extern uint32_t zvc_find_so_base(const char *needle, uint32_t nlen);
 
 #define ZL_THUMB __attribute__((target("thumb")))
 
-#define ZL_CFG_PATH     ZVC_SETTINGS "/zoom_lever.cfg"
+#define ZL_CFG_PATH     ZVC_SETTINGS "/zoom_dial.cfg"
 #define ZL_BIN_PATH     ZVC_SETTINGS "/zvc_zoom_lever.bin"
 #define ZL_DISABLE_PATH ZVC_SETTINGS "/zoom_lever.disable"
 #define ZL_GUARD_PATH   ZVC_SETTINGS "/zoom_lever.guard"
@@ -83,46 +84,24 @@ ZL_THUMB static int arm_guard_strict(void)
 
 ZL_THUMB const char *zvc_zoom_lever_func_name(uint8_t func, int lang)
 {
-    /* Packed CN/EN pairs avoid pointer relocations and keep the preload under 64 KiB.
-     * Order: ZvlFunc 0..18, followed by menu labels 100..112. */
+    /* Only dial values need local labels. Shortcut names use Sony resources. */
     static const char labels[] =
-        "原厂默认(变焦)\0" "Stock (Zoom)\0" /* ZVL_FUNC_STOCK */
-        "虚拟模式拨盘\0" "Virtual Mode Dial\0" /* ZVL_FUNC_MODE_DIAL */
-        "禁用变焦拨杆\0" "Disable Lever\0" /* ZVL_FUNC_DISABLE */
-        "放大对焦\0" "Focus Magnifier\0" /* ZVL_FUNC_EXP_FOCUS */
-        "白平衡\0" "White Balance\0" /* ZVL_FUNC_WB */
-        "AE锁定\0" "AEL Toggle\0" /* ZVL_FUNC_AEL */
-        "AF/MF切换\0" "AF/MF Toggle\0" /* ZVL_FUNC_AF_MF */
-        "峰值\0" "Peaking\0" /* ZVL_FUNC_PEAKING */
-        "斑马纹\0" "Zebra\0" /* ZVL_FUNC_ZEBRA */
-        "ISO感光度\0" "ISO\0" /* ZVL_FUNC_ISO */
-        "曝光补偿\0" "Exposure Comp\0" /* ZVL_FUNC_EXP_COMP */
-        "测光模式\0" "Metering Mode\0" /* ZVL_FUNC_METERING */
-        "驱动模式\0" "Drive Mode\0" /* ZVL_FUNC_DRIVE_MODE */
-        "创意风格\0" "Creative Style\0" /* ZVL_FUNC_CREATIVE_STYLE */
-        "图像配置文件\0" "Picture Profile\0" /* ZVL_FUNC_PICTURE_PROFILE */
-        "对焦模式\0" "Focus Mode\0" /* ZVL_FUNC_FOCUS_MODE */
-        "对焦区域\0" "Focus Area\0" /* ZVL_FUNC_FOCUS_AREA */
-        "人脸检测\0" "Face Detect\0" /* ZVL_FUNC_FACE_DETECT */
-        "对象跟踪\0" "Lock-on AF\0" /* ZVL_FUNC_LOCK_ON_AF */
-        "拨杆功能: \0" "Function: \0" /* ZL_FUNCTION */
-        "旧版分向设置\0" "Legacy W/T\0" /* ZL_LEGACY */
-        "拨盘转向: \0" "Dial Dir: \0" /* ZL_DIRECTION */
-        "默认(W逆/T顺)\0" "Normal (W-/T+)\0" /* 103u */
-        "反转(W顺/T逆)\0" "Rev (W+/T-)\0" /* 104u */
-        "确认速度: \0" "Confirm Speed: \0" /* ZL_CONFIRM */
-        "中 (600 ms)\0" "Normal (600 ms)\0"
-        "快 (300 ms)\0" "Fast (300 ms)\0"
-        "慢 (900 ms)\0" "Slow (900 ms)\0"
-        "旋转速度: \0" "Rotation Speed: \0" /* ZL_ROTATION */
+        "默认(W逆/T顺)\0" "Normal (W-/T+)\0"
+        "反转(W顺/T逆)\0" "Rev (W+/T-)\0"
+        "中(600 ms)\0" "Normal (600 ms)\0"
+        "快(300 ms)\0" "Fast (300 ms)\0"
+        "慢(900 ms)\0" "Slow (900 ms)\0"
         "中\0" "Normal\0"
         "快\0" "Fast\0"
         "慢\0" "Slow\0";
-    _Static_assert(ZVL_FUNC_COUNT == 19, "update packed zoom labels");
-    unsigned index = func;
-    if (func >= ZL_FUNCTION && func <= ZL_ROTATION + ZVL_SPEED_COUNT)
-        index = ZVL_FUNC_COUNT + func - ZL_FUNCTION;
-    else if (func >= ZVL_FUNC_COUNT) return "--";
+    unsigned index;
+    if (func > ZL_ROTATION && func <= ZL_ROTATION + ZVL_SPEED_COUNT)
+        index = 5u + func - ZL_ROTATION - 1u;
+    else if (func > ZL_CONFIRM && func <= ZL_CONFIRM + ZVL_SPEED_COUNT)
+        index = 2u + func - ZL_CONFIRM - 1u;
+    else if (func > ZL_DIRECTION && func <= ZL_DIRECTION + 2u)
+        index = func - ZL_DIRECTION - 1u;
+    else return "--";
     unsigned skip = index * 2u + (lang != 7 && lang != 8);
     const char *label = labels;
     while (skip--) {
@@ -156,10 +135,16 @@ ZL_THUMB static void load_cfg_once(void)
     ZvlConfig c;
     int n = zvc_read_all(PACK_CALL(5, ZL_CFG_PATH, O_NOFOLLOW | O_NONBLOCK, 0),
                          (uint8_t *)&c, (u32)sizeof(c));
+    if (n == -2)
+        n = zvc_read_all(PACK_CALL(5, ZVC_SETTINGS "/zoom_lever.cfg",
+                         O_NOFOLLOW | O_NONBLOCK, 0), (uint8_t *)&c, sizeof(c));
     if (n == (int)sizeof(c) && c.magic == ZVL_CFG_MAGIC && c.version == ZVL_CFG_VERSION &&
         c.crc32 == zvc_crc32(&c, (uint32_t)(sizeof(c) - sizeof(c.crc32))) &&
         c.w_func < ZVL_FUNC_COUNT && c.t_func < ZVL_FUNC_COUNT) {
         zvl_normalize_options(&c);
+        /* Never reassign C4. Keep the restore journal for sync_slots_and_save. */
+        zvc_zoom_assign(&c, zvc_zoom_selected(&c) == ZVL_FUNC_MODE_DIAL
+                            ? ZVL_FUNC_MODE_DIAL : ZVL_FUNC_STOCK);
         zl_cfg = c;
         return;
     }
@@ -179,7 +164,8 @@ ZL_THUMB static int load_zoom_module(void)
     if (!zvc_ui_binding.libobj_base || !zvc_ui_binding.view_base) return 0;
     if (!is_fw_203()) return 0;
 #ifndef ZVC_ZOOM_PROBE
-    if (__atomic_load_n(&zvc_zoom_bridge.ready, __ATOMIC_ACQUIRE) != ZVL_BRIDGE_READY)
+    if (!zvc_touch_gate_ready() || !zvc_zoom_bridge.create_gate ||
+        __atomic_load_n(&zvc_zoom_bridge.ready, __ATOMIC_ACQUIRE) != ZVL_BRIDGE_READY)
         return 0;
 #endif
     if (check_absent_strict(ZL_DISABLE_PATH) != 0) return 0;
@@ -266,6 +252,7 @@ ZL_THUMB static void publish_zoom_hooks(int enable)
     (void)enable;
 #else
     if (enable && zl_code) {
+        zvc_select_dial_gate(zvc_zoom_bridge.create_gate);
         __atomic_store_n(&zvc_zoom_bridge.on_snd,    zl_entry_snd,    __ATOMIC_RELEASE);
         __atomic_store_n(&zvc_zoom_bridge.on_cb,     zl_entry_cb,     __ATOMIC_RELEASE);
         __atomic_store_n(&zvc_zoom_bridge.on_create, zl_entry_create, __ATOMIC_RELEASE);
@@ -274,6 +261,7 @@ ZL_THUMB static void publish_zoom_hooks(int enable)
         __atomic_store_n(&zvc_zoom_bridge.on_snd,    0u, __ATOMIC_RELEASE);
         __atomic_store_n(&zvc_zoom_bridge.on_cb,     0u, __ATOMIC_RELEASE);
         __atomic_store_n(&zvc_zoom_bridge.on_create, 0u, __ATOMIC_RELEASE);
+        zvc_select_dial_gate(0);
     }
 #endif
 }
@@ -355,7 +343,7 @@ ZL_THUMB static int commit_zoom_cfg(ZvlConfig next)
 
 ZL_THUMB int zvc_zoom_lever_set_func(uint8_t func)
 {
-    if (func >= ZVL_FUNC_COUNT) return -1;
+    if (func != ZVL_FUNC_STOCK && func != ZVL_FUNC_MODE_DIAL) return -1;
     load_cfg_once();
     ZvlConfig next = zl_cfg;
     zvc_zoom_assign(&next, func);

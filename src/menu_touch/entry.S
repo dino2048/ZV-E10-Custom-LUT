@@ -24,6 +24,22 @@ stock press, r9
 stock release, r8
 
 .balign 4
+.global zvt_stock_create_event
+.hidden zvt_stock_create_event
+.thumb_func
+zvt_stock_create_event:
+    push {r3, r4, r5, r6, r7, lr}
+    movs r0, #16
+    add r7, sp, #0
+    mov r6, r1
+    mov r5, r2
+    ldr.w pc, 1f
+.balign 4
+.global zvt_resume_create_event
+zvt_resume_create_event:
+1:  .word 0
+
+.balign 4
 .global zvt_bound_state
 .hidden zvt_bound_state
 .thumb_func
