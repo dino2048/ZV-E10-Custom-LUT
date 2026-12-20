@@ -28,6 +28,9 @@ python -B tools/build_release.py --experimental-zoom-lever
 python -B tools/test_install.py
 python -B src/zvc_boot/test_guard_offline.py
 python -B src/zvc_boot/test_sd_update_offline.py
+python -B src/zoom_lever/test_analyze_frames.py
+python -B src/zoom_lever/test_zoom_gates_offline.py
+python -B tools/verify_repro_build.py --all
 ```
 
 ARM 仿真另需 Unicorn。将 `ZVC_ARM_FIXTURES` 指向自备的 ZV-E10 2.02 参考资料目录，内含 `ui/viewUnified2.so`、`ui/libObj.so` 和 `av-cam.bin`。回归用滤镜由测试生成，公开默认包从 `ZVC_TEST_INSTALL_SET` 指定的安装套件读取，默认使用 `prebuilt/`。仿真默认使用 `src/` 的构建结果，也可通过 `ZVC_ARM_BUILD` 指向同版本的构建树。

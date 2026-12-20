@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Standalone zvc_zoom_lever.bin runtime (Plan B hardened):
+/* Standalone zvc_zoom_lever.bin runtime (FW 2.03 virtual mode dial):
  * - Phase 1 (-DZVL_STAGE_PROBE): 100% read-only diagnostic probe (zero hooks, zero writes).
- * - Full hardened runtime:
- *   - C4 single-slot transactional shortcut remapping (Focus Hold untouched in v1)
+ * - Full runtime:
+ *   - Legacy C4 slot recovery (new W/T shortcuts use native FuncEvents via zvc_menu_touch.bin)
  *   - Virtual Mode Dial (adjustable rotation, half-detent snap, configurable settle, OK confirm,
  *     MENU/shutter cancel, pure-C RGBA4444 overlay, FW 2.03 bridge, 30 Hz stock cadence)
  *   - Strict guard clearance (real repeated frames + verified unlink)
- *   - Zero thread-wide 15 ms suppression (exact key/edge filtering; shutter & power always pass)
+ *   - Exact key/edge filtering (shutter & power always pass; Suspend-to-RAM quiet window)
  *
  * Adapted from nolan2628/ZVE10-Plugin (GPLv3).
  */

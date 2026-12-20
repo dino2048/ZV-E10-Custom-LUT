@@ -2,7 +2,7 @@
 
 [中文](install.md) | English
 
-**Default installation** uses the nine files in `prebuilt/` without the experimental dial or diagnostic logging. The optional [FW 2.03 dial build](zoom-lever-handoff.md#33-构建与跨-os-校验命令) also ships with logging off. If the installer reports `diagnostic logging`, select the standard package.
+**Default installation** uses the nine files in `prebuilt/` without the experimental dial or diagnostic logging. The optional [FW 2.03 dial build](zoom-lever-handoff.en.md#4-reproducible-builds-tests-and-deployment) also ships with logging off. If the installer reports `diagnostic logging`, select the standard package.
 
 For **first-generation Sony ZV-E10 (ILCE-ZVE10)** running firmware **2.02** (`terminal` backend) or **2.03** (`jiritsu` backend). Both firmware versions are verified on-device for installation and Custom menu activation. [2.03 on-camera report](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
 

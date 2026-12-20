@@ -41,8 +41,8 @@
 #define ZVL_ACT_MODE_DIAL_CANCEL  0x0040u
 #define ZVL_ACT_POWER_OFF         0x0080u
 
-/* First-stage Plan B policy: only virtual slot 0 (C4, no physical button) is active;
- * slot 1 (Focus Hold, lens physical button) is disabled until C4 recovery is proven. */
+/* Only virtual slot 0 (C4, no physical button) is active for legacy recovery;
+ * slot 1 (Focus Hold, lens physical button) remains disabled. */
 #ifndef ZVL_ENABLE_VSLOT_B
 #define ZVL_ENABLE_VSLOT_B 0
 #endif

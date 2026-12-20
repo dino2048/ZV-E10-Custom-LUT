@@ -28,6 +28,9 @@ After building the FW 2.03 dial package, run `python -B src/zoom_lever/test_shar
 python -B tools/test_install.py
 python -B src/zvc_boot/test_guard_offline.py
 python -B src/zvc_boot/test_sd_update_offline.py
+python -B src/zoom_lever/test_analyze_frames.py
+python -B src/zoom_lever/test_zoom_gates_offline.py
+python -B tools/verify_repro_build.py --all
 ```
 
 ARM emulation requires Unicorn. Point `ZVC_ARM_FIXTURES` to your local ZV-E10 2.02 fixtures containing `ui/viewUnified2.so`, `ui/libObj.so`, and `av-cam.bin`. The tests generate regression looks and read the public default bundle from `ZVC_TEST_INSTALL_SET`, which defaults to `prebuilt/`. Emulation uses the `src/` build tree by default. Set `ZVC_ARM_BUILD` to use another matching build tree.

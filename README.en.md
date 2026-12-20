@@ -1,6 +1,6 @@
 <h1 align="center">📸 ZV-E10 Custom LUT</h1>
 
-> **Fork build** adds the optional virtual mode dial on FW 2.03. Turn it off on tab 7, page 3 to restore independent W/T shortcuts. The combined build awaits camera testing. The nine files in `prebuilt/` come from upstream v0.4.8. See the [build instructions](CONTRIBUTING.en.md).
+> **Fork build** merges upstream v0.4.8 (independent W/T shortcuts with 58 native actions) while retaining the optional **FW 2.03 Virtual Mode Dial** (10-file build). Toggle the virtual mode dial on Tab 7, Page 3 to take over W/T in Still mode, or turn it off to restore your W/T shortcuts. Verified on real first-gen ZV-E10 FW 2.03 hardware on 2026-12-20. The nine files in `prebuilt/` remain identical to upstream v0.4.8. See the [Virtual Mode Dial & build guide](docs/zoom-lever-handoff.en.md).
 
 <p align="center"><a href="README.md">中文</a> · English</p>
 
@@ -152,7 +152,8 @@ A PC-side workflow calibrates the ZV-E10 forward color model and fits target sty
 | [Color Science, 4-Pipeline ISP, and Architecture](docs/technical.en.md) | Recommended if you are interested in color science, BIONZ X 4-pipeline internals, Gen-3 vs. Gen-4 differences, and LUT fitting metrics |
 | [4-Pipeline look training & calibration](training/README.en.md) | Complete ZV-E10 4-stage calibration and `.cube` / `.dcp` / graded-TIFF → `.zvelook` training CLI (NumPy/SciPy, no photo assets) |
 | [BIONZ X imaging and menu notes](docs/bionz-x-dev-notes.en.md) | Low-level implementation and hooking notes for developers exploring or porting to other BIONZ X cameras (A6400, A7 III, etc.) |
-| [Build and offline verification](CONTRIBUTING.en.md) | Build the nine-file stable package and run offline unit and ARM emulation tests |
+| [Build and offline verification](CONTRIBUTING.en.md) | Build the 9-file stable release or FW 2.03 dial package, and run offline unit and ARM emulation tests |
+| [W/T Zoom Lever & Virtual Mode Dial](docs/zoom-lever-handoff.en.md) | Architecture, shared `createEvent` dispatch with upstream shortcuts, reproducible builds, config migration, and FW 2.03 verification |
 
 ### For AI Agents (assisted-installation rules)
 

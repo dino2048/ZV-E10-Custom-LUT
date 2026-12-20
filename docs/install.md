@@ -2,7 +2,7 @@
 
 中文 | [English](install.en.md)
 
-**默认安装**使用 `prebuilt/` 中的稳定版九件套，不含实验拨盘，也不启用诊断日志。需要虚拟拨盘时，请选用 [FW 2.03 拨盘常规版](zoom-lever-handoff.md#33-构建与跨-os-校验命令)。如果安装器提示 `diagnostic logging`，请换用常规包。
+**默认安装**使用 `prebuilt/` 中的稳定版九件套，不含实验拨盘，也不启用诊断日志。需要虚拟拨盘时，请选用 [FW 2.03 拨盘常规版](zoom-lever-handoff.md#四跨-os-可复现构建测试与部署)。如果安装器提示 `diagnostic logging`，请换用常规包。
 
 适用于 Sony ZV-E10 一代（ILCE-ZVE10），支持机身固件 **2.02**（`terminal` 后端）与 **2.03**（`jiritsu` 后端），两版固件均已通过实机安装与菜单激活验证。 [2.03 实机反馈](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/2#issuecomment-7221030003)
 

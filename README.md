@@ -1,6 +1,6 @@
 <h1 align="center">📸 ZV-E10 Custom LUT</h1>
 
-> **Fork 开发版** 已合入上游 v0.4.8 的 W/T 独立快捷键。FW 2.03 十件套可在第 7 标签第 3 页切换虚拟模式拨盘，关闭后恢复两端快捷键。合并版尚待实机验证，仓库 `prebuilt/` 沿用上游 v0.4.8 九件套。详见[配置迁移与验收说明](docs/zoom-lever-handoff.md)。
+> **Fork 增强版** 已完整合入上游 v0.4.8（含 W/T 独立快捷键与 58 项原厂功能），并保留可选的 **FW 2.03 虚拟模式拨盘**（十件套）。在第 7 标签第 3 页开启虚拟模式拨盘即可接管拍照模式 W/T，关闭后自动恢复两端快捷键；合并版已于 2026-12-20 通过一代 ZV-E10 FW 2.03 实机部署与全功能验收。仓库 `prebuilt/` 保持与上游 v0.4.8 稳定九件套一致，详见[虚拟模式拨盘与构建说明](docs/zoom-lever-handoff.md)。
 
 <p align="center">中文 · <a href="README.en.md">English</a></p>
 
@@ -152,7 +152,8 @@
 | [色彩科学、硬件四管道与插件架构](docs/technical.md) | 对色彩科学、BIONZ X 四管道原理、三代／四代机差异与 LUT 拟合误差感兴趣的读者可以看 |
 | [四管道滤镜训练与前向标定流水线](training/README.md) | 完整的 ZV-E10 四管道标定与 `.cube` / `.dcp` / 调色图 → `.zvelook` 训练工具（纯 NumPy/SciPy，不含照片素材） |
 | [BIONZ X 成像与菜单开发笔记](docs/bionz-x-dev-notes.md) | 面向想了解固件底层实现细节，或计划移植到 A6400 / A7 III 等其他 BIONZ X 机型的开发者 |
-| [构建与离线验证](CONTRIBUTING.md) | 构建稳定版九件套、运行离线单测与 ARM 仿真测试的方法 |
+| [构建与离线验证](CONTRIBUTING.md) | 构建稳定版九件套、FW 2.03 拨盘十件套，运行离线单测与 ARM 仿真测试的方法 |
+| [W/T 变焦拨杆与虚拟模式拨盘](docs/zoom-lever-handoff.md) | FW 2.03 虚拟模式拨盘架构、与上游快捷键共享入口设计、跨 OS 可复现构建、配置迁移与实机验收说明 |
 
 ### 给 AI Agent（辅助安装规范）
 

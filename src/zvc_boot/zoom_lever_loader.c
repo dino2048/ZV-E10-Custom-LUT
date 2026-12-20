@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Freestanding host loader for zvc_zoom_lever.bin (FW 2.03 only).
  *
- * Security invariants (Plan B):
+ * Isolation invariants:
  * 1. Exports ZERO Sony input symbols in libzvc_preload.so .dynsym so zvc.disable,
  *    boot.guard, default-off mode, FW 2.02, and non-im.elf processes are 100% isolated.
  * 2. Browsing the Tab 7 menu NEVER loads zvc_zoom_lever.bin or touches WidgetSystem.

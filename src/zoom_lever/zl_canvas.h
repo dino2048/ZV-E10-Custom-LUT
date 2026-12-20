@@ -23,7 +23,7 @@
 #define ZVL_OFF_ELEMENT_MARK_DIRTY  0x008646F1u
 #define ZVL_OFF_GFXIMG_SET_DIRTY    0x006427C9u
 
-/* Global 60 Hz WidgetSystem timing mutation is disabled by default (Plan B). */
+/* Keep stock 30 Hz WidgetSystem cadence; global 60 Hz mutation stays disabled. */
 #ifndef ZVL_ENABLE_WS_60HZ
 #define ZVL_ENABLE_WS_60HZ 0
 #endif

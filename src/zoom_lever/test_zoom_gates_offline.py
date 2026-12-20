@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline structural & encoding verification for FW 2.03 zoom_lever_gates.S and Phase 2 builds."""
+"""Offline structural & encoding verification for FW 2.03 zoom_lever_gates.S and 10-file builds."""
 import json
 import re
 import struct
@@ -112,7 +112,7 @@ def main() -> None:
         dynsym = subprocess.check_output([str(arm_tool("readelf")), "--dyn-syms", "-W", str(install_dir / "libzvc_preload.so")], text=True)
         assert "snd_InfraInputEvent_to_InputServant" not in dynsym and "InputService" not in dynsym
         print(f"[PASS] {variant} verified (gates={len(gbytes)} B, preload={len(payloads['libzvc_preload.so'])} B, zl={len(payloads['zvc_zoom_lever.bin'])} B, 0 Sony input exports)")
-    assert checked > 0, "Build --zoom-passthrough or --zoom-dial-dryrun first"
+    assert checked > 0, "Build --experimental-zoom-lever (or --zoom-passthrough / --zoom-dial-dryrun) first"
 
 
 if __name__ == "__main__":

@@ -2,9 +2,12 @@
 """One-command reproducible release builder for ZV-E10-Custom-LUT.
 
 Default build produces the stable 9-file release (FW 2.02 & 2.03).
-Experimental FW 2.03 zoom lever builds require explicit opt-in flags:
-  --experimental-zoom-lever --zoom-probe   Phase 1 read-only diagnostic probe (10-file, zero hooks)
-  --experimental-zoom-lever                Experimental hardened FW 2.03 build (10-file, zero LD_PRELOAD shims)
+Optional FW 2.03 10-file dial builds require explicit opt-in flags:
+  --experimental-zoom-lever                Standard FW 2.03 dial build (logging disabled)
+  --zoom-probe                             Phase 1 read-only diagnostic probe (zero hooks)
+  --zoom-passthrough                       Phase 2 count-only input passthrough build
+  --zoom-dial-dryrun                       Phase 3 display-only virtual mode dial build
+  --flight-diag                            Enable diagnostic logs in a separate output dir
 """
 import argparse
 import hashlib
