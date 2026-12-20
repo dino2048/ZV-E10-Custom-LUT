@@ -18,12 +18,12 @@
       "sha256": "4373be48cb10f41605627239c4be3d5b46ba2c61308c09b9767705a9b7759773"
     },
     "zvc_boot.elf": {
-      "bytes": 35004,
-      "sha256": "849e855894e88425ec2ca6f05335d5ef8063f9c0e8f61a15ee7ee52a15c0e029"
+      "bytes": 35348,
+      "sha256": "1250bc20d72c57da2bdb9c2b20ecb356359538a3f6df6e5bb64d03ba79fb56a0"
     },
     "libzvc_preload.so": {
-      "bytes": 60556,
-      "sha256": "92a9ecb8c42f954c99777a22aad4bbb5742baa025907f0a38fa4fce838c9c75b"
+      "bytes": 63728,
+      "sha256": "4ce23d9bdccefb2f1003fd4a2f2153fbceb10697d719c7fbdb2586971fac2427"
     },
     "zvc_lcd_ui.bin": {
       "bytes": 6564,
@@ -34,8 +34,8 @@
       "sha256": "0b12026f99cdc300cb890ec227f878bf81996ee0ebd8451acba72ccb3a59df10"
     },
     "zvc_menu_touch.bin": {
-      "bytes": 4642,
-      "sha256": "7ee6054460fa69b34df77dc66046c0add70c8459fa940198d1c4c6c8cc69e065"
+      "bytes": 4950,
+      "sha256": "84fe475a61e7801da1a7839f7d84c148f36f443595fc08ecaf224b085730af97"
     }
   }
 }
