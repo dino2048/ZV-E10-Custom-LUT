@@ -71,7 +71,7 @@ IMAGES = {
 CS_EXEC_PLAIN = 0x73B0EE
 OPEN_VB = 0x1394B0
 OPEN_VB_ORIGINAL = bytes.fromhex("80b500afcff70ae9bde88040cff70cbe")
-GATES = (0x861EE8, 0x86292C, 0x8CE9A4, 0x8CD3F0, 0x8CC110, 0x862284,
+GATES = (0x861EE8, 0x86292C, 0x8CE9A4, 0x8CD3F0, 0x8CD4F0, 0x8CC110, 0x862284,
          0x30412A, 0x2FB2A0, 0x2FF988, 0x8629F8, 0xA8AFD8, 0xA8B278, 0xA8B2F8)
 SELECT = 0x7E5D
 CATALOG = 0x7E5E
@@ -292,6 +292,15 @@ class Boot:
             path = self.fds[a][0]
             self.files[path] += bytes(u.mem_read(b, c))
             return c
+        if call == 19:
+            path = self.fds[a][0]
+            assert b == 0 and c == 2
+            return len(self.files.get(path, b""))
+        if call == 93:
+            path = self.fds[a][0]
+            assert b == 0
+            self.files[path] = b""
+            return 0
         if call == 10:
             self.files.pop(self.text(a), None)
             return 0
@@ -442,6 +451,10 @@ def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
     action_site = 0x8CE9A4
     exit_site = 0x8CD3F0
     exit_resume = VIEW + exit_site + 10
+    transition_site = 0x8CD4F0
+    transition_end = 0x8CD638
+    transition_ev = 0
+    transition_state = 1
     refresh_site = 0x5C0468
     native_start = 0x5C0282
     refresh_end = 0x5C04C4
@@ -460,6 +473,8 @@ def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
         u.mem_write(VIEW + action_site, bytes(boot.memory[action_site:action_site + 8]))
         u.mem_write(VIEW + exit_site, bytes(boot.memory[exit_site:exit_site + 10]))
         u.mem_write(exit_resume, bytes.fromhex("b0bd"))  # return through the stock saved registers
+        u.mem_write(VIEW + transition_site, ORIGINAL[transition_site:transition_end])
+        u.mem_write(VIEW + transition_site, bytes(boot.memory[transition_site:transition_site + 8]))
         u.mem_write(VIEW + native_start, ORIGINAL[native_start:refresh_end])
         u.mem_write(preview_device, struct.pack("<I", preview_vtable))
         u.mem_write(preview_vtable + 24, struct.pack("<I", read_stock_msg | 1))
@@ -512,6 +527,7 @@ def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
         pc = address - VIEW
         if kernel is not None and (
             action_site <= pc < action_site + 8 or exit_site <= pc <= exit_site + 10
+            or transition_site <= pc < transition_end
         ):
             return
         a = uc.reg_read(UC_ARM_REG_R0)
@@ -524,6 +540,10 @@ def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
         if kernel is not None:
             if address == VIEW + 0x186CA8:
                 result = 0x71010000
+            elif address == VIEW + 0x18BB1C:
+                result = transition_ev
+            elif address == VIEW + 0x190C24:
+                result = transition_state
             elif address == VIEW + 0x18A4DC:
                 lcd_requests.append(uc.reg_read(UC_ARM_REG_R2))
             elif address == VIEW + 0x186DB0:
@@ -619,6 +639,17 @@ def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
         def manager_exit():
             # S1 closes through the view manager, with no explicit OK or MENU action.
             invoke((VIEW + exit_site) | 1, button)
+
+        def run_transition(ev, cur_state=1, init_next=1, init_action=0xFFFFFFFF):
+            nonlocal transition_ev, transition_state
+            transition_ev = ev
+            transition_state = cur_state
+            out_next, out_act = stack - 0x5000, stack - 0x5004
+            u.mem_write(out_next, struct.pack("<I", init_next))
+            u.mem_write(out_act, struct.pack("<I", init_action))
+            invoke((VIEW + transition_site) | 1, button, out_next, out_act)
+            return (struct.unpack("<I", u.mem_read(out_next, 4))[0],
+                    struct.unpack("<I", u.mem_read(out_act, 4))[0])
 
         def setup_grid():
             u.mem_map(VIEW + 0xC16000, 0x1000)
@@ -977,6 +1008,39 @@ def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
         assert boot.files[DATA + "zvc.cfg"] == persisted and kernel.outputs() == current
         print("PASS: MENU discards drafts for both Looks without saving")
 
+        # Regression: Delete / ? (event 7 in ViewCreativeStyle::Transition State 1) tries
+        # to transition State 1 -> State 2 (blank In-Camera Guide), destroying State 1's
+        # widgets without calling Exit and crashing on OK. Verify our real Transition hook
+        # at 0x8CD4F0 blocks State 2 and converts it to Action 1 (Save & Exit) in Custom LUT,
+        # while preserving native State 1 -> State 2 in Stock Creative Style.
+        open_selector()
+        belt_selection = 17
+        action(16)
+        assert run_transition(12) == (1, 13)
+        assert run_transition(7, cur_state=1, init_next=0xFFFFFFFF, init_action=0xFFFFFFFF) == (0xFFFFFFFF, 1)
+        next_st, act_id = run_transition(7, cur_state=1, init_next=1, init_action=0xFFFFFFFF)
+        assert (next_st, act_id) == (1, 1)
+        called.clear()
+        action(act_id)
+        assert (close, button, 0x21) in called
+        assert struct.unpack("<II", u.mem_read(state + 8, 8)) == (1, 17)
+        manager_exit()
+        # Stock Creative Style (g_lv.active == LV_IDLE) must still enter State 2 on Delete / ?.
+        assert run_transition(7, cur_state=1, init_next=1, init_action=0xFFFFFFFF) == (2, 0xFFFFFFFF)
+        # Defense-in-depth: actions 18/14 in lv_on_action also save & exit in Custom LUT.
+        for guide_action in (18, 14):
+            open_selector()
+            belt_selection = 17
+            action(16)
+            called.clear()
+            action(guide_action)
+            assert (close, button, 0x21) in called
+            assert struct.unpack("<II", u.mem_read(state + 8, 8)) == (1, 17)
+            manager_exit()
+        invoke("lv_on_action", button, 18)
+        assert u.reg_read(UC_ARM_REG_R0) == 0
+        print("PASS: Transition 0x8CD4F0 blocks State 2 in Custom LUT (saves & exits) and preserves Stock HelpGuide")
+
         if (BOOT_BUILD / "icons" / "zvc_lcd_icons.bin").exists():
             icon_sequence.clear()
             def lcd_frame():
@@ -1036,6 +1100,14 @@ def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
             assert lcd_requests == [18, 44, 17], lcd_requests
             action(5)
             assert lcd_requests == [18, 44, 17]  # Pure focus/layout.
+            # Delete / ? (event 7 in Transition + actions 18 & 14) inside Custom LCD Calibration
+            # must block State 2 and stay inside LCD Calibration without closing.
+            assert run_transition(7, cur_state=1, init_next=1, init_action=0xFFFFFFFF) == (1, 0xFFFFFFFF)
+            called.clear()
+            for guide_action in (18, 14):
+                action(guide_action)
+            assert (close, button, 0x21) not in called
+            assert lcd_requests == [18, 44, 17]
             action(13)
             assert lcd_requests == [18, 44, 17] * 2  # Restore before Exit.
             manager_exit()
@@ -1940,7 +2012,7 @@ def test():
     assert good.libobj_memory[OPEN_VB + 8:open_vb_end] == LIBOBJ_ORIGINAL[OPEN_VB + 8:open_vb_end]
     assert good.memory[CS_EXEC_PLAIN:CS_EXEC_PLAIN + 12] == ORIGINAL[CS_EXEC_PLAIN:CS_EXEC_PLAIN + 12]
     assert good.memory[0x85720C:0x857210] == ORIGINAL[0x85720C:0x857210]
-    assert good.writes == 22, good.writes  # Includes ProductEntry.
+    assert good.writes == 23, good.writes  # Includes ProductEntry and ViewCreativeStyle::Transition.
     assert good.u.mem_read(good.binding + 44, 4) == b"\x01\0\0\0"
     for i in range(1, good.writes + 1):
         fault = Boot(bundle, cfg, fail_write=i)
@@ -1950,7 +2022,7 @@ def test():
         assert bytes(fault.libobj_memory) == LIBOBJ_ORIGINAL, i
         assert [sel for sel, _ in fault.applied] == ([1, 0] if i == good.writes else []), i
         assert (bytes(fault.u.mem_read(fault.binding, 48)), bytes(fault.u.mem_read(fault.state, 2060))) == initial_ui
-    for offset in (0x86126A, 0xA8AFD4, 0xA8AFD8, 0x30412A, 0x2FB2A0, 0x2FF988, 0x8629F8):
+    for offset in (0x86126A, 0xA8AFD4, 0xA8AFD8, 0x30412A, 0x2FB2A0, 0x2FF988, 0x8629F8, 0x8CD4F0):
         bad = Boot(bundle, cfg)
         bad.memory[offset] ^= 1
         assert bad.run() != 0 and not bad.kmod and not bad.writes, offset

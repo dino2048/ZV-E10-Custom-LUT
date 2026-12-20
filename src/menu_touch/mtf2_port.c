@@ -212,6 +212,8 @@ static void record_event_detail(volatile struct mt_full_state *s, uint32_t actio
     mt_sc3(263, 1, (long)ts, 0); /* Same monotonic timestamp as flight.log. */
     long fd = mt_sc3(5, (long)"/setting/zvc/touch_diag.log", 1 | 0x40 | 0x400, 0600);
     if (fd >= 0) {
+        if (mt_sc3(19, fd, 0, 2) >= 65536)
+            mt_sc3(93, fd, 0, 0);
         char line[18 + 9 * 9];
         mt_hex8(line, ts[0]);
         line[8] = '.';

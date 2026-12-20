@@ -889,6 +889,9 @@ static int lcd_action(u32 view, u32 action)
             ((void (*)(u32, u32))(base + 0x188d48u))(view, 0x21u);
         }
         return 1;
+    } else if (action == 14u || action == 18u) {
+        /* Swallow stock ViewCreativeStyle HelpGuide/subview actions (0x44 / 0x76). */
+        return 1;
     } else {
         return 0;
     }
@@ -933,7 +936,7 @@ int lv_before_enter(u32 menu, u32 leaf_addr, u32 da_ctx) {
 int lv_on_action(u32 view_obj, u32 action_id) {
     if (!lv_view_base || view_obj < 0x10000u || (view_obj & 3u))
         return 0;
-    if (action_id == 0u || action_id == 1u || action_id == 2u)
+    if (action_id == 0u || action_id == 1u || action_id == 2u || action_id == 14u || action_id == 18u)
         ZVC_FLIGHT("LV_ACT", view_obj, action_id, g_lv.active, lcd_editor.active);
     if (action_id == 0u && g_lv.active >= LV_OPENING)
         g_lv.active = LV_ACTIVE;
@@ -1062,8 +1065,9 @@ int lv_on_action(u32 view_obj, u32 action_id) {
         return 1;
     }
 
-    if (action_id == 1u || action_id == 13u) {
-        if (action_id == 1u) {
+    if (action_id == 1u || action_id == 13u || action_id == 14u || action_id == 18u) {
+        int save = action_id != 13u;
+        if (save) {
             if (commit_preview()) {
                 render_adjustments(view_obj, g_lv.adj_page);
                 return 1;
@@ -1074,7 +1078,7 @@ int lv_on_action(u32 view_obj, u32 action_id) {
                 return 1;
             }
         }
-        g_lv.confirmed = action_id == 1u ? 1u : 2u;
+        g_lv.confirmed = save ? 1u : 2u;
         ((void (*)(u32, u32))(vb + 0x188D48u))(view_obj, 0x21u);
         return 1;
     }
@@ -1100,6 +1104,25 @@ i32 lv_on_cursor(u32 view_obj) {
     }
     return lcd_editor.active ? lcd_editor.draft.active :
            (i32)(g_lv.saved_sel < g_lv.num_slots ? g_lv.saved_sel : 0);
+}
+
+/* Called after stock ViewCreativeStyle::Transition (0x8CD4F0) returns.
+ * Delete / ? (event 7 in State 1) transitions to State 2 (blank In-Camera Guide),
+ * which destroys State 1 widgets without calling Exit and crashes on OK.
+ * Block State 2 whenever Custom LUT or Custom LCD Calibration owns the view;
+ * in Custom LUT map it to Action 1 (Save & Exit) matching stock C1 behavior,
+ * and in Custom LCD Calibration swallow it without exiting. */
+void lv_on_transition(u32 view_obj, u32 *out_next_state, u32 *out_action, u32 prev_state) {
+    if (!lv_view_base || view_obj < 0x10000u || (view_obj & 3u) || !out_next_state)
+        return;
+    if (g_lv.active == LV_IDLE)
+        return;
+    if (prev_state != 2u && *out_next_state == 2u) {
+        ZVC_FLIGHT("LV_TRN", view_obj, *out_next_state, out_action ? *out_action : 0u, lcd_editor.active);
+        *out_next_state = prev_state;
+        if (g_lv.active == LV_ACTIVE && !lcd_editor.active && out_action)
+            *out_action = 1u;
+    }
 }
 
 /* Called from ViewCreativeStyle::Exit hook (0x8CD3F0). */

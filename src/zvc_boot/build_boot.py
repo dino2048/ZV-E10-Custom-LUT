@@ -203,8 +203,8 @@ def main():
     entries = (
         ("SD", ("enter", "draw", "confirm", "lang_text", "shortcut_init", "set_root",
                 "menu_action", "menu_ok", "menu_exit", "menu_redraw", "product_entry")),
-        ("LV", ("before_enter", "on_action", "on_exit", "on_cursor", "settings_value",
-                "on_cs_custom_key", "open_lcd")),
+        ("LV", ("before_enter", "on_action", "on_exit", "on_cursor", "on_transition",
+                "settings_value", "on_cs_custom_key", "open_lcd")),
     )
     # Preserve entry points called by external ARM trampolines and raw
     # assembly. The C call graph alone cannot describe these references.
@@ -268,14 +268,17 @@ def main():
 #define LV_OFF_FN_ACT    {lv_syms['lv_fn_on_action'] - lv_link:#x}u
 #define LV_OFF_FN_EXT    {lv_syms['lv_fn_on_exit'] - lv_link:#x}u
 #define LV_OFF_FN_CUR    {lv_syms['lv_fn_on_cursor'] - lv_link:#x}u
+#define LV_OFF_FN_TRN    {lv_syms['lv_fn_on_transition'] - lv_link:#x}u
 #define LV_OFF_FN_CS_KEY {lv_syms['lv_fn_cs_custom_key'] - lv_link:#x}u
 #define LV_OFF_FN_VALUE  {lv_syms['lv_fn_settings_value'] - lv_link:#x}u
 #define LV_OFF_RES_ACT   {lv_syms['lv_resume_action'] - lv_link:#x}u
 #define LV_OFF_RES_EXT   {lv_syms['lv_resume_exit'] - lv_link:#x}u
 #define LV_OFF_RES_CUR   {lv_syms['lv_resume_cursor'] - lv_link:#x}u
+#define LV_OFF_RES_TRN   {lv_syms['lv_resume_transition'] - lv_link:#x}u
 #define LV_OFF_RES_VALUE {lv_syms['lv_resume_value'] - lv_link:#x}u
 #define LV_OFF_TRAMP_ACT {lv_syms['lv_tramp_action'] - lv_link:#x}u
 #define LV_OFF_TRAMP_EXT {lv_syms['lv_tramp_exit'] - lv_link:#x}u
+#define LV_OFF_TRAMP_TRN {lv_syms['lv_tramp_transition'] - lv_link:#x}u
 #define LV_OFF_TRAMP_CS_KEY {lv_syms['lv_tramp_cs_custom_key'] - lv_link:#x}u
 #define LV_OFF_TRAMP_CUR {lv_syms['lv_tramp_cursor'] - lv_link:#x}u
 #define LV_OFF_FN_OPEN_VB_IN {lv_syms['lv_fn_open_vb_inner'] - lv_link:#x}u

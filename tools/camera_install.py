@@ -27,6 +27,7 @@ LCD_UI = "zvc_lcd_ui.bin"
 LCD_ICONS = "zvc_lcd_icons.bin"
 MENU_TOUCH = "zvc_menu_touch.bin"
 OPTIONAL_IMAGES = {LCD_UI: (b"ZVUI", (1,)), LCD_ICONS: (b"ZVIC", (3, 4)), MENU_TOUCH: (b"ZVMT", (1, 2))}
+DIAG_FILES = ("zvc_boot.elf", "libzvc_preload.so", MENU_TOUCH)
 SUPPORTED_SESSIONS = {
     ("terminal", "2.02"): "30110_05.2025031501",
     ("jiritsu", "2.02"): "30110_05.2025031501",
@@ -64,6 +65,33 @@ def read_payloads(directory):
     generation = hashlib.sha256(b"".join(payloads[n] for n in COMPANIONS)).hexdigest()[:24]
     if manifest["generation"] != generation:
         raise ValueError("manifest generation does not match the payloads")
+    return payloads
+
+
+def read_diagnostic_payloads(base_dir, diag_dir):
+    payloads = read_payloads(base_dir)
+    base_manifest = json.loads((base_dir / "manifest.json").read_text(encoding="utf-8"))
+    diag_manifest = json.loads((diag_dir / "manifest.json").read_text(encoding="utf-8"))
+    if diag_manifest.get("generation") != base_manifest["generation"]:
+        raise ValueError("diagnostic payload generation does not match the release payloads")
+    entries = diag_manifest.get("files")
+    if not isinstance(entries, dict) or set(entries) != set(DIAG_FILES):
+        raise ValueError("diagnostic manifest must contain only the diagnostic overlay files")
+    for name in DIAG_FILES:
+        data = (diag_dir / name).read_bytes()
+        actual = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        if entries[name] != actual:
+            raise ValueError(f"diagnostic payload SHA-256 or length mismatch: {name}")
+        if name in OPTIONAL_IMAGES:
+            limit = 32768 if name == LCD_ICONS else 16400
+            if not 20 <= len(data) <= limit:
+                raise ValueError(f"invalid diagnostic module size: {name}")
+            magic, abi, size, crc = struct.unpack_from("<4sIII", data)
+            expected_magic, supported_abis = OPTIONAL_IMAGES[name]
+            if (magic != expected_magic or abi not in supported_abis or
+                    size != len(data) - 16 or crc != zlib.crc32(data[16:])):
+                raise ValueError(f"invalid diagnostic module header or CRC: {name}")
+        payloads[name] = data
     return payloads
 
 

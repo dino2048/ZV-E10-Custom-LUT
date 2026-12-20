@@ -36,6 +36,16 @@ If the `Custom` tab does not appear, looks do not apply, or you need to report a
 python -B tools/diagnose.py --session-dir 'C:\zve10\sessions\custom-lut-install' --toolkit-client 'C:\zve10\zv-e10-toolkit\linux\host\zve10_terminal_client.py' --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe' --output zvc-diag.json
 ```
 
+### Optional diagnostic logging build (troubleshooting only)
+
+Normal installation always installs the **clean no-log release**. If you hit a reproducible crash or reboot and want to attach detailed event and crash logs to a GitHub issue, opt in explicitly with `--diagnostic` in a writable session (logs write to `/setting/zvc/flight.log`, `crash.log`, and `touch_diag.log`, each capped at 64 KiB with automatic rollover):
+
+```powershell
+python -B tools/install.py --diagnostic --session-dir 'C:\zve10\sessions\custom-lut-install' --toolkit-client 'C:\zve10\zv-e10-toolkit\linux\host\zve10_terminal_client.py' --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
+```
+
+After reproducing the issue, reconnect and run `tools/diagnose.py --output zvc-diag.json` above to capture the latest logs automatically. Once troubleshooting is done, re-run `tools/install.py` **without `--diagnostic`** to switch cleanly back to the no-log release (all look packs, LCD calibration, and adjustments are preserved).
+
 ## Boot guard
 
 `boot.guard` tracks startup attempts that entered the plugin activation phase without completing. After two consecutive incomplete attempts, subsequent boots skip plugin activation automatically. This protection requires the loader to run and read/write the guard file; failures before activation starts, or crashes after activation succeeds, do not increment the counter. If the camera still cannot boot or enter service mode, keep your backups intact and consult the recovery documentation in [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit).

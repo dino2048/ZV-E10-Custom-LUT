@@ -547,11 +547,13 @@ static void bind_images(u32 view, u32 libobj, u32 cave, u32 preload)
     put32(lv_img + LV_OFF_FN_ACT, preload + LV_SO_ON_ACTION);
     put32(lv_img + LV_OFF_FN_EXT, preload + LV_SO_ON_EXIT);
     put32(lv_img + LV_OFF_FN_CUR, preload + LV_SO_ON_CURSOR);
+    put32(lv_img + LV_OFF_FN_TRN, preload + LV_SO_ON_TRANSITION);
     put32(lv_img + LV_OFF_FN_VALUE, preload + LV_SO_SETTINGS_VALUE);
     put32(lv_img + LV_OFF_FN_CS_KEY, preload + LV_SO_ON_CS_CUSTOM_KEY);
     put32(lv_img + LV_OFF_RES_ACT, view + 0x8CE9ADu);
     put32(lv_img + LV_OFF_RES_EXT, view + 0x8CD3FBu);
     put32(lv_img + LV_OFF_RES_CUR, view + 0x8CC119u);
+    put32(lv_img + LV_OFF_RES_TRN, view + 0x8CD4F9u);
     put32(lv_img + LV_OFF_RES_VALUE, view + 0x862293u);
     put32(lv_img + LV_OFF_FN_OPEN_VB_IN, libobj + 0x139429u);
     put32(lv_img + LV_OFF_RES_OPEN_VB, libobj + 0x1394B9u);
@@ -686,6 +688,7 @@ static const u8 orig_set[] = {0x04,0x46,0x00,0xaf,0x51,0xb1,0x00,0xf5,0xc2,0x33,
 static const u8 orig_ent[] = {0x00,0xf5,0xc2,0x33,0x03,0xf5,0x2c,0x73};
 static const u8 orig_act[] = {0xb0,0xb5,0x04,0x46,0x00,0xaf,0x16,0x29};
 static const u8 orig_ext[] = {0xb0,0xb5,0x04,0x46,0x00,0xaf,0xd0,0xf8,0x54,0x01};
+static const u8 orig_trn[] = {0x2d,0xe9,0xf0,0x41,0x00,0xaf,0x04,0x46};
 static const u8 orig_cur[] = {0x98,0xb5,0x0c,0x46,0x00,0xaf,0x06,0x2a};
 static const u8 orig_value[] = {0xda,0xf8,0x00,0x30};
 static const u8 orig_open_vb[] = {
@@ -706,6 +709,7 @@ static const u8 zero8[8];
 static const Gate gates[] = {
     {0x861EE8u, sizeof(orig_set), orig_set}, {0x86292Cu, sizeof(orig_ent), orig_ent},
     {0x8CE9A4u, sizeof(orig_act), orig_act}, {0x8CD3F0u, sizeof(orig_ext), orig_ext},
+    {0x8CD4F0u, sizeof(orig_trn), orig_trn},
     {0x8CC110u, sizeof(orig_cur), orig_cur}, {0x862284u, sizeof(orig_value), orig_value},
     {0x88D99Cu, sizeof(orig_popup_draw), orig_popup_draw},
     {0x3038EEu, sizeof(orig_popup_confirm), orig_popup_confirm},
@@ -899,6 +903,7 @@ static int install_ui(long fd, u32 view, u32 libobj, u32 preload)
         install_thumb_branch(fd, view + 0x59C726u, cave + DA_OFF_PRODUCT_ENTRY, 0) ||
         install_jump(fd, view + 0x8CE9A4u, lv_base + LV_OFF_TRAMP_ACT, sizeof(orig_act)) ||
         install_jump(fd, view + 0x8CD3F0u, lv_base + LV_OFF_TRAMP_EXT, sizeof(orig_ext)) ||
+        install_jump(fd, view + 0x8CD4F0u, lv_base + LV_OFF_TRAMP_TRN, sizeof(orig_trn)) ||
         install_jump(fd, view + 0x8CC110u, lv_base + LV_OFF_TRAMP_CUR, sizeof(orig_cur)) ||
         install_jump(fd, view + 0x861EE8u, cave + DA_OFF_HOOK_SET, sizeof(orig_set)) ||
         install_jump(fd, view + 0x86292Cu, cave + DA_OFF_HOOK_ENT, sizeof(orig_ent)) ||

@@ -105,3 +105,37 @@ lv_tramp_cs_custom_key:
 lv_fn_cs_custom_key: .word 0
 lv_fn_open_vb_inner: .word 0
 lv_resume_open_vb:   .word 0
+
+@ ---- Transition hook @ view + 0x8CD4F0 (8 bytes: stmdb sp!, {r4-r8, lr}; add r7, sp, #0; mov r4, r0) ----
+.global lv_tramp_transition
+.thumb_func
+lv_tramp_transition:
+    push {r4, r5, r6, r7, r8, lr}
+    mov  r4, r0
+    mov  r5, r1
+    mov  r6, r2
+    movs r7, #0
+    cbz  r5, 1f
+    ldr  r7, [r5]
+1:
+    bl   lv_orig_transition
+    mov  r0, r4
+    mov  r1, r5
+    mov  r2, r6
+    mov  r3, r7
+    ldr  r12, lv_fn_on_transition
+    blx  r12
+    pop  {r4, r5, r6, r7, r8, pc}
+
+.thumb_func
+lv_orig_transition:
+    stmdb sp!, {r4, r5, r6, r7, r8, lr}
+    add  r7, sp, #0
+    mov  r4, r0
+    ldr  r12, lv_resume_transition
+    bx   r12
+
+.align 2
+.global lv_fn_on_transition, lv_resume_transition
+lv_fn_on_transition:  .word 0
+lv_resume_transition: .word 0

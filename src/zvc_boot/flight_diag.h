@@ -45,6 +45,8 @@ static inline void zvc_flight_write(const char *path, const char *tag, uint32_t 
     buf[n++] = '\n';
     long fd = zvc_fd_sc6(5, (long)path, 1 | 0x40 | 0x400, 0600, 0, 0, 0); /* O_WRONLY|O_CREAT|O_APPEND */
     if (fd >= 0) {
+        if (zvc_fd_sc6(19, fd, 0, 2, 0, 0, 0) >= 65536) /* lseek(SEEK_END) >= 64 KiB */
+            zvc_fd_sc6(93, fd, 0, 0, 0, 0, 0); /* ftruncate(0) */
         zvc_fd_sc6(4, fd, (long)buf, n, 0, 0, 0);
         if (do_sync)
             zvc_fd_sc6(118, fd, 0, 0, 0, 0, 0); /* fsync */

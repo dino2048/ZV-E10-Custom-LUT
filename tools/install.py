@@ -8,7 +8,7 @@ from secrets import token_hex
 
 from camera_install import (
     BUNDLE, Camera, CameraError, DEVICE_DIR, DISABLED, FILES, OPTIONAL_IMAGES, PRELOAD, PRELOAD_LINE,
-    ROOT, UnknownResult, maintenance_lock, md5, parser, quote, read_payloads,
+    ROOT, UnknownResult, maintenance_lock, md5, parser, quote, read_diagnostic_payloads, read_payloads,
 )
 
 
@@ -228,6 +228,9 @@ def seed_preset_packs(camera, bundles_dir):
 def main():
     p = parser(__doc__)
     p.add_argument("--payload-dir", type=Path, default=ROOT / "prebuilt")
+    p.add_argument("--diagnostic", action="store_true",
+                   help="Opt-in: install diagnostic logging build for troubleshooting (default installs clean release)")
+    p.add_argument("--diagnostic-dir", type=Path, default=ROOT / "prebuilt-diag")
     p.add_argument("--bundles-dir", type=Path, default=ROOT / "looks" / "bundles",
                    help="Directory of preset .bin packs to seed into /setting/zvc/packs/")
     p.add_argument("--no-seed-packs", action="store_true", help="Skip seeding preset packs")
@@ -236,7 +239,13 @@ def main():
     args = p.parse_args()
     try:
         camera = Camera(args)
-        install(camera, read_payloads(args.payload_dir), args.replace_bundle, args.skip_preload)
+        if args.diagnostic:
+            payloads = read_diagnostic_payloads(args.payload_dir, args.diagnostic_dir)
+            print("Diagnostic build selected (opt-in): logs to /setting/zvc/flight.log, crash.log, and touch_diag.log (64 KiB cap).")
+            print("Re-run tools/install.py without --diagnostic after troubleshooting to restore the clean release.")
+        else:
+            payloads = read_payloads(args.payload_dir)
+        install(camera, payloads, args.replace_bundle, args.skip_preload)
         if not args.no_seed_packs:
             seed_preset_packs(camera, args.bundles_dir)
     except UnknownResult as exc:

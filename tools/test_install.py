@@ -14,8 +14,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from camera_install import (
-    BUNDLE, Camera, CameraError, DEVICE_DIR, DISABLED, FILES, LCD_ICONS, LCD_UI, LOCK, PRELOAD, PRELOAD_LINE,
-    ROOT, UnknownResult, md5, read_payloads,
+    BUNDLE, Camera, CameraError, DEVICE_DIR, DIAG_FILES, DISABLED, FILES, LCD_ICONS, LCD_UI, LOCK, PRELOAD, PRELOAD_LINE,
+    ROOT, UnknownResult, md5, read_diagnostic_payloads, read_payloads,
 )
 from install import install
 from uninstall import disable
@@ -380,6 +380,35 @@ class FastUploadTest(unittest.TestCase):
         self.assertEqual(camera.files[active], camera.bundled[BUNDLE])
         self.assertEqual(camera.files[stored], camera.bundled[BUNDLE])
         self.assertIn(b"old look", [v for k, v in camera.files.items() if k.endswith("/stored-pack.bin")])
+
+    def test_diagnostic_overlay_and_switch_back_to_clean_release(self):
+        clean = read_payloads(ROOT / "prebuilt")
+        diag = read_diagnostic_payloads(ROOT / "prebuilt", ROOT / "prebuilt-diag")
+        for name in clean:
+            if name in DIAG_FILES:
+                self.assertNotEqual(diag[name], clean[name], name)
+            else:
+                self.assertEqual(diag[name], clean[name], name)
+        camera = MemoryCamera()
+        install(camera, diag)
+        for name in DIAG_FILES:
+            self.assertEqual(camera.files[f"{DEVICE_DIR}/{name}"], diag[name])
+        camera.promotions.clear()
+        install(camera, clean)
+        self.assertEqual(set(camera.promotions), {f"{DEVICE_DIR}/{name}" for name in DIAG_FILES})
+        for name in DIAG_FILES:
+            self.assertEqual(camera.files[f"{DEVICE_DIR}/{name}"], clean[name])
+        self.assertEqual(camera.files[f"{DEVICE_DIR}/zvc.cfg"], b"user adjustments")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_dir = Path(tmp)
+            for name in (*DIAG_FILES, "manifest.json"):
+                (bad_dir / name).write_bytes((ROOT / "prebuilt-diag" / name).read_bytes())
+            m = json.loads((bad_dir / "manifest.json").read_text(encoding="utf-8"))
+            m["generation"] = "0" * 24
+            (bad_dir / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "generation"):
+                read_diagnostic_payloads(ROOT / "prebuilt", bad_dir)
 
 
 if __name__ == "__main__":

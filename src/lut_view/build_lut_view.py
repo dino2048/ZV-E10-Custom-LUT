@@ -62,6 +62,7 @@ def main():
         "sites": {
             "action": {"offset": "0x8ce9a4", "orig": "b0b5044600af1629"},
             "exit":   {"offset": "0x8cd3f0", "orig": "b0b5044600afd0f85401"},
+            "transition": {"offset": "0x8cd4f0", "orig": "2de9f04100af0446"},
             "settings_value": {"offset": "0x862284", "orig": "daf80030"},
             "cs_custom_key": {"module": "libObj.so", "offset": "0x1394b0", "orig": "80b500afcff70ae9bde88040cff70cbe", "patch_size": 8},
         },

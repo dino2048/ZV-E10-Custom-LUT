@@ -36,6 +36,16 @@ python -B tools/uninstall.py --session-dir 'C:\zve10\sessions\custom-lut-install
 python -B tools/diagnose.py --session-dir 'C:\zve10\sessions\custom-lut-install' --toolkit-client 'C:\zve10\zv-e10-toolkit\linux\host\zve10_terminal_client.py' --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe' --output zvc-diag.json
 ```
 
+### 按需启用诊断日志版（仅排障使用）
+
+常规安装默认使用**无日志正式版**，不会写入运行或崩溃日志。如果遇到可复现的重启或异常、需要向 Issue 提供详细事件与崩溃记录，可在可写会话下手动加 `--diagnostic` 临时安装诊断版（日志写入 `/setting/zvc/flight.log`、`crash.log`、`touch_diag.log`，单个文件上限 64 KiB 自动回卷）：
+
+```powershell
+python -B tools/install.py --diagnostic --session-dir 'C:\zve10\sessions\custom-lut-install' --toolkit-client 'C:\zve10\zv-e10-toolkit\linux\host\zve10_terminal_client.py' --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
+```
+
+复现问题后重新连接并运行上方的 `tools/diagnose.py --output zvc-diag.json`，报告会自动附带最近的运行与崩溃日志。排障完成后，直接重跑**不带 `--diagnostic`** 的 `tools/install.py` 即可无损切回无日志正式版（滤镜包、屏幕校色与微调均自动保留）。
+
 ## 启动保护
 
 `boot.guard` 记录进入插件启用阶段后尚未完成的启动。累计两次未完成时，后续启动会跳过插件启用。该机制要求加载器能运行并读写记录。未进入插件启用阶段的故障，以及插件启用成功后发生的崩溃，不计入这两次。如果相机仍无法开机或进入服务模式，应先保留现有备份，按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 的恢复文档检查。

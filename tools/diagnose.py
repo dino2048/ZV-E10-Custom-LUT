@@ -53,6 +53,9 @@ def collect_diagnostics(camera):
         },
         "lsmod_zvc": lsmod_zvc,
         "boot_log": _safe_shell(camera, "cat /tmp/zvc_boot.log"),
+        "flight_log": _safe_shell(camera, f"busybox tail -n 120 {DEVICE_DIR}/flight.log"),
+        "crash_log": _safe_shell(camera, f"busybox tail -n 120 {DEVICE_DIR}/crash.log"),
+        "touch_diag_log": _safe_shell(camera, f"busybox tail -n 120 {DEVICE_DIR}/touch_diag.log"),
         "menu_touch_cfg": _safe_shell(camera, f"cat {DEVICE_DIR}/menu_touch.cfg"),
         "warmboot_dmesg": _safe_shell(camera, "busybox dmesg | busybox grep -i -E 'WARMBOOT|liro resume' || true"),
     }
