@@ -1,7 +1,5 @@
 <h1 align="center">📸 ZV-E10 Custom LUT</h1>
 
-> **Fork build** merges upstream v0.4.8 (independent W/T shortcuts with 58 native actions) while retaining the optional **FW 2.03 Virtual Mode Dial** (10-file build). Toggle the virtual mode dial on Tab 7, Page 3 to take over W/T in Still mode, or turn it off to restore your W/T shortcuts. Verified on real first-gen ZV-E10 FW 2.03 hardware on 2026-12-20. The nine files in `prebuilt/` remain identical to upstream v0.4.8. See the [Virtual Mode Dial & build guide](docs/zoom-lever-handoff.en.md).
-
 <p align="center"><a href="README.md">中文</a> · English</p>
 
 <p align="center">
@@ -44,7 +42,7 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 - **👆 Native menu, Fn & playback full touch**  
   Adds touch control to Sony's native main menu (tabs 1–7, page dots, native swipe paging across all tabs, row select/enter with physical key sync, popups including custom switches), instant-on-boot Fn 12-tile touch, and **single-finger playback swipe** (automatically skipped while zoomed), with an independent toggle under the 7th tab's `Display & Touch` page.
 - **🎚️ Zoom lever anti-misoperation & custom shortcuts**  
-  Adds Page 3 (`Zoom Lever`) under the 7th tab so W and T can each be set independently to Stock Zoom, Disabled during shooting (zoom still works automatically in playback), or any of 58 native shortcuts (such as Shoot Mode P/A/S/M, Creative Style / Custom LUT, White Balance, ISO, Silent Shooting, Grid Line, and Focus Magnifier). Leaves your existing custom buttons untouched and automatically matches the camera's menu language.
+  Adds Page 3 (`Zoom Lever`) under the 7th tab so W and T can each be set independently to Stock Zoom, Disabled during shooting (zoom still works automatically in playback), or any of 58 native shortcuts (such as Shoot Mode P/A/S/M, Creative Style / Custom LUT, White Balance, ISO, Silent Shooting, Grid Line, and Focus Magnifier). Leaves your existing custom buttons untouched and automatically matches the camera's menu language. On **firmware 2.03**, an optional **Virtual Mode Dial** simulation is also available so the W / T zoom lever can emulate a mode dial in Still mode when enabled, and restore your W / T assignments when turned off (see [W/T Zoom Lever & Virtual Mode Dial](docs/zoom-lever-handoff.en.md)).
 - **🛠️ Built-in PC training pipeline**  
   Fit your own `.cube`, `.dcp`, or 16-bit sRGB TIFF grades into `.zvelook` packs with the bundled 4-pipeline calibration CLI ([Training guide](training/README.en.md)).
 - **🛡️ Zero firmware flashing · Auto-disable · Reversible**  
@@ -116,7 +114,7 @@ The installer scripts handle verification and backups automatically. **If you ar
 - **Seven per-look adjustments**. Use the direction keys to adjust Contrast, Highlights, Shadows, Fade, Saturation, Sharpness, and Strength. Press `OK` to save, **half-press the shutter to save the current preview and exit**, or press `MENU` to cancel. `Off` restores stock sharpness.
 - `Import LUT from SD` can import all packs or import and activate one pack. The camera stores up to 18 packs. Use `Manage LUT Packs` to switch between them or delete one. Adjustments and Strength are saved per look. [Pack management guide](docs/sd-update.en.md)
 - **Menu touch scope (enabled by default)**. Menu touch is ported from the upstream open-source **Prism** project (see [PRISM-LICENSE.txt](src/menu_touch/PRISM-LICENSE.txt)) with ZV-E10 adaptations and stability fixes. It defaults to On after installation (toggleable on page 2 of the seventh tab) and supports **main-menu tabs 1–7, page switching, menu rows, secondary popups, seventh-tab subpages, the Fn 12-tile grid, and playback left/right swipe**. Independent native full-screen subpages launched from the menu (such as Smartphone Connection, Format confirmation, or Version info) safely ignore touch so you can use physical buttons; touch resumes automatically when returning to the main menu.
-- **Zoom lever shortcuts & anti-misoperation**. Under Page 3 (`Zoom Lever`) of the seventh tab, W and T can each be assigned to Stock Zoom, Disabled during shooting, or any of 58 native shortcuts. To prevent accidental triggers while changing settings, custom lever shortcuts are active only in live shooting view and are automatically ignored inside the main menu and Fn menu; during photo playback, the lever automatically resumes stock zoom.
+- **Zoom lever shortcuts & anti-misoperation**. Under Page 3 (`Zoom Lever`) of the seventh tab, W and T can each be assigned to Stock Zoom, Disabled during shooting, or any of 58 native shortcuts. To prevent accidental triggers while changing settings, custom lever shortcuts are active only in live shooting view and are automatically ignored inside the main menu and Fn menu; during photo playback, the lever automatically resumes stock zoom. On **firmware 2.03** with the optional 10-file dial build, the same page also offers a toggleable **Virtual Mode Dial** simulation that lets W / T emulate a mode dial in Still mode and restores your configured W / T shortcuts or zoom behavior when switched off.
 
 ## Look accuracy & technical expectations
 
