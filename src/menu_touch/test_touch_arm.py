@@ -28,6 +28,7 @@ WIDGET_SYSTEM, MSG = STATE + 0x1000, STATE + 0x1a00
 UNIT, VTABLE, CACHE = STATE + 0x2000, STATE + 0x2100, STATE + 0x2200
 FN, V4 = STATE + 0x3000, 0x54000000
 PRESS, RELEASE, HIT, POSITION, CREATE_EVENT = 0x61810c, 0x618000, 0x613334, 0x6172cc, 0x11c89a
+SPINAL_ZOOM, SPINAL_ZOOM_GOT_OFF = 0xa85b34, 0xa85e88
 SITES = {
     RELEASE: "2d e9 f0 47 88 b0 4f f0 14 08 01 22",
     PRESS: "2d e9 f0 47 88 b0 4f f0 14 09 01 22",
@@ -35,6 +36,7 @@ SITES = {
     POSITION: "08 48 90 b5 78 44 08 4c 00 af 00 59",
 }
 CREATE_EVENT_SIG = "f8 b5 10 20 00 af 0e 46 15 46"
+SPINAL_ZOOM_SIG = "f0 b5 d7 b0 d3 4c 0d 46 00 af"
 LIB_HASH = {
     202: "bc0deb2f0e94218752e42ce6f5a3576d7456971eb63fbde705ffbd9b3a7fdeea",
     203: "cfdc59b94fa56116e9d99154ca03a2c1aaf6039dd272679b78b0b76e21c722ac",
@@ -71,8 +73,11 @@ class TouchReplay:
         self.lookup_error = 0
         self.cache_reads = 0
         self.fn = False
+        self.pb = False
+        self.menu_open = False
         self.keys = []
         self.created_events = []
+        self.spinal_events = []
         self.caution = self.cam.word(self.cam.root) - 0xfab968
         old_dispatch = self.cam.dispatch
         self.cam.dispatch = lambda n, *args: 123 if n == 224 else old_dispatch(n, *args)
@@ -82,11 +87,11 @@ class TouchReplay:
         # the exact framed module from the selected boot kit in both modes.
         blob = (BOOT_BUILD / "zvc_menu_touch.bin").read_bytes()
         magic, abi, length, crc = struct.unpack_from("<4sIII", blob)
-        assert (magic, abi, length, crc) == (b"ZVMT", 2, len(blob) - 16, zlib.crc32(blob[16:]))
-        image = blob[48:]
-        offsets = struct.unpack_from("<8I", blob, 16)
-        self.manifest["entries_thumb"] = dict(zip(("prepare", "press", "release", "create_event"), offsets[:4]))
-        self.manifest["binding_slots"] = dict(zip(("state_slot", "resume_press", "resume_release", "resume_create_event"), offsets[4:]))
+        assert (magic, abi, length, crc) == (b"ZVMT", 3, len(blob) - 16, zlib.crc32(blob[16:]))
+        image = blob[60:]
+        offsets = struct.unpack_from("<11I", blob, 16)
+        self.manifest["entries_thumb"] = dict(zip(("prepare", "press", "release", "create_event", "spinal_zoom"), offsets[:5]))
+        self.manifest["binding_slots"] = dict(zip(("state_slot", "resume_press", "resume_release", "resume_create_event", "resume_spinal_zoom", "spinal_got_off"), offsets[5:]))
         if BOOT_BUILD.name != "flight-diag":
             assert hashlib.sha256(image).hexdigest() == self.manifest["sha256"]
         size = (len(image) + 4095) & ~4095
@@ -99,17 +104,23 @@ class TouchReplay:
         put32(self.u, VIEW + 0xc09e28 + 0x1b0, VIEW + 0x8629f9)
         put32(self.u, VIEW + 0xc09e28 + 0x1b4, VIEW + 0x861e07)
         self.u.mem_write(IMAGE, image)
+        self.spinal_got_off = struct.unpack_from("<I", LIBOBJ_ORIGINAL, SPINAL_ZOOM_GOT_OFF)[0]
         for name, value in (("state_slot", STATE), ("resume_press", LIBOBJ + PRESS + 13),
                             ("resume_release", LIBOBJ + RELEASE + 13),
-                            ("resume_create_event", LIBOBJ + CREATE_EVENT + 11)):
+                            ("resume_create_event", LIBOBJ + CREATE_EVENT + 11),
+                            ("resume_spinal_zoom", LIBOBJ + SPINAL_ZOOM + 11),
+                            ("spinal_got_off", self.spinal_got_off)):
             put32(self.u, IMAGE + self.manifest["binding_slots"][name], value)
         self.u.mem_protect(IMAGE, size, UC_PROT_READ | UC_PROT_EXEC)
         self.u.mem_protect(STATE, 0x1000, 3)  # RW, no execute.
-        self.u.mem_write(HOST, words(2, 36, 1, self.firmware, LIBOBJ, 0x135d000, BASES, 0, 0))
+        self.u.mem_write(HOST, words(3, 36, 1, self.firmware, LIBOBJ, 0x135d000, BASES, 0, 0))
         self.u.mem_write(BASES, words(VIEW, self.caution, OBJECT, BRIDGE))
-        self.u.mem_write(BRIDGE, words(0, 0, 0, 0x3154565a, 0, 0))
+        self.u.mem_write(BRIDGE, words(0, 0, 0, 0, 0x3154565a, 0, 0, 0))
         self.u.mem_write(LIBOBJ + 0x11c000, LIBOBJ_ORIGINAL[0x11c000:0x11d000])
         assert self.u.mem_read(LIBOBJ + CREATE_EVENT, 10) == bytes.fromhex(CREATE_EVENT_SIG)
+        self.u.mem_map(LIBOBJ + 0xa85000, 0x1000)
+        self.u.mem_write(LIBOBJ + 0xa85000, LIBOBJ_ORIGINAL[0xa85000:0xa86000])
+        assert self.u.mem_read(LIBOBJ + SPINAL_ZOOM, 10) == bytes.fromhex(SPINAL_ZOOM_SIG)
         self.u.mem_write(LIBOBJ + 0x613000, LIBOBJ_ORIGINAL[0x613000:0x619000])
         for offset, signature in SITES.items():
             assert self.u.mem_read(LIBOBJ + offset, 12) == bytes.fromhex(signature)
@@ -122,8 +133,8 @@ class TouchReplay:
         put32(self.u, got, STATE + 0x800)
         put32(self.u, STATE + 0x800, WIDGET_SYSTEM)
         for address in (UNIT, CACHE, LIBOBJ + PRESS + 12, LIBOBJ + RELEASE + 12,
-                        LIBOBJ + CREATE_EVENT + 10,
-                        VIEW + 0x59140c, LIBOBJ + 0x5f05ae, LIBOBJ + 0x613bd0,
+                        LIBOBJ + CREATE_EVENT + 10, LIBOBJ + SPINAL_ZOOM + 10,
+                        VIEW + 0x590bb4, VIEW + 0x591370, VIEW + 0x59140c, LIBOBJ + 0x5f05ae, LIBOBJ + 0x613bd0,
                         self.caution + 0xb8e126, self.caution + 0xb8e0ca,
                         self.caution + 0xb8e5ea, LIBOBJ + 0x12c650, V4 + 0x23249e):
             self.u.hook_add(UC_HOOK_CODE, self.native, begin=address, end=address)
@@ -220,6 +231,10 @@ class TouchReplay:
         result = 1
         if address == VIEW + 0x59140c:
             result = int(self.fn)
+        elif address == VIEW + 0x591370:
+            result = int(self.pb)
+        elif address == VIEW + 0x590bb4:
+            result = int(self.menu_open)
         elif address == LIBOBJ + 0x5f05ae:
             put32(u, r3, self.lookup_error)
             result = 0 if self.lookup_error else OBJECT
@@ -263,6 +278,20 @@ class TouchReplay:
             u.reg_write(UC_ARM_REG_SP, sp + 24)
             self.created_events.append((ev_id, flag))
             result = 0x55aa0001
+        elif address == LIBOBJ + SPINAL_ZOOM + 10:
+            assert u.reg_read(UC_ARM_REG_R4) == self.spinal_got_off
+            ev_ptr = u.reg_read(UC_ARM_REG_R5)
+            assert ev_ptr == r1
+            sp = u.reg_read(UC_ARM_REG_SP)
+            assert u.reg_read(UC_ARM_REG_R7) == sp
+            key, _, val = struct.unpack("<3I", u.mem_read(ev_ptr, 12))
+            frame = struct.unpack("<5I", u.mem_read(sp + 348, 20))
+            for reg, saved in zip((UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6,
+                                   UC_ARM_REG_R7, UC_ARM_REG_LR), frame):
+                u.reg_write(reg, saved)
+            u.reg_write(UC_ARM_REG_SP, sp + 348 + 20)
+            self.spinal_events.append((r0, key, val))
+            result = 0
         else:
             press = address == LIBOBJ + PRESS + 12
             assert (r0, r1, r2) == (WIDGET_SYSTEM, MSG, 1)
@@ -292,9 +321,21 @@ class TouchReplay:
         ce_entry = IMAGE + self.manifest["entries_thumb"]["create_event"]
         self.u.mem_write(LIBOBJ + CREATE_EVENT, bytes.fromhex("00bfdff800f0") + words(ce_entry))
         self.u.ctl_remove_cache(LIBOBJ + CREATE_EVENT, LIBOBJ + CREATE_EVENT + 10)
+        sz_entry = IMAGE + self.manifest["entries_thumb"]["spinal_zoom"]
+        self.u.mem_write(LIBOBJ + SPINAL_ZOOM, bytes.fromhex("dff800f0") + words(sz_entry) + bytes.fromhex("00bf"))
+        self.u.ctl_remove_cache(LIBOBJ + SPINAL_ZOOM, LIBOBJ + SPINAL_ZOOM + 10)
 
     def create_event(self, ev_id, flag=4):
         return self.cam.call((LIBOBJ + CREATE_EVENT) | 1, 0x12340000, ev_id, flag)
+
+    def spinal_zoom(self, key, val, cb_id=7, *, ev_addr=None, size_bytes=24):
+        if ev_addr is None:
+            ev_addr = STATE + 0x900
+        if size_bytes == 12:
+            self.u.mem_write(ev_addr, words(key, 0, val))
+        else:
+            self.u.mem_write(ev_addr, words(key, 0, val, 0, 0, 0))
+        self.cam.call((LIBOBJ + SPINAL_ZOOM) | 1, cb_id, ev_addr)
 
     def event(self, press, x, y, mouse=0, *, hooks=True):
         self.u.mem_write(MSG + 20, bytes([mouse]))
@@ -909,64 +950,305 @@ class MenuTouchArm(unittest.TestCase):
     def test_zoom_lever_create_event_filter(self):
         r = self.r
         r.install()
+        r.cam.files["/proc/self/maps"] = (
+            f"{VIEW:08x}-{VIEW + 0x1000000:08x} r-xp 00000000 00:00 0 /usr/lib/viewUnified2.so\n"
+            f"{V4:08x}-{V4 + 0x400000:08x} r-xp 00000000 00:00 0 /usr/lib/viewUnified4.so\n"
+        ).encode()
         manager = STATE + 0x3800
-        # 1. Shooting Live View (empty foreground view stack -> not menu, not playback).
-        put32(r.u, manager, 0)
-        # Stock mode (0, 0): both W and T pass through untouched.
-        put32(r.u, BRIDGE + 16, 0)
-        put32(r.u, BRIDGE + 20, 0)
+        view_base_obj = STATE + 0x3900
+        view_mid_obj = STATE + 0x3940
+        view_top_obj = STATE + 0x3980
+
+        def set_stack(*entries_spec):
+            """Populate ViewManager entries bottom-to-top: each item is (vtable, state[, trigger_tbl])."""
+            objs = (view_base_obj, view_mid_obj, view_top_obj)
+            put32(r.u, manager + 0x20, manager + 0x60)
+            put32(r.u, manager, len(entries_spec))
+            for i, spec in enumerate(entries_spec):
+                vt, st = spec[0], spec[1]
+                trig = spec[2] if len(spec) > 2 else (VIEW + 0x12345)
+                obj = objs[i]
+                put32(r.u, obj, vt)
+                put32(r.u, obj + 4, st)
+                put32(r.u, obj + 0x20, trig)
+                put32(r.u, manager + 0x60 + i * 16 + 4, obj)
+
+        zoom_seq = [0]
+        def set_zoom(w_ev, t_ev, *, bump_seq=True):
+            put32(r.u, BRIDGE + 20, w_ev)
+            put32(r.u, BRIDGE + 24, t_ev)
+            if bump_seq:
+                zoom_seq[0] += 2
+                put32(r.u, BRIDGE + 28, zoom_seq[0])
+
+        # 1. Shooting Live View (ViewStlrec = VIEW + 0xba7f38, real HW FSM state == 0).
+        set_stack((VIEW + 0xba7f38, 0))
+        # Stock mode (0, 0): both W and T pass through untouched (ABI 3: +20=W, +24=T, +28=seq).
+        set_zoom(0, 0)
         self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)
+        self.assertEqual(r.create_event(0x15010214, 4), 0x55aa0001)
+        self.assertEqual(r.create_event(0x15010211, 4), 0x55aa0001)
         self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
-        self.assertEqual(r.created_events[-2:], [(0x15010212, 4), (0x15010202, 4)])
+        self.assertEqual(r.create_event(0x15010201, 4), 0x55aa0001)
+        self.assertEqual(
+            r.created_events[-5:],
+            [(0x15010212, 4), (0x15010214, 4), (0x15010211, 4), (0x15010202, 4), (0x15010201, 4)],
+        )
 
         # 2. W = Disable (1), T = PASM ShootMode (0x150A0B12, bit0=0 -> no release event).
-        put32(r.u, BRIDGE + 16, 1)
-        put32(r.u, BRIDGE + 20, 0x150a0b12)
+        set_zoom(1, 0x150a0b12)
         r.created_events.clear()
         # Non-zoom key passes through.
         self.assertEqual(r.create_event(0x15010042, 4), 0x55aa0001)
         self.assertEqual(r.created_events, [(0x15010042, 4)])
-        # W disabled: press, companion, release all return NULL.
-        for ev in (0x15010212, 0x15010214, 0x15010211):
-            self.assertEqual(r.create_event(ev, 4), 0)
+        # W disabled: press, speed-change/repeat, release all return NULL in still (state=0),
+        # movie (state=4), ViewDgtlZoomSetting over ViewStlrec, and unknown active popups.
+        for stack in (
+            ((VIEW + 0xba7f38, 0),),
+            ((VIEW + 0xba1110, 4),),
+            ((VIEW + 0xb9f4e8, 1),),
+            ((VIEW + 0xba7f38, 0), (V4 + 0x303868, 1)),
+            ((VIEW + 0xba7f38, 0), (V4 + 0x3030e0, 1)),
+        ):
+            set_stack(*stack)
+            for ev in (0x15010212, 0x15010214, 0x15010211):
+                self.assertEqual(r.create_event(ev, 4), 0)
         self.assertEqual(len(r.created_events), 1)
-        # T remapped (normal menu item, bit0=0): press fires ShootMode (+2); companion, dup, and release return NULL.
-        self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
-        self.assertEqual(r.created_events[-1], (0x150a0b12, 4))
-        self.assertEqual(r.create_event(0x15010204, 4), 0)
-        self.assertEqual(r.create_event(0x15010202, 4), 0)
-        self.assertEqual(r.create_event(0x15010201, 4), 0)
-        self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
-        self.assertEqual(r.created_events[-1], (0x150a0b12, 4))
-        self.assertEqual(r.create_event(0x15010201, 4), 0)
-        self.assertEqual(len(r.created_events), 3)
 
-        # 2b. T = AEL Hold (0x150A01C2 | 1, bit0=1 -> paired +1 release event).
-        put32(r.u, BRIDGE + 20, 0x150a01c3)
+        # 3. Exact regression test: T = Stock (0), W = Shortcut (0x150A1212, ISO AUTO Min SS).
+        #    After stock T zooms in (ViewDgtlZoomSetting over ViewStlrec), tapping W fires the
+        #    shortcut, which immediately pushes ViewIsoAutoMinSS on top BEFORE W's 0x15010214
+        #    speed/repeat and 0x15010211 release arrive. Neither 0x15010214 nor 0x15010211 may leak!
+        #    Native Sony C1 semantics: flicking W again inside a shooting sub-dialog (e.g. Min SS
+        #    or WB over ViewStlrec / ViewMovieRecPatch) fires the shortcut once more so Sony closes
+        #    or switches straight back to live view without ever deadlocking.
+        set_zoom(0x150a1212, 0)
+        r.created_events.clear()
+        set_stack((VIEW + 0xba7f38, 0), (V4 + 0x303868, 1))
+        # Stock T zooms in and stops cleanly.
         self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
-        self.assertEqual(r.created_events[-1], (0x150a01c2, 4))
+        self.assertEqual(r.create_event(0x15010204, 4), 0x55aa0001)
         self.assertEqual(r.create_event(0x15010201, 4), 0x55aa0001)
-        self.assertEqual(r.created_events[-1], (0x150a01c1, 4))
-        self.assertEqual(len(r.created_events), 5)
+        # Tap W (full real-HW 2 -> 6 -> 4 -> 8 -> 1 -> 5 shadow sequence):
+        # press fires shortcut while ViewDgtlZoomSetting is on top...
+        self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)
+        self.assertEqual(r.created_events[-1], (0x150a1212, 4))
+        # ...shortcut immediately pushes child view on top before shadow/repeat/release!
+        set_stack((VIEW + 0xba7f38, 0), (V4 + 0x3030e0, 1))
+        for ev in (0x15010216, 0x15010214, 0x15010218, 0x15010212, 0x15010211, 0x15010215):
+            self.assertEqual(r.create_event(ev, 4), 0)
+        # Native C1 semantics: tapping W again inside ViewIsoAutoMinSS (or another shooting
+        # sub-dialog like WB) MUST fire once more (toggle close / jump) and never deadlock!
+        self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)
+        self.assertEqual(r.created_events[-1], (0x150a1212, 4))
+        for ev in (0x15010216, 0x15010214, 0x15010218, 0x15010211, 0x15010215):
+            self.assertEqual(r.create_event(ev, 4), 0)
+        self.assertEqual(
+            r.created_events,
+            [(0x15010202, 4), (0x15010204, 4), (0x15010201, 4), (0x150a1212, 4), (0x150a1212, 4)],
+        )
 
-        # 3. Main Menu active: remapped T press and release are both suppressed.
+        # 4. ViewCaution handling in Movie/Still mode:
+        #    (a) Hidden/idle ViewCaution (state=0 or state=10) over ViewDgtlZoomSetting + ViewStlrec -> skipped!
+        #    (b) Mode-switch 2s toast (ViewCaution state=13) over ViewMovieRecPatch -> transparent, fires shortcut!
+        #    (c) Blocking warning (ViewCaution state=5) pushed right after press -> repeat & release swallowed!
+        #    (d) New press while blocking warning (state=5, EVEN WITH EMPTY trigger table +0x20==0) -> swallowed!
+        #    (e) First press edge arriving as low==4 (0x15010214) from IDLE -> fires once & locks cycle!
+        r.created_events.clear()
+        set_stack((VIEW + 0xba7f38, 0), (V4 + 0x303868, 1), (VIEW + 0xba4000, 0, 0))
+        self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)
+        self.assertEqual(r.create_event(0x15010214, 4), 0)
+        self.assertEqual(r.create_event(0x15010211, 4), 0)
+        self.assertEqual(r.created_events, [(0x150a1212, 4)])
+        # First press edge arriving as low==4 from IDLE (e.g. direct T->W flip)
+        self.assertEqual(r.create_event(0x15010214, 4), 0x55aa0001)
+        self.assertEqual(r.create_event(0x15010214, 4), 0)
+        self.assertEqual(r.create_event(0x15010211, 4), 0)
+        self.assertEqual(r.created_events, [(0x150a1212, 4), (0x150a1212, 4)])
+        r.created_events.clear()
+        set_stack((VIEW + 0xba1110, 4), (VIEW + 0xba4000, 13, 0))
+        self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)
+        self.assertEqual(r.created_events, [(0x150a1212, 4)])
+        # Blocking ViewCaution state=5 with trigger table == 0 (real ViewCaution inherits ViewBase transforms!).
+        set_stack((VIEW + 0xba1110, 4), (VIEW + 0xba4000, 5, 0))
+        self.assertEqual(r.create_event(0x15010214, 4), 0)
+        self.assertEqual(r.create_event(0x15010211, 4), 0)
+        # Fresh press on blocking warning (even with empty trigger table): silently swallowed.
+        self.assertEqual(r.create_event(0x15010212, 4), 0)
+        self.assertEqual(r.create_event(0x15010214, 4), 0)
+        self.assertEqual(r.create_event(0x15010211, 4), 0)
+        self.assertEqual(r.created_events, [(0x150a1212, 4)])
+
+        # 5. Paired-release shortcut (T = AEL Hold 0x150A01C2 | 1 -> paired +1 release event).
+        set_zoom(0x150a1212, 0x150a01c3)
+        r.created_events.clear()
+        set_stack((VIEW + 0xba7f38, 0))
+        self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
+        self.assertEqual(r.create_event(0x15010204, 4), 0)
+        self.assertEqual(r.create_event(0x15010201, 4), 0x55aa0001)
+        self.assertEqual(r.created_events, [(0x150a01c2, 4), (0x150a01c1, 4)])
+
+        # 5b. Lost primary release (2 -> 6 -> 5 -> 2 -> 6 -> 1 -> 5) & delayed trailing 5
+        #     (2 -> 6 -> 1 -> 2 -> 5 -> 4 -> 1 -> 5) for both standard and paired shortcuts.
+        r.created_events.clear()
+        # Standard shortcut W: lost primary release `1`, recovered by shadow `5`!
+        self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)
+        self.assertEqual(r.create_event(0x15010216, 4), 0)
+        self.assertEqual(r.create_event(0x15010215, 4), 0)
+        self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)
+        self.assertEqual(r.create_event(0x15010216, 4), 0)
+        self.assertEqual(r.create_event(0x15010211, 4), 0)
+        self.assertEqual(r.create_event(0x15010215, 4), 0)
+        self.assertEqual(r.created_events, [(0x150a1212, 4), (0x150a1212, 4)])
+        # Paired shortcut T: lost primary release `1`, shadow `5` emits paired release 0x150a01c1!
+        r.created_events.clear()
+        self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
+        self.assertEqual(r.create_event(0x15010206, 4), 0)
+        self.assertEqual(r.create_event(0x15010205, 4), 0x55aa0001)
+        self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
+        self.assertEqual(r.create_event(0x15010201, 4), 0x55aa0001)
+        self.assertEqual(r.create_event(0x15010205, 4), 0)
+        self.assertEqual(r.created_events, [(0x150a01c2, 4), (0x150a01c1, 4), (0x150a01c2, 4), (0x150a01c1, 4)])
+        # Delayed shadow `5` from cycle 1 arriving after cycle 2 starts: must NOT clear cycle 2!
+        r.created_events.clear()
+        self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)  # cycle 1 press -> fire #1
+        self.assertEqual(r.create_event(0x15010216, 4), 0)
+        self.assertEqual(r.create_event(0x15010211, 4), 0)           # cycle 1 primary release (5 delayed)
+        self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)  # cycle 2 press -> fire #2
+        self.assertEqual(r.create_event(0x15010215, 4), 0)           # stale 5 from cycle 1 -> ignored!
+        self.assertEqual(r.create_event(0x15010214, 4), 0)           # cycle 2 hold -> still swallowed (no double fire!)
+        self.assertEqual(r.create_event(0x15010211, 4), 0)
+        self.assertEqual(r.create_event(0x15010215, 4), 0)
+        self.assertEqual(r.created_events, [(0x150a1212, 4), (0x150a1212, 4)])
+
+        # 5c. Runtime disable/re-enable & config change clears stale lever state via zoom_seq.
+        r.created_events.clear()
+        self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)  # W pressed, no release arrives while hooks detached
+        set_zoom(0, 0)                                                # switch both to Stock (bump zoom_seq)
+        set_zoom(0x150a1212, 0x150a01c3)                              # re-enable W (bump zoom_seq)
+        self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)  # must fire immediately!
+        self.assertEqual(r.create_event(0x15010211, 4), 0)
+        self.assertEqual(r.create_event(0x15010215, 4), 0)
+        self.assertEqual(r.created_events, [(0x150a1212, 4), (0x150a1212, 4)])
+        # Paired AEL Hold switched to Stock mid-press: release still emits paired release 0x150a01c1!
+        r.created_events.clear()
+        self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
+        set_zoom(0x150a1212, 0)
+        self.assertEqual(r.create_event(0x15010201, 4), 0x55aa0001)
+        self.assertEqual(r.created_events, [(0x150a01c2, 4), (0x150a01c1, 4)])
+        set_zoom(0x150a1212, 0x150a01c3)
+
+        # 6. Main Menu (getMenuExistenceStatus or ViewSettingMenu) & Fn Menu: all W/T events suppressed.
+        r.created_events.clear()
+        r.menu_open = True
+        self.assertEqual(r.create_event(0x15010212, 4), 0)
+        self.assertEqual(r.create_event(0x15010214, 4), 0)
+        self.assertEqual(r.create_event(0x15010211, 4), 0)
+        r.menu_open = False
         r.attach_setting_view()
         self.assertEqual(r.create_event(0x15010202, 4), 0)
+        self.assertEqual(r.create_event(0x15010204, 4), 0)
         self.assertEqual(r.create_event(0x15010201, 4), 0)
-        self.assertEqual(len(r.created_events), 5)
+        set_stack((VIEW + 0xba7f38, 0))
+        r.fn = True
+        self.assertEqual(r.create_event(0x15010212, 4), 0)
+        self.assertEqual(r.create_event(0x15010211, 4), 0)
+        r.fn = False
+        self.assertEqual(r.created_events, [])
 
-        # 4. Playback (ViewSinglePb and ViewZoomPb): BOTH disabled W and remapped T auto-passthrough!
-        pb_view = STATE + 0x3900
-        for pb_vt_off in (0xba68a8, 0xc18cf0):
-            put32(r.u, pb_view, VIEW + pb_vt_off)
-            put32(r.u, pb_view + 4, 1)
-            put32(r.u, manager, 1)
-            put32(r.u, manager + 0x20, manager + 0x60)
-            put32(r.u, manager + 0x64, pb_view)
+        # 7. Playback, ZoomPb, and Menu->Delete->Multiple Img (pb=True even with menu_open=True and ViewStlrec below):
+        #    entire real-HW 2->6->4->8->1->5 cycle passes through to stock, and returning to shooting works!
+        put32(r.u, BRIDGE + 20, 1)  # W = Disable
+        put32(r.u, BRIDGE + 24, 0x150a1212)  # T = Shortcut
+        r.created_events.clear()
+        set_stack((VIEW + 0xba7f38, 4), (VIEW + 0xba68a8, 4), (V4 + 0x234500, 2))
+        r.pb = True
+        r.menu_open = True  # PB check takes priority over Menu check!
+        pb_seq = (0x15010212, 0x15010216, 0x15010214, 0x15010218, 0x15010211, 0x15010215,
+                  0x15010202, 0x15010206, 0x15010204, 0x15010208, 0x15010201, 0x15010205)
+        for ev in pb_seq:
+            self.assertEqual(r.create_event(ev, 4), 0x55aa0001)
+        self.assertEqual(r.created_events, [(ev, 4) for ev in pb_seq])
+        r.pb = False
+        r.menu_open = False
+        # Back in shooting: T fires cleanly on next press!
+        set_stack((VIEW + 0xba7f38, 0))
+        self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
+        self.assertEqual(r.created_events[-1], (0x150a1212, 4))
+        self.assertEqual(r.create_event(0x15010201, 4), 0)
+        self.assertEqual(r.create_event(0x15010205, 4), 0)
+
+        # 8. Direct ViewSinglePb / ViewZoomPb / empty stack (no shooting base): passthrough.
+        r.created_events.clear()
+        for stack in (
+            ((VIEW + 0xba68a8, 4),),
+            ((VIEW + 0xc18cf0, 1),),
+            ((V4 + 0x123400, 1),),
+            (),
+        ):
+            set_stack(*stack)
             self.assertEqual(r.create_event(0x15010212, 4), 0x55aa0001)
-            self.assertEqual(r.created_events[-1], (0x15010212, 4))
-            self.assertEqual(r.create_event(0x15010202, 4), 0x55aa0001)
-            self.assertEqual(r.created_events[-1], (0x15010202, 4))
+            self.assertEqual(r.create_event(0x15010211, 4), 0x55aa0001)
+        self.assertEqual(len(r.created_events), 8)
+
+        # 9. Movie-mode SpinalUtil::ZoomLeverCallback (libObj + 0xa85b34) per-direction filter:
+        #    (a) T = Stock, W = Shortcut (0x150a1212):
+        #        - Initial/unknown neutral (val=0) passes through so pre-hook stock zoom can always stop!
+        #        - Stock T (0x800001bf val=0x8003, 0x800001f5) passes through at full speed + release stops cleanly.
+        #        - Custom W (0x800001bf val=0x0003, 0x800001f3) + its release are swallowed (no movie zoom-out!).
+        #        - Direct flip T (val=0x8005) -> W (val=0x0002) placed at the last 12 bytes of a mapped page
+        #          (next page unmapped!) safely emits synthetic STOP (val=0) with ZERO out-of-bounds read,
+        #          swallows W, and swallows W's trailing release!
+        guard_page = 0x72000000
+        r.u.mem_map(guard_page, 0x1000)
+        edge_12b = guard_page + 0x1000 - 12  # next page (0x72001000) intentionally unmapped!
+        set_zoom(0x150a1212, 0)  # W = Min SS, T = Stock
+        r.spinal_events.clear()
+        r.spinal_zoom(0x800001bf, 0x0000, ev_addr=edge_12b, size_bytes=12)  # initial neutral -> pass!
+        r.spinal_zoom(0x800001bf, 0x8003, ev_addr=edge_12b, size_bytes=12)  # T start -> pass
+        r.spinal_zoom(0x800001bf, 0x0000, ev_addr=edge_12b, size_bytes=12)  # T release -> pass
+        r.spinal_zoom(0x800001bf, 0x0003, ev_addr=edge_12b, size_bytes=12)  # W start -> swallow
+        r.spinal_zoom(0x800001bf, 0x0005, ev_addr=edge_12b, size_bytes=12)  # W hold -> swallow
+        r.spinal_zoom(0x800001bf, 0x0000, ev_addr=edge_12b, size_bytes=12)  # W release -> swallow
+        r.spinal_zoom(0x800001f3, 0x0002, ev_addr=edge_12b, size_bytes=12)  # W key -> swallow
+        r.spinal_zoom(0x800001f5, 0x0002, ev_addr=edge_12b, size_bytes=12)  # T key -> pass
+        # Direct flip T -> W without neutral on 12-byte page-boundary event:
+        r.spinal_zoom(0x800001bf, 0x8005, ev_addr=edge_12b, size_bytes=12)  # T start -> pass
+        r.spinal_zoom(0x800001bf, 0x0002, ev_addr=edge_12b, size_bytes=12)  # W -> synthetic stop (val=0), swallow W
+        r.spinal_zoom(0x800001bf, 0x0000, ev_addr=edge_12b, size_bytes=12)  # W release -> swallow
+        # Config bump resets BLOCKED state so neutral passes through again:
+        r.spinal_zoom(0x800001bf, 0x0003, ev_addr=edge_12b, size_bytes=12)  # W start -> BLOCKED
+        set_zoom(0x150a1212, 0)                                              # bump zoom_seq -> IDLE
+        r.spinal_zoom(0x800001bf, 0x0000, ev_addr=edge_12b, size_bytes=12)  # neutral after config bump -> pass!
+        self.assertEqual(
+            r.spinal_events,
+            [
+                (7, 0x800001bf, 0x0000),
+                (7, 0x800001bf, 0x8003),
+                (7, 0x800001bf, 0x0000),
+                (7, 0x800001f5, 0x0002),
+                (7, 0x800001bf, 0x8005),
+                (7, 0x800001bf, 0x0000),
+                (7, 0x800001bf, 0x0000),
+            ],
+        )
+
+        #    (b) W = Stock, T = Disable (1): symmetric check including direct W -> T flip at page edge.
+        set_zoom(0, 1)  # W = Stock, T = Disable
+        r.spinal_events.clear()
+        r.spinal_zoom(0x800001bf, 0x0004, ev_addr=edge_12b, size_bytes=12)  # W start -> pass
+        r.spinal_zoom(0x800001bf, 0x8004, ev_addr=edge_12b, size_bytes=12)  # T arrives while W active -> synthetic stop
+        r.spinal_zoom(0x800001bf, 0x0000, ev_addr=edge_12b, size_bytes=12)  # T release -> swallow
+        r.spinal_zoom(0x800001f3, 0x0002, ev_addr=edge_12b, size_bytes=12)  # W key -> pass
+        r.spinal_zoom(0x800001f5, 0x0002, ev_addr=edge_12b, size_bytes=12)  # T key -> swallow
+        self.assertEqual(
+            r.spinal_events,
+            [
+                (7, 0x800001bf, 0x0004),
+                (7, 0x800001bf, 0x0000),
+                (7, 0x800001f3, 0x0002),
+            ],
+        )
 
 
 if __name__ == "__main__":

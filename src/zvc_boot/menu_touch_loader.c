@@ -26,8 +26,9 @@ static int touch_cfg_loaded;
 static int touch_cfg_on;
 static int zoom_cfg_loaded;
 static uint32_t zoom_w_idx, zoom_t_idx;
+static uint32_t touch_loaded, touch_loading;
 static void *touch_code;
-static uint32_t touch_press_entry, touch_release_entry, touch_create_entry;
+static uint32_t touch_press_entry, touch_release_entry, touch_create_entry, touch_spinal_entry;
 static uint8_t touch_state_buf[768] __attribute__((aligned(8)));
 
 /* Firmware-verified 0x150Axxxx low-16-bit FuncEvent codes (ZV-E10 2.02 & 2.03).
@@ -173,34 +174,54 @@ done:
     return found;
 }
 
+static int valid_entry(uint32_t off, uint32_t code_size)
+{
+    return (off & 1u) != 0u && off < code_size;
+}
+
+static int valid_slot(uint32_t off, uint32_t code_size)
+{
+    return (off & 3u) == 0u && code_size >= 4u && off <= code_size - 4u;
+}
+
 static int load_touch_module(void)
 {
-    if (touch_code)
+    if (__atomic_load_n(&touch_loaded, __ATOMIC_ACQUIRE))
         return 1;
     if (zvc_touch_bridge.ready != ZVT_BRIDGE_READY || !zvc_ui_binding.libobj_base)
         return 0;
-    long fd = PACK_CALL(5, TOUCH_BIN_PATH, O_NOFOLLOW | O_NONBLOCK, 0);
-    if (fd < 0)
+    if (__atomic_exchange_n(&touch_loading, 1u, __ATOMIC_ACQUIRE))
         return 0;
-    ZvtImageHeader hdr;
-    if (!read_exact_touch(fd, &hdr, sizeof(hdr)) || hdr.magic != ZVT_MAGIC ||
-        hdr.abi != ZVT_ABI || hdr.size < 36 || hdr.size > ZVT_LIMIT + 32) {
-        PACK_CALL(6, fd, 0, 0);
+    if (__atomic_load_n(&touch_loaded, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&touch_loading, 0u, __ATOMIC_RELEASE);
+        return 1;
+    }
+    long fd = PACK_CALL(5, TOUCH_BIN_PATH, O_NOFOLLOW | O_NONBLOCK, 0);
+    if (fd < 0) {
+        __atomic_store_n(&touch_loading, 0u, __ATOMIC_RELEASE);
         return 0;
     }
-    uint32_t code_size = hdr.size - 32u;
+    ZvtImageHeader hdr;
+    if (!read_exact_touch(fd, &hdr, sizeof(hdr)) || hdr.magic != ZVT_MAGIC ||
+        hdr.abi != ZVT_ABI || hdr.size < 48 || hdr.size > ZVT_LIMIT + 44) {
+        PACK_CALL(6, fd, 0, 0);
+        __atomic_store_n(&touch_loading, 0u, __ATOMIC_RELEASE);
+        return 0;
+    }
+    uint32_t code_size = hdr.size - 44u;
     long mapping = map_rw_touch(code_size);
     if ((uint32_t)mapping >= (uint32_t)-4095) {
         PACK_CALL(6, fd, 0, 0);
+        __atomic_store_n(&touch_loading, 0u, __ATOMIC_RELEASE);
         return 0;
     }
     uint8_t *code = (uint8_t *)mapping;
     int ok = read_exact_touch(fd, code, code_size);
     PACK_CALL(6, fd, 0, 0);
-    /* Verify CRC over the 32-byte table + code body. */
+    /* Verify CRC over the 44-byte table + code body. */
     uint32_t crc = 0xffffffffu;
     const uint8_t *tbl = (const uint8_t *)&hdr.entry_prepare;
-    for (uint32_t i = 0; i < 32u; ++i) {
+    for (uint32_t i = 0; i < 44u; ++i) {
         crc ^= tbl[i];
         for (int b = 0; b < 8; ++b)
             crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
@@ -212,11 +233,14 @@ static int load_touch_module(void)
     }
     crc = ~crc;
     if (!ok || crc != hdr.crc ||
-        hdr.entry_prepare >= code_size || hdr.entry_press >= code_size ||
-        hdr.entry_release >= code_size || hdr.entry_create_event >= code_size ||
-        hdr.slot_state + 4 > code_size || hdr.slot_resume_press + 4 > code_size ||
-        hdr.slot_resume_release + 4 > code_size || hdr.slot_resume_create_event + 4 > code_size) {
+        !valid_entry(hdr.entry_prepare, code_size) || !valid_entry(hdr.entry_press, code_size) ||
+        !valid_entry(hdr.entry_release, code_size) || !valid_entry(hdr.entry_create_event, code_size) ||
+        !valid_entry(hdr.entry_spinal_zoom, code_size) ||
+        !valid_slot(hdr.slot_state, code_size) || !valid_slot(hdr.slot_resume_press, code_size) ||
+        !valid_slot(hdr.slot_resume_release, code_size) || !valid_slot(hdr.slot_resume_create_event, code_size) ||
+        !valid_slot(hdr.slot_resume_spinal_zoom, code_size) || !valid_slot(hdr.slot_spinal_got_off, code_size)) {
         PACK_CALL(91, code, code_size, 0);
+        __atomic_store_n(&touch_loading, 0u, __ATOMIC_RELEASE);
         return 0;
     }
     uint32_t lib = zvc_ui_binding.libobj_base;
@@ -232,15 +256,19 @@ static int load_touch_module(void)
         caution = find_caution_base_maps();
     if (!view || !caution) {
         PACK_CALL(91, code, code_size, 0);
+        __atomic_store_n(&touch_loading, 0u, __ATOMIC_RELEASE);
         return 0;
     }
     *(uint32_t *)(code + hdr.slot_state) = (uint32_t)(uintptr_t)touch_state_buf;
     *(uint32_t *)(code + hdr.slot_resume_press) = lib + ZVT_PRESS + ZVT_PROLOGUE + 1u;
     *(uint32_t *)(code + hdr.slot_resume_release) = lib + ZVT_RELEASE + ZVT_PROLOGUE + 1u;
     *(uint32_t *)(code + hdr.slot_resume_create_event) = lib + ZVT_CREATE_EVENT + ZVT_CREATE_EVENT_PROLOGUE + 1u;
+    *(uint32_t *)(code + hdr.slot_resume_spinal_zoom) = lib + ZVT_SPINAL_ZOOM + ZVT_SPINAL_ZOOM_PROLOGUE + 1u;
+    *(uint32_t *)(code + hdr.slot_spinal_got_off) = *(const uint32_t *)(uintptr_t)(lib + ZVT_SPINAL_ZOOM_GOT_OFF);
     if (PACK_CALL(125, code, code_size, 5) ||
         PACK_CALL(0x0f0002, code, code + code_size, 0)) {
         PACK_CALL(91, code, code_size, 0);
+        __atomic_store_n(&touch_loading, 0u, __ATOMIC_RELEASE);
         return 0;
     }
     typedef int (*PrepareFn)(void *, const ZvtHost *, const char *, uint32_t);
@@ -256,12 +284,16 @@ static int load_touch_module(void)
     PrepareFn prep = (PrepareFn)(uintptr_t)(code + hdr.entry_prepare);
     if (prep(touch_state_buf, &host, opt_in, sizeof(opt_in) - 1) != 1) {
         PACK_CALL(91, code, code_size, 0);
+        __atomic_store_n(&touch_loading, 0u, __ATOMIC_RELEASE);
         return 0;
     }
     touch_code = code;
     touch_press_entry = (uint32_t)(uintptr_t)(code + hdr.entry_press);
     touch_release_entry = (uint32_t)(uintptr_t)(code + hdr.entry_release);
     touch_create_entry = (uint32_t)(uintptr_t)(code + hdr.entry_create_event);
+    touch_spinal_entry = (uint32_t)(uintptr_t)(code + hdr.entry_spinal_zoom);
+    __atomic_store_n(&touch_loaded, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&touch_loading, 0u, __ATOMIC_RELEASE);
     return 1;
 }
 
@@ -331,10 +363,17 @@ static void publish_zoom_hooks(void)
 {
     uint32_t w_ev = zoom_idx_to_ev(zoom_w_idx);
     uint32_t t_ev = zoom_idx_to_ev(zoom_t_idx);
-    __atomic_store_n(&zvc_touch_bridge.zoom_w_ev, w_ev, __ATOMIC_RELEASE);
-    __atomic_store_n(&zvc_touch_bridge.zoom_t_ev, t_ev, __ATOMIC_RELEASE);
+    uint32_t seq = __atomic_load_n(&zvc_touch_bridge.zoom_seq, __ATOMIC_RELAXED);
+    /* Seqlock transaction: odd while writing, even on commit. The generation bump
+     * also forces UI and Spinal callbacks to discard any stale in-flight lever state. */
+    __atomic_store_n(&zvc_touch_bridge.zoom_seq, seq + 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&zvc_touch_bridge.zoom_w_ev, w_ev, __ATOMIC_RELAXED);
+    __atomic_store_n(&zvc_touch_bridge.zoom_t_ev, t_ev, __ATOMIC_RELAXED);
+    __atomic_store_n(&zvc_touch_bridge.zoom_seq, seq + 2u, __ATOMIC_RELEASE);
     __atomic_store_n(&zvc_touch_bridge.create_event,
                      (w_ev || t_ev) ? touch_create_entry : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&zvc_touch_bridge.spinal_zoom,
+                     (w_ev || t_ev) ? touch_spinal_entry : 0u, __ATOMIC_RELEASE);
 }
 
 uint32_t zvc_zoom_lever_get(int is_w)
@@ -371,7 +410,9 @@ static void sync_runtime_hooks(void)
     load_zoom_cfg();
     int want_zoom = (zoom_w_idx != 0u || zoom_t_idx != 0u);
     int need_touch = want_touch && !__atomic_load_n(&zvc_touch_bridge.press, __ATOMIC_ACQUIRE);
-    int need_zoom = want_zoom && !__atomic_load_n(&zvc_touch_bridge.create_event, __ATOMIC_ACQUIRE);
+    int need_zoom = want_zoom &&
+                    (!__atomic_load_n(&zvc_touch_bridge.create_event, __ATOMIC_ACQUIRE) ||
+                     !__atomic_load_n(&zvc_touch_bridge.spinal_zoom, __ATOMIC_ACQUIRE));
     if ((need_touch || need_zoom) && load_touch_module()) {
         if (want_touch)
             publish_touch_hooks(1);

@@ -26,7 +26,7 @@ FILES = (*COMPANIONS, BUNDLE, "zvc_boot.elf", "libzvc_preload.so")
 LCD_UI = "zvc_lcd_ui.bin"
 LCD_ICONS = "zvc_lcd_icons.bin"
 MENU_TOUCH = "zvc_menu_touch.bin"
-OPTIONAL_IMAGES = {LCD_UI: (b"ZVUI", (1,)), LCD_ICONS: (b"ZVIC", (3, 4)), MENU_TOUCH: (b"ZVMT", (1, 2))}
+OPTIONAL_IMAGES = {LCD_UI: (b"ZVUI", (1,)), LCD_ICONS: (b"ZVIC", (3, 4)), MENU_TOUCH: (b"ZVMT", (1, 2, 3))}
 DIAG_FILES = ("zvc_boot.elf", "libzvc_preload.so", MENU_TOUCH)
 SUPPORTED_SESSIONS = {
     ("terminal", "2.02"): "30110_05.2025031501",

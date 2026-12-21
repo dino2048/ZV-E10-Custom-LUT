@@ -141,19 +141,31 @@ void zvc_lcd_start_after_ui(void)
 #endif
 }
 
+static int is_shooting_live_view(uint32_t self)
+{
+    if (!self || !zvc_ui_binding.view_base)
+        return 0;
+    uint32_t off = *(const uint32_t *)(uintptr_t)self - zvc_ui_binding.view_base;
+    return off == 0x00ba7f38u || /* ViewStlrec */
+           off == 0x00ba1110u || /* ViewMovieRecPatch (Movie / S&Q) */
+           off == 0x00b9f4e8u || /* ViewMovieExpMode */
+           off == 0x00ba2d48u || /* ViewPanoramaStl */
+           off == 0x00ba5850u || /* ViewSmileShutter */
+           off == 0x00ba6c00u || /* ViewSpecialMode */
+           off == 0x00c1a120u;   /* ViewIRShooting */
+}
+
 __attribute__((visibility("default")))
 void zvc_sd_product_entry(uint32_t self)
 {
+    if (is_shooting_live_view(self)) {
 #ifndef ZVC_LCD_READONLY
-    if (self && *(const uint32_t *)(uintptr_t)self == zvc_ui_binding.view_base + 0xBA7F38u) {
         zvc_lcd_start_after_ui();
+#endif
 #ifdef ZVC_MENU_TOUCH
         zvc_menu_touch_on_boot();
 #endif
     }
-#else
-    (void)self;
-#endif
 }
 
 #include "flight_diag.h"

@@ -40,6 +40,25 @@ zvt_resume_create_event:
 1:  .word 0
 
 .balign 4
+.global zvt_stock_spinal_zoom
+.hidden zvt_stock_spinal_zoom
+.thumb_func
+zvt_stock_spinal_zoom:
+    push {r4, r5, r6, r7, lr}
+    sub sp, #348
+    ldr r4, zvt_spinal_got_off
+    mov r5, r1
+    add r7, sp, #0
+    ldr.w pc, 1f
+.balign 4
+.global zvt_resume_spinal_zoom
+zvt_resume_spinal_zoom:
+1:  .word 0
+.global zvt_spinal_got_off
+zvt_spinal_got_off:
+    .word 0
+
+.balign 4
 .global zvt_bound_state
 .hidden zvt_bound_state
 .thumb_func

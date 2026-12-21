@@ -352,8 +352,9 @@ def main():
         if not 0 < len(tg_data) <= 256:
             raise SystemExit("Touch gates exceed the reserved cave")
         cfg += f"#define TOUCH_BRIDGE_SO {preload_syms['zvc_touch_bridge']:#x}u\n"
-        for name in ("gate_press", "gate_release", "gate_create_event",
-                     "bridge_ptr", "resume_press", "resume_release", "resume_create_event"):
+        for name in ("gate_press", "gate_release", "gate_create_event", "gate_spinal_zoom",
+                     "bridge_ptr", "resume_press", "resume_release", "resume_create_event",
+                     "resume_spinal_zoom", "spinal_got_off"):
             cfg += f"#define TOUCH_{name.upper()} {tg_syms['zvt_' + name] & ~1:#x}u\n"
         tg_bytes = ", ".join(hex(byte) for byte in tg_data)
         cfg += f"static const uint8_t touch_gates[] = {{ {tg_bytes} }};\n"

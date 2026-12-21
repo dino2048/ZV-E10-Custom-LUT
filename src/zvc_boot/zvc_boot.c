@@ -469,8 +469,8 @@ typedef struct {
 #endif
 #ifdef TOUCH_BRIDGE_SO
 #include "../menu_touch/menu_touch.h"
-#define TOUCH_UNDO_COUNT 5
-#define TOUCH_UNDO_BYTES (sizeof(touch_gates) + sizeof(ZvtBridge) + 36)
+#define TOUCH_UNDO_COUNT 6
+#define TOUCH_UNDO_BYTES (sizeof(touch_gates) + sizeof(ZvtBridge) + 44)
 #else
 #define TOUCH_UNDO_COUNT 0
 #define TOUCH_UNDO_BYTES 0
@@ -843,14 +843,20 @@ static int install_menu_touch_gates(long fd, u32 libobj, u32 lv_base, u32 preloa
     static const u8 press[] = {0x2d,0xe9,0xf0,0x47,0x88,0xb0,0x4f,0xf0,0x14,0x09,0x01,0x22};
     static const u8 release[] = {0x2d,0xe9,0xf0,0x47,0x88,0xb0,0x4f,0xf0,0x14,0x08,0x01,0x22};
     static const u8 create_ev[] = {0xf8,0xb5,0x10,0x20,0x00,0xaf,0x0e,0x46,0x15,0x46};
+    static const u8 spinal_zoom[] = {0xf0,0xb5,0xd7,0xb0,0xd3,0x4c,0x0d,0x46,0x00,0xaf,0x7c,0x44};
     static const u8 zero_cave[sizeof(touch_gates)];
     static const ZvtBridge empty;
     u32 cave = lv_base + ZVT_CAVE_OFFSET;
     u32 bridge = preload + TOUCH_BRIDGE_SO;
     u8 cur[sizeof(touch_gates)];
+    u8 got_buf[4];
+    u32 got_val = 0;
     if (mem_rd(fd, libobj + ZVT_PRESS, cur, sizeof(press)) || !memeq(cur, press, sizeof(press)) ||
         mem_rd(fd, libobj + ZVT_RELEASE, cur, sizeof(release)) || !memeq(cur, release, sizeof(release)) ||
         mem_rd(fd, libobj + ZVT_CREATE_EVENT, cur, sizeof(create_ev)) || !memeq(cur, create_ev, sizeof(create_ev)) ||
+        mem_rd(fd, libobj + ZVT_SPINAL_ZOOM, cur, sizeof(spinal_zoom)) || !memeq(cur, spinal_zoom, sizeof(spinal_zoom)) ||
+        mem_rd(fd, libobj + ZVT_SPINAL_ZOOM_GOT_OFF, got_buf, sizeof(got_buf)) ||
+        ((got_val = get32(got_buf)), (got_val != 0x00a12b6eu && got_val != 0x00a12bb6u)) ||
         mem_rd(fd, cave, cur, sizeof(touch_gates)) || !memeq(cur, zero_cave, sizeof(touch_gates)) ||
         mem_rd(fd, bridge, cur, sizeof(empty)) || !memeq(cur, (const u8 *)&empty, sizeof(empty))) {
         log_s("menu touch gate unavailable\n");
@@ -863,13 +869,24 @@ static int install_menu_touch_gates(long fd, u32 libobj, u32 lv_base, u32 preloa
     put32(code + TOUCH_RESUME_PRESS, libobj + ZVT_PRESS + ZVT_PROLOGUE + 1u);
     put32(code + TOUCH_RESUME_RELEASE, libobj + ZVT_RELEASE + ZVT_PROLOGUE + 1u);
     put32(code + TOUCH_RESUME_CREATE_EVENT, libobj + ZVT_CREATE_EVENT + ZVT_CREATE_EVENT_PROLOGUE + 1u);
+    put32(code + TOUCH_RESUME_SPINAL_ZOOM, libobj + ZVT_SPINAL_ZOOM + ZVT_SPINAL_ZOOM_PROLOGUE + 1u);
+    memcp(code + TOUCH_SPINAL_GOT_OFF, got_buf, sizeof(got_buf));
     u32 mark = undo_count;
-    ZvtBridge binding = {0, 0, 0, ZVT_BRIDGE_READY, 0, 0};
+    ZvtBridge binding;
+    binding.press = 0;
+    binding.release = 0;
+    binding.create_event = 0;
+    binding.spinal_zoom = 0;
+    binding.ready = ZVT_BRIDGE_READY;
+    binding.zoom_w_ev = 0;
+    binding.zoom_t_ev = 0;
+    binding.zoom_seq = 0;
     if (journal_write(fd, cave, code, sizeof(code)) ||
         journal_write(fd, bridge, (const u8 *)&binding, sizeof(binding)) ||
         install_jump(fd, libobj + ZVT_PRESS, cave + TOUCH_GATE_PRESS, sizeof(press)) ||
         install_jump(fd, libobj + ZVT_RELEASE, cave + TOUCH_GATE_RELEASE, sizeof(release)) ||
-        install_jump(fd, libobj + ZVT_CREATE_EVENT, cave + TOUCH_GATE_CREATE_EVENT, sizeof(create_ev))) {
+        install_jump(fd, libobj + ZVT_CREATE_EVENT, cave + TOUCH_GATE_CREATE_EVENT, sizeof(create_ev)) ||
+        install_jump(fd, libobj + ZVT_SPINAL_ZOOM, cave + TOUCH_GATE_SPINAL_ZOOM, ZVT_SPINAL_ZOOM_PROLOGUE)) {
         log_s("menu touch gate write failed\n");
         return rollback_to(fd, mark) ? -5 : 0;
     }

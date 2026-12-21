@@ -35,7 +35,17 @@
 #define MT_OFFSET_VTV_SETTING_MENU 0x00baabb0u /* ViewSettingMenu primary vtable addr pt (viewUnified2.so) */
 #define MT_OFFSET_VTV_SINGLE_PB    0x00ba68a8u /* ViewSinglePb primary vtable addr pt (viewUnified2.so) */
 #define MT_OFFSET_VTV_ZOOM_PB      0x00c18cf0u /* ViewZoomPb primary vtable addr pt (viewUnified2.so) */
+#define MT_OFFSET_VTV_CAUTION      0x00ba4000u /* ViewCaution primary vtable addr pt (viewUnified2.so) */
+#define MT_OFFSET_VTV_STLREC       0x00ba7f38u /* ViewStlrec primary vtable addr pt (viewUnified2.so) */
+#define MT_OFFSET_VTV_MOVIE_REC    0x00ba1110u /* ViewMovieRecPatch primary vtable addr pt (viewUnified2.so) */
+#define MT_OFFSET_VTV_MOVIE_EXP    0x00b9f4e8u /* ViewMovieExpMode primary vtable addr pt (viewUnified2.so) */
+#define MT_OFFSET_VTV_PANORAMA_STL 0x00ba2d48u /* ViewPanoramaStl primary vtable addr pt (viewUnified2.so) */
+#define MT_OFFSET_VTV_SMILE_SHUT   0x00ba5850u /* ViewSmileShutter primary vtable addr pt (viewUnified2.so) */
+#define MT_OFFSET_VTV_SPECIAL_MODE 0x00ba6c00u /* ViewSpecialMode primary vtable addr pt (viewUnified2.so) */
+#define MT_OFFSET_VTV_IR_SHOOTING  0x00c1a120u /* ViewIRShooting primary vtable addr pt (viewUnified2.so) */
 #define MT_OFFSET_ACTION_DISPATCH  0x0030412bu /* ViewSettingMenu::ProductAction(this, action_id) */
+#define MT_OFFSET_MENU_EXISTENCE   0x00590bb5u /* CmnForUseMultipleViewStatus::getMenuExistenceStatus */
+#define MT_OFFSET_PB_EXISTENCE     0x00591371u /* CmnForUseMultipleViewStatus::getPbExistenceStatus */
 #define MT_OFFSET_FN_EXISTENCE     0x0059140du /* CmnForUseMultipleViewStatus::getFnMenuExistenceStatus */
 
 /* viewUnified4.so relative offsets */
@@ -122,7 +132,11 @@ struct mt_full_state {
     uint32_t view4_base;
     uint32_t reserved_menu; /* Preserve state layout. Never retain a widget address. */
     uint32_t press_mouse, press_fn;
-    uint32_t zoom_bridge, zoom_w_down, zoom_t_down;
+    uint32_t zoom_bridge, zoom_w_down, zoom_t_down, spinal_zoom_dir;
+    uint32_t zoom_stale5, zoom_ui_seq, spinal_zoom_seq;
+#ifdef ZVC_FLIGHT_DIAG
+    uint32_t diag_spinal_sig;
+#endif
     struct mt_full_event events[MT_EVENT_CAP];
 };
 
@@ -132,6 +146,7 @@ extern void *zvt_bound_state(void);
 extern uint32_t zvt_stock_press(void *, void *);
 extern uint32_t zvt_stock_release(void *, void *);
 extern void *zvt_stock_create_event(void *, uint32_t, uint8_t);
+extern void zvt_stock_spinal_zoom(int, void *);
 
 static inline uint32_t mt_original_release(void *a, void *b) { return zvt_stock_release(a, b); }
 static inline uint32_t mt_original_press(void *a, void *b) { return zvt_stock_press(a, b); }
@@ -1026,11 +1041,137 @@ int zvt_prepare(ZvtState *raw_state, const ZvtHost *host, const char *config, ui
     s->zoom_bridge = bases[3];
     s->zoom_w_down = 0u;
     s->zoom_t_down = 0u;
+    s->spinal_zoom_dir = 0u;
+    s->zoom_stale5 = 0u;
+    s->zoom_ui_seq = 0u;
+    s->spinal_zoom_seq = 0u;
+#ifdef ZVC_FLIGHT_DIAG
+    s->diag_spinal_sig = 0xffffffffu;
+#endif
     return 1;
 }
 
 uint32_t zvt_press(void *system, void *message) { return mt_full_press(system, message); }
 uint32_t zvt_release(void *system, void *message) { return mt_full_release(system, message); }
+
+#define ZVT_ZOOM_ST_IDLE         0u
+#define ZVT_ZOOM_ST_PASSTHROUGH  1u
+#define ZVT_ZOOM_ST_SWALLOW      2u
+#define ZVT_ZOOM_ST_IDLE_PASS    3u /* Idle after passthrough primary release (low==1), waiting for optional +4 shadow (low==5). */
+#define ZVT_ZOOM_ST_IDLE_SWALLOW 4u /* Idle after swallowed/paired primary release (low==1), waiting for optional +4 shadow (low==5). */
+
+#define ZVT_SPINAL_IDLE     0u /* Idle or unknown (e.g. stock zoom already active before attach): pass neutral 0 through. */
+#define ZVT_SPINAL_STOCK_T  1u /* Stock Tele zoom active. */
+#define ZVT_SPINAL_STOCK_W  2u /* Stock Wide zoom active. */
+#define ZVT_SPINAL_BLOCKED  3u /* Blocked custom/disabled lever cycle active: swallow its neutral 0 release. */
+
+#define ZVT_ZOOM_ROUTE_PASSTHROUGH 0u
+#define ZVT_ZOOM_ROUTE_SWALLOW     1u
+#define ZVT_ZOOM_ROUTE_ACTIVE      2u
+
+static void read_zoom_cfg(const volatile ZvtBridge *br, uint32_t *w_ev, uint32_t *t_ev, uint32_t *seq_out) {
+    for (unsigned tries = 0; tries < 8u; ++tries) {
+        uint32_t s1 = __atomic_load_n(&br->zoom_seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u)
+            continue;
+        uint32_t w = __atomic_load_n(&br->zoom_w_ev, __ATOMIC_RELAXED);
+        uint32_t t = __atomic_load_n(&br->zoom_t_ev, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint32_t s2 = __atomic_load_n(&br->zoom_seq, __ATOMIC_RELAXED);
+        if (s1 == s2) {
+            *w_ev = w;
+            *t_ev = t;
+            *seq_out = s1;
+            return;
+        }
+    }
+    *w_ev = ZVT_ZOOM_STOCK;
+    *t_ev = ZVT_ZOOM_STOCK;
+    *seq_out = 0u;
+}
+
+static int is_shooting_base_vtable(uint32_t vb, uint32_t vt) {
+    return vt == vb + MT_OFFSET_VTV_STLREC ||
+           vt == vb + MT_OFFSET_VTV_MOVIE_REC ||
+           vt == vb + MT_OFFSET_VTV_MOVIE_EXP ||
+           vt == vb + MT_OFFSET_VTV_PANORAMA_STL ||
+           vt == vb + MT_OFFSET_VTV_SMILE_SHUT ||
+           vt == vb + MT_OFFSET_VTV_SPECIAL_MODE ||
+           vt == vb + MT_OFFSET_VTV_IR_SHOOTING;
+}
+
+/* Classify current UI context once at lever-press start (native Sony C1 semantics):
+ * - Playback / photo multi-select (including Menu -> Delete/Protect/Rating -> Multiple Img.) -> PASSTHROUGH
+ * - Main Menu, Fn Menu, or blocking ViewCaution dialog -> SWALLOW
+ * - Shooting live view (7 modes), transparent ViewCaution (0/10/13/15), and shooting sub-dialogs
+ *   (e.g. ViewDgtlZoomSetting, Min SS, WB, Metering, Creative Style) over a shooting base -> ACTIVE,
+ *   so flicking once opens/switches and flicking again closes back to live view just like physical C1. */
+static uint32_t classify_zoom_route(volatile struct mt_full_state *s, uint32_t *out_diag) {
+    uint32_t vb = s->view_base;
+    uint32_t pb = !!((int (*)(void))(vb + MT_OFFSET_PB_EXISTENCE))();
+    uint32_t mu = !!((int (*)(void))(vb + MT_OFFSET_MENU_EXISTENCE))();
+    uint32_t fn = !!((int (*)(void))(vb + MT_OFFSET_FN_EXISTENCE))();
+    if (out_diag) {
+        out_diag[0] = (pb << 20) | (mu << 16) | (fn << 12);
+        out_diag[1] = 0u;
+        out_diag[2] = 0u;
+    }
+    if (pb)
+        return ZVT_ZOOM_ROUTE_PASSTHROUGH;
+    if (mu || fn)
+        return ZVT_ZOOM_ROUTE_SWALLOW;
+
+    uint32_t vm = get_view_mgr(s);
+    if (!is_valid_ptr(vm))
+        return ZVT_ZOOM_ROUTE_PASSTHROUGH;
+    uint32_t count = rd32(vm, 0u);
+    uint32_t entries = rd32(vm, 0x20u);
+    if (count > 128u || !is_valid_ptr(entries))
+        return ZVT_ZOOM_ROUTE_PASSTHROUGH;
+
+    uint32_t top = 0u;
+    int has_shoot = 0;
+    while (count) {
+        uint32_t v = rd32(entries + (--count) * 16u, 4u);
+        if (!v) continue;
+        if (!is_valid_ptr(v)) return ZVT_ZOOM_ROUTE_PASSTHROUGH;
+        uint32_t vt = rd32(v, 0u);
+        if (!is_valid_ptr(vt)) return ZVT_ZOOM_ROUTE_PASSTHROUGH;
+        if (is_shooting_base_vtable(vb, vt))
+            has_shoot = 1;
+        if (!top) {
+            if (vt == vb + MT_OFFSET_VTV_CAUTION) {
+                /* ViewCaution inherits default ViewBase transform pointers, so never rely on
+                 * passive_view() here: only verified transparent/idle states pass through. */
+                uint32_t st = rd32(v, 4u);
+                if (st == 0u || st == 10u || st == 13u || st == 15u)
+                    continue;
+                top = v;
+            } else if (vt == vb + MT_OFFSET_VTV_SETTING_MENU ||
+                       vt == vb + MT_OFFSET_VTV_SINGLE_PB ||
+                       vt == vb + MT_OFFSET_VTV_ZOOM_PB ||
+                       is_shooting_base_vtable(vb, vt) ||
+                       !passive_view(s, v, vt)) {
+                top = v;
+            }
+        }
+    }
+    if (out_diag) {
+        out_diag[0] |= ((uint32_t)has_shoot << 8);
+        if (top) {
+            out_diag[1] = rd32(top, 0u);
+            out_diag[2] = rd32(top, 4u);
+        }
+    }
+    if (!top)
+        return ZVT_ZOOM_ROUTE_PASSTHROUGH;
+    uint32_t top_vt = rd32(top, 0u);
+    if (top_vt == vb + MT_OFFSET_VTV_SINGLE_PB || top_vt == vb + MT_OFFSET_VTV_ZOOM_PB)
+        return ZVT_ZOOM_ROUTE_PASSTHROUGH;
+    if (top_vt == vb + MT_OFFSET_VTV_SETTING_MENU || top_vt == vb + MT_OFFSET_VTV_CAUTION)
+        return ZVT_ZOOM_ROUTE_SWALLOW;
+    return has_shoot ? ZVT_ZOOM_ROUTE_ACTIVE : ZVT_ZOOM_ROUTE_PASSTHROUGH;
+}
 
 void *zvt_create_event(void *self, uint32_t ev_id, uint8_t flag)
 {
@@ -1043,39 +1184,187 @@ void *zvt_create_event(void *self, uint32_t ev_id, uint8_t flag)
         return zvt_stock_create_event(self, ev_id, flag);
 
     int is_w = (base == 0x15010210u);
+    uint32_t side_bit = is_w ? 1u : 2u;
+    volatile uint32_t *st = is_w ? &s->zoom_w_down : &s->zoom_t_down;
     const volatile ZvtBridge *br = (const volatile ZvtBridge *)(uintptr_t)s->zoom_bridge;
-    uint32_t action = is_w ? br->zoom_w_ev : br->zoom_t_ev;
-    if (action == ZVT_ZOOM_STOCK)
+    uint32_t w_act, t_act, cfg_seq;
+    read_zoom_cfg(br, &w_act, &t_act, &cfg_seq);
+    uint32_t prev_before_reset = *st;
+    if (s->zoom_ui_seq != cfg_seq) {
+        s->zoom_w_down = ZVT_ZOOM_ST_IDLE;
+        s->zoom_t_down = ZVT_ZOOM_ST_IDLE;
+        s->zoom_stale5 = 0u;
+        s->zoom_ui_seq = cfg_seq;
+    }
+    uint32_t action = is_w ? w_act : t_act;
+    if (action == ZVT_ZOOM_STOCK) {
+        *st = ZVT_ZOOM_ST_IDLE;
+        s->zoom_stale5 &= ~side_bit;
+        if ((ev_id & 0xfu) == 1u && prev_before_reset >= 0x150a0000u)
+            return zvt_stock_create_event(self, (prev_before_reset & 0xfffffff0u) | 1u, flag);
         return zvt_stock_create_event(self, ev_id, flag);
+    }
 
     uint32_t low = ev_id & 0xfu;
-    volatile uint32_t *fired = is_w ? &s->zoom_w_down : &s->zoom_t_down;
+    uint32_t prev = *st;
+    uint32_t out_ev = 0u;
+    uint32_t diag[3] = {0u, 0u, 0u};
+
+    /* Real HW emits primary events (low=2 press, 4 hold/speed, 1 release) followed ~0.8ms
+     * later by +4 shadow companions (low=6, 8, 5). Shadow events must NEVER arm SWALLOW. */
     if (low == 1u) {
-        uint32_t prev = *fired;
-        *fired = 0u;
-        /* Only emit paired (+1) release for entries marked with bit 0 (t_c4 ev_release != 0x150A0000). */
-        if (prev & 1u)
-            return zvt_stock_create_event(self, (prev & 0xfffffff0u) | 1u, flag);
+        s->zoom_stale5 &= ~side_bit;
+        if (prev == ZVT_ZOOM_ST_SWALLOW) {
+            *st = ZVT_ZOOM_ST_IDLE_SWALLOW;
+            out_ev = 0u;
+        } else if (prev >= 0x150a0000u) {
+            *st = ZVT_ZOOM_ST_IDLE_SWALLOW;
+            out_ev = (prev & 0xfffffff0u) | 1u;
+        } else if (prev == ZVT_ZOOM_ST_IDLE_SWALLOW) {
+            *st = ZVT_ZOOM_ST_IDLE;
+            out_ev = 0u;
+        } else {
+            *st = ZVT_ZOOM_ST_IDLE_PASS;
+            out_ev = ev_id;
+        }
+    } else if (low == 5u) {
+        if (s->zoom_stale5 & side_bit) {
+            /* Late trailing shadow release from the previous cycle that already ended via low==1;
+             * discard without disturbing the newly started cycle. */
+            s->zoom_stale5 &= ~side_bit;
+            out_ev = 0u;
+        } else if (prev == ZVT_ZOOM_ST_PASSTHROUGH || prev == ZVT_ZOOM_ST_IDLE_PASS) {
+            *st = ZVT_ZOOM_ST_IDLE;
+            out_ev = ev_id;
+        } else if (prev >= 0x150a0000u) {
+            /* Primary release (low==1) was dropped; recover cleanly and release paired action. */
+            *st = ZVT_ZOOM_ST_IDLE;
+            out_ev = (prev & 0xfffffff0u) | 1u;
+        } else {
+            /* Recovers SWALLOW / IDLE_SWALLOW / IDLE back to IDLE. */
+            *st = ZVT_ZOOM_ST_IDLE;
+            out_ev = 0u;
+        }
+    } else if (low != 2u && low != 4u) {
+        /* Shadow companions (low=6, 8) mirror active cycle without mutating *st.
+         * Seeing the new cycle's shadow press/hold confirms any earlier stale 5 has passed. */
+        s->zoom_stale5 &= ~side_bit;
+        out_ev = (prev == ZVT_ZOOM_ST_PASSTHROUGH) ? ev_id : 0u;
+    } else if (prev == ZVT_ZOOM_ST_PASSTHROUGH) {
+        out_ev = ev_id;
+    } else if (prev != ZVT_ZOOM_ST_IDLE && prev != ZVT_ZOOM_ST_IDLE_PASS && prev != ZVT_ZOOM_ST_IDLE_SWALLOW) {
+        out_ev = 0u;
+    } else {
+        if (prev == ZVT_ZOOM_ST_IDLE_PASS || prev == ZVT_ZOOM_ST_IDLE_SWALLOW)
+            s->zoom_stale5 |= side_bit;
+        else
+            s->zoom_stale5 &= ~side_bit;
+        uint32_t route = classify_zoom_route(s, diag);
+        diag[0] |= (route << 24);
+        if (route == ZVT_ZOOM_ROUTE_PASSTHROUGH) {
+            *st = ZVT_ZOOM_ST_PASSTHROUGH;
+            out_ev = ev_id;
+        } else if (route == ZVT_ZOOM_ROUTE_SWALLOW || action == ZVT_ZOOM_DISABLE) {
+            *st = ZVT_ZOOM_ST_SWALLOW;
+            out_ev = 0u;
+        } else {
+            *st = (action & 1u) ? action : ZVT_ZOOM_ST_SWALLOW;
+            out_ev = action & ~1u;
+        }
     }
 
-    uint32_t top = foreground_view(s);
-    if (top) {
-        uint32_t vt = rd32(top, 0u);
-        if (vt == s->view_base + MT_OFFSET_VTV_SINGLE_PB ||
-            vt == s->view_base + MT_OFFSET_VTV_ZOOM_PB)
-            return zvt_stock_create_event(self, ev_id, flag);
+#ifdef ZVC_FLIGHT_DIAG
+    /* Log state transitions, emitted events, and primary press/release edges; skip silent hold spam. */
+    if (out_ev != 0u || prev != *st || low == 2u || low == 1u) {
+        diag[0] |= ((prev & 0xfu) << 4) | ((*st) & 0xfu);
+        record_event_detail(s, 0x92u, ev_id, (int32_t)out_ev, (int32_t)action,
+                            (diag[0] >> 16) & 0xffffu, diag[0] & 0xffffu, diag[2],
+                            (const uint32_t[]){diag[1], s->view_base, s->view4_base});
+    }
+#endif
+    return out_ev ? zvt_stock_create_event(self, out_ev, flag) : (void *)0;
+}
+
+/* Filter Sony's movie-mode SpinalUtil low-latency zoom callback (libObj + 0xa85b34)
+ * which subscribes directly to InfraInput keys 0x800001bf (slide lever), 0x800001f5 (T),
+ * and 0x800001f3 (W), bypassing InputService::createEvent.
+ * Keep any stock direction flowing at full native low-latency; block customized/disabled
+ * directions and cleanly stop an active stock zoom if flipped straight to a blocked side. */
+void zvt_spinal_zoom(int id, void *ev_ptr)
+{
+    volatile struct mt_full_state *s = get_state();
+    if (!is_valid_ptr((uint32_t)(uintptr_t)ev_ptr) ||
+        !s || s->magic != MT_FULL_MAGIC || s->version != MT_FULL_VERSION || !s->zoom_bridge) {
+        zvt_stock_spinal_zoom(id, ev_ptr);
+        return;
+    }
+    const volatile ZvtBridge *br = (const volatile ZvtBridge *)(uintptr_t)s->zoom_bridge;
+    uint32_t w_act, t_act, cfg_seq;
+    read_zoom_cfg(br, &w_act, &t_act, &cfg_seq);
+    if (s->spinal_zoom_seq != cfg_seq) {
+        s->spinal_zoom_dir = ZVT_SPINAL_IDLE;
+        s->spinal_zoom_seq = cfg_seq;
+    }
+    const uint32_t *ev = (const uint32_t *)ev_ptr;
+    uint32_t key = ev[0];
+    uint32_t val = ev[2];
+    int pass = 1;
+
+    if (key == 0x800001f3u) {
+        pass = (w_act == ZVT_ZOOM_STOCK);
+    } else if (key == 0x800001f5u) {
+        pass = (t_act == ZVT_ZOOM_STOCK);
+    } else if (key == 0x800001bfu) {
+        if (val == 0u) {
+            uint32_t prev = s->spinal_zoom_dir;
+            s->spinal_zoom_dir = ZVT_SPINAL_IDLE;
+            /* Only swallow neutral release if we explicitly blocked this custom cycle.
+             * Pass through for stock zoom AND unknown/initial state (e.g. zoom started pre-hook). */
+            pass = (prev != ZVT_SPINAL_BLOCKED);
+        } else if (val & 0x8000u) {
+            /* Tele (T) */
+            if (t_act == ZVT_ZOOM_STOCK) {
+                s->spinal_zoom_dir = ZVT_SPINAL_STOCK_T;
+                pass = 1;
+            } else {
+                if (s->spinal_zoom_dir == ZVT_SPINAL_STOCK_W) {
+                    /* Read only the proven 12-byte event header (+0..+8); zero-fill tail safely. */
+                    uint32_t stop_ev[6] = { ev[0], ev[1], 0u, 0u, 0u, 0u };
+                    s->spinal_zoom_dir = ZVT_SPINAL_BLOCKED;
+                    zvt_stock_spinal_zoom(id, stop_ev);
+                } else {
+                    s->spinal_zoom_dir = ZVT_SPINAL_BLOCKED;
+                }
+                pass = 0;
+            }
+        } else {
+            /* Wide (W) */
+            if (w_act == ZVT_ZOOM_STOCK) {
+                s->spinal_zoom_dir = ZVT_SPINAL_STOCK_W;
+                pass = 1;
+            } else {
+                if (s->spinal_zoom_dir == ZVT_SPINAL_STOCK_T) {
+                    /* Read only the proven 12-byte event header (+0..+8); zero-fill tail safely. */
+                    uint32_t stop_ev[6] = { ev[0], ev[1], 0u, 0u, 0u, 0u };
+                    s->spinal_zoom_dir = ZVT_SPINAL_BLOCKED;
+                    zvt_stock_spinal_zoom(id, stop_ev);
+                } else {
+                    s->spinal_zoom_dir = ZVT_SPINAL_BLOCKED;
+                }
+                pass = 0;
+            }
+        }
     }
 
-    if (action == ZVT_ZOOM_DISABLE || low != 2u)
-        return (void *)0;
-
-    if (is_menu_active(s, top))
-        return (void *)0;
-    if (((int (*)(void))(s->view_base + MT_OFFSET_FN_EXISTENCE))())
-        return (void *)0;
-
-    if (*fired)
-        return (void *)0;
-    *fired = action;
-    return zvt_stock_create_event(self, action & ~1u, flag);
+#ifdef ZVC_FLIGHT_DIAG
+    uint32_t sig = ((key & 0xffu) << 24) | ((val & 0xffffu) << 8) | ((uint32_t)(pass != 0) << 4) | (s->spinal_zoom_dir & 0xfu);
+    if (sig != s->diag_spinal_sig) {
+        s->diag_spinal_sig = sig;
+        record_event_detail(s, 0x93u, key, (int32_t)val, (int32_t)pass,
+                            w_act & 0xffffu, t_act & 0xffffu, s->spinal_zoom_dir,
+                            (const uint32_t[]){w_act, t_act, (uint32_t)id});
+    }
+#endif
+    if (pass)
+        zvt_stock_spinal_zoom(id, ev_ptr);
 }
