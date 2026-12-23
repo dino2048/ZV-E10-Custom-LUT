@@ -1,5 +1,9 @@
 #include <stdint.h>
 #include "dyn_look.h"
+#include "de24_abi.h"
+
+extern void zvc_de24_init(void);
+extern long zvc_de24_dispatch(unsigned int fd, const void *buf, unsigned long count);
 
 #define COORD_VA      0x63de876eu
 #define GRID_VA       0x63dec4a8u
@@ -696,6 +700,8 @@ static long control(unsigned int fd, const void *buf, unsigned long count)
 
 long zvc_write_hook(unsigned int fd, const void *buf, unsigned long count)
 {
+    if (fd == ZVC_FD_DE24_HOOK || fd == ZVC_FD_DE24_CTRL)
+        return zvc_de24_dispatch(fd, buf, count);
     if (fd < FD_SEL || fd > ZVC_FD_CATALOG)
         return ((long (*)(unsigned int, const void *, unsigned long))orig_write)(fd, buf, count);
     if (fd == FD_STAT && count == 1u)
@@ -926,6 +932,7 @@ int init_module(void)
         return ret < 0 ? ret : 0;
     }
 
+    zvc_de24_init();
     data_barrier();
     syscall_table[NR_WRITE] = (uint32_t)(uintptr_t)&zvc_write_hook;
     flush_line((uintptr_t)&syscall_table[NR_WRITE]);

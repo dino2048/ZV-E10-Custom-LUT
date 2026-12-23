@@ -48,6 +48,24 @@ enum {
     ZVC_TXT_ZOOM_DISABLE,
     ZVC_TXT_ZOOM_STILL_MOVIE,
     ZVC_TXT_ZOOM_SPOT_AEL,
+    ZVC_TXT_DEXP_PAGE,
+    ZVC_TXT_DEXP_START,
+    ZVC_TXT_DEXP_CANCEL,
+    ZVC_TXT_DEXP_MODE,
+    ZVC_TXT_DEXP_CONT,
+    ZVC_TXT_DEXP_M_ADD,
+    ZVC_TXT_DEXP_M_MEAN,
+    ZVC_TXT_DEXP_M_LIGHTEN,
+    ZVC_TXT_DEXP_M_DARKEN,
+    ZVC_TXT_DEXP_M_SCREEN,
+    ZVC_TXT_DEXP_M_MULTIPLY,
+    ZVC_TXT_DEXP_M_WEIGHT,
+    ZVC_TXT_DEXP_FAILED,
+    ZVC_TXT_DEXP_NEED_STILL,
+    ZVC_TXT_DEXP_NEED_JPEG,
+    ZVC_TXT_DEXP_NEED_SINGLE,
+    ZVC_TXT_DEXP_NEED_NO_INTV,
+    ZVC_TXT_DEXP_NEED_NO_SMILE,
     ZVC_TXT_COUNT
 };
 
@@ -112,7 +130,25 @@ enum {
     X(ZOOM_STOCK, "原厂变焦", "原廠變焦", "Stock Zoom") \
     X(ZOOM_DISABLE, "禁用(仅拍摄)", "禁用(僅拍攝)", "Disable (Shoot)") \
     X(ZOOM_STILL_MOVIE, "照片/视频/S&Q", "相片/影片/S&Q", "Still/Movie/S&Q") \
-    X(ZOOM_SPOT_AEL, "点测光 AEL 切换", "點測光 AEL 切換", "Spot AEL Toggle")
+    X(ZOOM_SPOT_AEL, "点测光 AEL 切换", "點測光 AEL 切換", "Spot AEL Toggle") \
+    X(DEXP_PAGE, "双重曝光", "雙重曝光", "Double Exposure") \
+    X(DEXP_START, "开始双重曝光", "開始雙重曝光", "Start Double Exp.") \
+    X(DEXP_CANCEL, "取消双重曝光", "取消雙重曝光", "Cancel Double Exp.") \
+    X(DEXP_MODE, "混合模式", "混合模式", "Blending Mode") \
+    X(DEXP_CONT, "连续拍摄", "連續拍攝", "Continuous") \
+    X(DEXP_M_ADD, "加法", "加法", "Add") \
+    X(DEXP_M_MEAN, "平均", "平均", "Mean") \
+    X(DEXP_M_LIGHTEN, "变亮", "變亮", "Lighten") \
+    X(DEXP_M_DARKEN, "变暗", "變暗", "Darken") \
+    X(DEXP_M_SCREEN, "滤色", "濾色", "Screen") \
+    X(DEXP_M_MULTIPLY, "正片叠底", "正片疊底", "Multiply") \
+    X(DEXP_M_WEIGHT, "加权平均", "加權平均", "Weighted Mean") \
+    X(DEXP_FAILED, "暂无法启动双重曝光", "暫無法啟動雙重曝光", "Double Exp. unavailable") \
+    X(DEXP_NEED_STILL, "当前模式不可用\n请切换至照片拍摄模式", "目前模式無法使用\n請切換至相片拍攝模式", "Not available in this mode.\nSwitch to Photo mode.") \
+    X(DEXP_NEED_JPEG, "文件格式不兼容\n请将文件格式设为仅 JPEG", "檔案格式不相容\n請將檔案格式設為僅 JPEG", "Incompatible File Format.\nSet File Format to JPEG only.") \
+    X(DEXP_NEED_SINGLE, "拍摄模式不兼容\n请将拍摄模式设为单张拍摄", "拍攝模式不相容\n請將拍攝模式設為單張拍攝", "Incompatible Drive Mode.\nSet Drive Mode to Single.") \
+    X(DEXP_NEED_NO_INTV, "间隔拍摄进行中\n请先停止间隔拍摄", "間隔拍攝進行中\n請先停止間隔拍攝", "Interval Shoot active.\nStop Interval Shoot first.") \
+    X(DEXP_NEED_NO_SMILE, "微笑快门已开启\n请先关闭微笑快门", "微笑快門已開啟\n請先關閉微笑快門", "Smile Shutter is On.\nTurn off Smile Shutter first.")
 
 static inline const char *zvc_lang_pick(int mode, const char *zh_cn,
                                         const char *zh_tw, const char *en)

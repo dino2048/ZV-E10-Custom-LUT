@@ -52,7 +52,7 @@ def build_ko(out_dir, ko_name, extra_cflags):
     out_dir.mkdir(parents=True, exist_ok=True)
     objs = []
     stack_usage = {}
-    for src in ["module_fl4.c", "stub_fl4.c"]:
+    for src in ["module_fl4.c", "stub_fl4.c", "de24_engine.c"]:
         stem = Path(src).stem
         o = out_dir / f"{stem}.o"
         run([CC, *CFLAGS, *extra_cflags, "-c", HERE / src, "-o", o])
@@ -97,6 +97,8 @@ def main():
                         help="Build the isolated FL24 test module")
     parser.add_argument("--dynamic-chroma", action="store_true",
                         help="Build the normal 24-coefficient module (the default)")
+    parser.add_argument("--de24-log", action="store_true",
+                        help="Opt-in: enable zvc_de24 kernel debug printk logs (disabled in release builds)")
     args = parser.parse_args()
     if sum((args.diag_variants, args.fl24_test, args.dynamic_chroma)) > 1:
         parser.error("choose one diagnostic build")
@@ -120,6 +122,8 @@ def main():
         return
 
     flags = ["-DZVC_ENABLE_DYNAMIC_CHROMA=1"]
+    if args.de24_log:
+        flags.append("-DZVC_DE24_LOG=1")
     info = build_ko(OUT, "zvc_fl4.ko", flags)
     loader = OUT / "load_looks.elf"
     run([CC, *CFLAGS, "-nostdlib", "-static", "-Wl,--build-id=none", "-Wl,-e,_start",
