@@ -1216,11 +1216,17 @@ static int dexp_model_value(int model, unsigned info, u32 key)
 static u32 dexp_caution_txt_id;
 static u32 dexp_caution_hooked;
 
+/* Exact string resource ID for Sony Caution 0x0a45 ("This function is currently disabled.")
+ * verified on FW 2.02 & 2.03: m_caution2RsrcIdTbl[0x0a45] -> rsrc 0x6e -> 0x0204E31D.
+ * Filtering on this exact res_id prevents unrelated menu/header PAS_Label::setText calls
+ * from consuming dexp_caution_txt_id before ViewCaution opens asynchronously. */
+#define ZVC_CAUTION_0A45_RESID 0x0204E31Du
+
 static void dexp_caution_set_text_auto(u32 label, u32 res_id)
 {
     u32 base = zvc_ui_binding.view_base;
     u32 txt_id = dexp_caution_txt_id;
-    if (txt_id && base) {
+    if (txt_id && res_id == ZVC_CAUTION_0A45_RESID && base) {
         dexp_caution_txt_id = 0u;
         ((void (*)(u32, const char *))(base + 0x0087eb49u))(label, zvc_sd_lang_text(txt_id));
         return;
@@ -1233,7 +1239,7 @@ static void dexp_caution_set_text_custom(u32 label, u32 res_id)
 {
     u32 base = zvc_ui_binding.view_base;
     u32 txt_id = dexp_caution_txt_id;
-    if (txt_id && base) {
+    if (txt_id && res_id == ZVC_CAUTION_0A45_RESID && base) {
         dexp_caution_txt_id = 0u;
         ((void (*)(u32, const char *))(base + 0x0087eb49u))(label, zvc_sd_lang_text(txt_id));
         return;

@@ -18,7 +18,8 @@
 
 #ifdef ZVC_DE24_LOG
 extern int printk(const char *fmt, ...);
-#define DE24_LOG(...) printk(__VA_ARGS__)
+static void de24_log_fmt(const char *fmt, ...);
+#define DE24_LOG(...) de24_log_fmt(__VA_ARGS__)
 #else
 #define DE24_LOG(...) do {} while (0)
 #endif
@@ -63,6 +64,16 @@ typedef void *(*fn_vmalloc_t)(unsigned long size);
 typedef void  (*fn_vfree_t)(const void *addr);
 typedef void *(*fn_memcpy_t)(void *dst, const void *src, unsigned long n);
 typedef void  (*fn_msleep_t)(unsigned int msecs);
+typedef void  (*fn_usleep_range_t)(unsigned long min, unsigned long max);
+#ifdef ZVC_DE24_LOG
+typedef struct { long tv_sec; long tv_usec; } De24Timeval;
+typedef void  (*fn_gettimeofday_t)(De24Timeval *tv);
+typedef void *(*fn_filp_open_t)(const char *path, int flags, int mode);
+typedef int   (*fn_filp_close_t)(void *filp, void *id);
+typedef long  (*fn_vfs_write_t)(void *filp, const char *buf, unsigned long count, long long *pos);
+typedef int   (*fn_vfs_fsync_t)(void *filp, int datasync);
+typedef int   (*fn_vsnprintf_t)(char *buf, unsigned long size, const char *fmt, __builtin_va_list args);
+#endif
 typedef unsigned long (*fn_copy_u_t)(void *to, const void *from, unsigned long n);
 typedef uint32_t (*fn_conv_t)(uint32_t addr, uint32_t a1, uint32_t a2);
 typedef uint32_t (*fn_jopen_t)(uint32_t mode, void *cb);
@@ -106,6 +117,57 @@ static fn_vmalloc_t   g_vmalloc;
 static fn_vfree_t     g_vfree;
 static fn_memcpy_t    g_kmemcpy;
 static fn_msleep_t    g_msleep;
+static fn_usleep_range_t g_usleep_range;
+#ifdef ZVC_DE24_LOG
+static fn_gettimeofday_t g_gettimeofday;
+static fn_filp_open_t    g_filp_open;
+static fn_filp_close_t   g_filp_close;
+static fn_vfs_write_t    g_vfs_write;
+static fn_vfs_fsync_t    g_vfs_fsync;
+static fn_vsnprintf_t    g_vsnprintf;
+static char              g_log_line[256];
+static uint32_t de_now_ms(void) {
+    if (!g_gettimeofday) return 0u;
+    De24Timeval tv;
+    g_gettimeofday(&tv);
+    return (uint32_t)((uint32_t)tv.tv_sec * 1000u + (uint32_t)(tv.tv_usec / 1000));
+}
+static void de24_log_fmt(const char *fmt, ...) {
+    if (!g_vsnprintf) return;
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    int n = g_vsnprintf(g_log_line, sizeof(g_log_line) - 1u, fmt, ap);
+    __builtin_va_end(ap);
+    if (n <= 0) return;
+    if (n >= (int)sizeof(g_log_line)) n = (int)sizeof(g_log_line) - 1;
+    g_log_line[n] = '\0';
+    printk("%s", g_log_line);
+    if (g_filp_open && g_vfs_write && g_filp_close) {
+        void *f = g_filp_open("/setting/zvc/de24.log", 0x441, 0600);
+        if (f && (unsigned long)f < 0xfffff000u) {
+            unsigned long sp_val;
+            __asm__ volatile("mov %0, sp" : "=r"(sp_val));
+            volatile uint32_t *limit = (volatile uint32_t *)((sp_val & ~0x1fffUL) + 8UL);
+            uint32_t old_limit = *limit;
+            *limit = 0xffffffffu;
+            long long pos = 0;
+            g_vfs_write(f, g_log_line, (unsigned long)n, &pos);
+            *limit = old_limit;
+            if (g_vfs_fsync) g_vfs_fsync(f, 0);
+            g_filp_close(f, (void *)0);
+        }
+    }
+}
+#endif
+static void de_wait_short(void) {
+    if (g_usleep_range) g_usleep_range(200u, 500u);
+    else g_msleep(1u);
+}
+static int de_wait_flag(volatile uint32_t *flag, uint32_t max_ms) {
+    uint32_t iters = g_usleep_range ? (max_ms * 3u) : max_ms;
+    for (uint32_t i = 0u; i < iters && !*flag; i++) de_wait_short();
+    return *flag ? 1 : 0;
+}
 static fn_copy_u_t    g_copy_from_user;
 static fn_copy_u_t    g_copy_to_user;
 static fn_dma330_t    g_dma330;
@@ -141,6 +203,15 @@ static volatile uint32_t g_lv_settle;
 static volatile uint32_t g_lv_last_mem;
 static volatile uint32_t g_lv_hold_frames;
 static volatile uint32_t g_lv_sa_busy;
+#ifdef ZVC_DE24_LOG
+static volatile uint32_t g_lv_cnt_ok, g_lv_cnt_hold, g_lv_cnt_rc_fail, g_lv_cnt_sa_fail, g_lv_cnt_pass;
+static volatile uint32_t g_lv_pass_pa, g_lv_pass_wh, g_lv_pass_ycc, g_lv_pass_flag;
+static void de24_log_lv_summary(const char *tag) {
+    DE24_LOG("zvc_de24: LV(%s) ok=%u hold=%u rcf=%u saf=%u pass=%u last(pa=%08x wh=%ux%u ycc=%u flg=%u)\n",
+             tag, g_lv_cnt_ok, g_lv_cnt_hold, g_lv_cnt_rc_fail, g_lv_cnt_sa_fail, g_lv_cnt_pass,
+             g_lv_pass_pa, g_lv_pass_wh >> 16, g_lv_pass_wh & 0xffffu, g_lv_pass_ycc, g_lv_pass_flag);
+}
+#endif
 
 static uint8_t        g_param_buf[0x180] __attribute__((aligned(16)));
 static uint8_t        g_qtab_y[64] __attribute__((aligned(16)));
@@ -348,6 +419,10 @@ static void rtos_jpeg_worker(void) {
         g_lv_ok_frame = 0u; g_lv_cur_out_pa = 0u; g_lv_buf_idx = 0u;
         g_lv_wait_sram = 1u; g_lv_wait_max = 24u; g_lv_settle = 2u;
         g_lv_last_mem = 0u; g_lv_hold_frames = 0u;
+#ifdef ZVC_DE24_LOG
+        g_lv_cnt_ok = g_lv_cnt_hold = g_lv_cnt_rc_fail = g_lv_cnt_sa_fail = g_lv_cnt_pass = 0u;
+        g_lv_pass_pa = g_lv_pass_wh = g_lv_pass_ycc = g_lv_pass_flag = 0u;
+#endif
         for (uint32_t i = 0; i < 3u; i++) {
             if (rtos_dmm_try_one(lv_types[i], 0x002d0000u, 1, &g_h_lv, &g_pa_lv, &g_sz_lv) == 0) break;
         }
@@ -389,8 +464,7 @@ static int run_on_jpegtsk(uint32_t op, uint32_t uid, void *param) {
     msg[-1] = 0x00bebeafu;
     __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
     if (fn_send(0x00640100u, msg) != 0) return -2;
-    for (int i = 0; i < 400 && !g_w_done; i++) g_msleep(5u);
-    return g_w_done ? 0 : -3;
+    return de_wait_flag(&g_w_done, 2000u) ? 0 : -3;
 }
 
 static int parse_jpeg_info(const uint8_t *jpg, uint32_t len,
@@ -450,7 +524,7 @@ static int hw_jpeg_decode(uint32_t jpg_pa, uint32_t jpg_len, uint32_t yuv_pa, ui
     fn_jclose_t jclose = (fn_jclose_t)(0x63a2aaa4u | 1u);
     g_open_done = 0u; g_open_err = 99u; g_open_uid = 0u;
     if (jopen(1u, (void *)&de_open_cb) != 0u) return -1;
-    for (int t = 0; t < 100 && !g_open_done; t++) g_msleep(5u);
+    de_wait_flag(&g_open_done, 500u);
     if (!g_open_done || g_open_err != 0u) return -2;
 
     uint8_t *dp = g_param_buf;
@@ -487,7 +561,7 @@ static int hw_jpeg_decode(uint32_t jpg_pa, uint32_t jpg_len, uint32_t yuv_pa, ui
 
     g_close_done = 0u;
     jclose(g_open_uid, (void *)&de_close_cb);
-    for (int t = 0; t < 100 && !g_close_done; t++) g_msleep(5u);
+    de_wait_flag(&g_close_done, 500u);
     return ret;
 }
 
@@ -528,10 +602,11 @@ static int hw_sa6_blend(uint32_t pa0, uint32_t pa1, uint32_t pa_out, uint32_t w,
     ((fn_sa_w2_t)(0x63aa0978u | 1u))(sa_core, 1u);
 
     uint32_t f100 = 0u;
-    for (uint32_t it = 0u; it < 60u; it++) {
+    uint32_t sa_iters = g_usleep_range ? 900u : 300u;
+    for (uint32_t it = 0u; it < sa_iters; it++) {
         f100 = mmio[0x100/4];
         if ((f100 & 0xffu) != 0u) break;
-        g_msleep(5u);
+        de_wait_short();
     }
     __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
     ((fn_sa_w2_t)(0x63aa0978u | 1u))(sa_core, 0u);
@@ -550,7 +625,7 @@ static int hw_jpeg_encode(uint32_t yuv_pa, uint32_t jpg_pa, uint32_t max_sz,
     fn_qtab_t   jqtab  = (fn_qtab_t)(0x63a2acfcu | 1u);
     g_open_done = 0u; g_open_err = 99u; g_open_uid = 0u;
     if (jopen(0u, (void *)&de_open_cb) != 0u) return -1;
-    for (int t = 0; t < 100 && !g_open_done; t++) g_msleep(5u);
+    de_wait_flag(&g_open_done, 500u);
     if (!g_open_done || g_open_err != 0u) return -2;
 
     uint8_t *ep = g_param_buf;
@@ -597,7 +672,7 @@ static int hw_jpeg_encode(uint32_t yuv_pa, uint32_t jpg_pa, uint32_t max_sz,
 
     g_close_done = 0u;
     jclose(g_open_uid, (void *)&de_close_cb);
-    for (int t = 0; t < 100 && !g_close_done; t++) g_msleep(5u);
+    de_wait_flag(&g_close_done, 500u);
     return ret;
 }
 
@@ -624,7 +699,7 @@ static int write_img_buf(const uint8_t *src, uint32_t ptr, uint32_t sz)
 }
 
 /* RTOS-safe fast SA6 core[3] blend for 30/60fps LiveView (~1.1ms, syncs with active blend_mode!) */
-static void lv_sa6_blend_rtos(uint32_t live_pa, uint32_t snap_pa, uint32_t out_pa)
+static int lv_sa6_blend_rtos(uint32_t live_pa, uint32_t snap_pa, uint32_t out_pa)
 {
     uint32_t mode = g_blend_mode;
     if (mode >= DE24_MODE_COUNT) mode = DE24_MODE_MEAN;
@@ -662,12 +737,15 @@ static void lv_sa6_blend_rtos(uint32_t live_pa, uint32_t snap_pa, uint32_t out_p
     __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
     ((fn_sa_w2_t)(0x63aa0978u | 1u))(sa_core, 1u);
 
+    uint32_t f100 = 0u;
     for (uint32_t it = 0u; it < 200000u; it++) {
-        if ((mmio[0x100/4] & 0xffu) != 0u) break;
+        f100 = mmio[0x100/4];
+        if ((f100 & 0xffu) != 0u) break;
     }
     ((fn_sa_w2_t)(0x63aa0978u | 1u))(sa_core, 0u);
     ((fn_sa_w2_t)(0x63aa08f4u | 1u))(sa_core, 0u);
     mmio[0x104/4] = 0xffu;
+    return ((f100 & 0xffu) == 1u) ? 0 : -1;
 }
 
 static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
@@ -677,6 +755,8 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
         uint32_t pa     = *(uint32_t *)(b + 0x00u);
         uint16_t buf_w  = *(uint16_t *)(b + 0x04u);
         uint16_t buf_h  = *(uint16_t *)(b + 0x06u);
+        uint16_t disp_w = *(uint16_t *)(b + 0x0cu);
+        uint16_t disp_h = *(uint16_t *)(b + 0x0eu);
         uint32_t ycc    = *(uint32_t *)(b + 0x20u);
         uint32_t dev_id = *(uint32_t *)(b + 0x4cu);
         int is_ddr  = (pa >= 0x15800000u && pa < 0x1fe00000u);
@@ -715,6 +795,9 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
                     }
                     if (g_lv_hold_frames > 0u) {
                         g_lv_hold_frames--;
+#ifdef ZVC_DE24_LOG
+                        g_lv_cnt_hold++;
+#endif
                     } else {
                         g_lv_sa_busy = 1u;
                         g_lv_buf_idx = (g_lv_buf_idx + 1u) & 3u;
@@ -722,12 +805,20 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
                         uint32_t rrc = lv_rc_scale_ex_rtos(pa, src_sz, 1152u, 684u, 1024u, 684u, 1u,
                                                            out_pa, (uint16_t)LV_W, (uint16_t)LV_H);
                         if (rrc == 0u) {
-                            lv_sa6_blend_rtos(out_pa, g_pa_lv, out_pa);
-                            g_lv_cur_out_pa = out_pa;
-                            g_lv_ok_frame = 1u;
-                        } else {
-                            g_lv_ok_frame = 0u;
+                            if (lv_sa6_blend_rtos(out_pa, g_pa_lv, out_pa) == 0) {
+                                g_lv_cur_out_pa = out_pa;
+                                g_lv_ok_frame = 1u;
+#ifdef ZVC_DE24_LOG
+                                g_lv_cnt_ok++;
+#endif
+                            }
+#ifdef ZVC_DE24_LOG
+                            else { g_lv_cnt_sa_fail++; }
+#endif
                         }
+#ifdef ZVC_DE24_LOG
+                        else { g_lv_cnt_rc_fail++; }
+#endif
                         g_lv_sa_busy = 0u;
                     }
                 }
@@ -748,6 +839,33 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
                     return rc;
                 }
             }
+        } else if (dev_id == 1u && flag == 0u && ycc == 1u && (is_ddr || is_sram) &&
+                   g_lv_active && !g_lv_wait_sram && g_lv_settle == 0u &&
+                   g_lv_ok_frame && g_lv_cur_out_pa != 0u) {
+            /* Safe hold on transient non-684 height frames (e.g. 1152x570 in AF-C):
+             * never feed non-16-aligned 570 to rcrt_Resize, and never flash raw live view! */
+            g_lv_last_mem = mem_t;
+#ifdef ZVC_DE24_LOG
+            g_lv_cnt_pass++;
+            g_lv_pass_pa   = pa;
+            g_lv_pass_wh   = ((uint32_t)buf_w << 16) | buf_h;
+            g_lv_pass_ycc  = ycc;
+            g_lv_pass_flag = flag;
+#endif
+            uint32_t s04 = *(uint32_t *)(b + 0x04u);
+            uint32_t s0c = *(uint32_t *)(b + 0x0cu);
+            *(uint32_t *)(b + 0x00u) = g_lv_cur_out_pa;
+            *(uint16_t *)(b + 0x04u) = (uint16_t)LV_W;
+            *(uint16_t *)(b + 0x06u) = (uint16_t)LV_H;
+            *(uint16_t *)(b + 0x0cu) = (uint16_t)LV_W;
+            *(uint16_t *)(b + 0x0eu) = (uint16_t)LV_H;
+            *(uint32_t *)(b + 0x20u) = 0u;
+            uint32_t rc = g_vph_orig_upd(self, p90, flag);
+            *(uint32_t *)(b + 0x00u) = pa;
+            *(uint32_t *)(b + 0x04u) = s04;
+            *(uint32_t *)(b + 0x0cu) = s0c;
+            *(uint32_t *)(b + 0x20u) = ycc;
+            return rc;
         }
     }
     return g_vph_orig_upd(self, p90, flag);
@@ -755,6 +873,10 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
 
 static void de24_disarm_locked(void)
 {
+#ifdef ZVC_DE24_LOG
+    if (g_lv_cnt_ok || g_lv_cnt_pass || g_lv_cnt_hold) de24_log_lv_summary("DISARM");
+    DE24_LOG("zvc_de24: DISARM mode=%u cont=%u\n", g_blend_mode, g_continuous);
+#endif
     g_lv_want_snap = 0u;
     g_lv_active = 0u;
     g_armed = 0u;
@@ -889,6 +1011,11 @@ static long handle_write_still(void *info_user)
     }
 
     /* SHOT 2: Disable LiveView ghost & immediately return LV Dmm pools before Shot 2! */
+#ifdef ZVC_DE24_LOG
+    de24_log_lv_summary("S2");
+    uint32_t t0 = de_now_ms(), t_dmm = t0, t_dec2 = t0, t_dec1 = t0, t_bld = t0, t_enc = t0, t_scrn = t0;
+    uint32_t enc_passes = 0u;
+#endif
     g_lv_want_snap = 0u;
     g_lv_active = 0u;
     for (int t = 0; t < 20 && g_lv_sa_busy; t++) g_msleep(2u);
@@ -896,6 +1023,9 @@ static long handle_write_still(void *info_user)
     g_shot_ready = 0u;
 
     if (run_on_jpegtsk(3u, 0u, 0) != 0 || !g_dmm_ok) goto finish_shot2;
+#ifdef ZVC_DE24_LOG
+    t_dmm = de_now_ms();
+#endif
     int zero_copy = (g_h_low2 != 0xffffu);
 
     fn_conv_t fn_conv = (fn_conv_t)(0x63c48e0cu | 1u);
@@ -919,11 +1049,17 @@ static long handle_write_still(void *info_user)
     uint32_t s2_pa = pa_jscr + 2u, s2_len = main_sz;
     if (!has_soi) { va_jscr[0] = 0xffu; va_jscr[1] = 0xd8u; s2_pa = pa_jscr; s2_len = main_sz + 2u; }
     if (hw_jpeg_decode(s2_pa, s2_len, pa_yuv2, w, h) != 0) goto cleanup_dmm;
+#ifdef ZVC_DE24_LOG
+    t_dec2 = de_now_ms();
+#endif
 
     /* 2. Decode Shot 1 -> pa_yuv1 */
     uint32_t s1_off = (g_s1_main_buf[0] == 0xffu && g_s1_main_buf[1] == 0xd8u) ? 0u : 2u;
     de_copy(va_jscr, g_s1_main_buf + s1_off, g_s1_main_len);
     if (hw_jpeg_decode(pa_jscr, g_s1_main_len, pa_yuv1, w, h) != 0) goto cleanup_dmm;
+#ifdef ZVC_DE24_LOG
+    t_dec1 = de_now_ms();
+#endif
 
     /* 3. SA6 core[3] 24MP hardware blend */
     uint32_t mode = g_blend_mode;
@@ -941,14 +1077,21 @@ static long handle_write_still(void *info_user)
             hw_dma_copy(g_pa_big + off, g_pa_low1, sb, va_big + off, va_low1);
         }
     }
+#ifdef ZVC_DE24_LOG
+    t_bld = de_now_ms();
+#endif
 
-    /* 4. Re-encode 24MP mainJpg (1.0x native DQT first, calibrated adaptive fallback if > main_sz) */
+    /* 4. Re-encode 24MP mainJpg (predict first-pass Q when Shot 1 > 1.125x Shot 2 to skip pass 2) */
     if (exif_len > 0x40000u) exif_len = has_soi ? 2u : 0u;
     if (exif_len > 0u) read_img_buf(main_ptr, exif_len, va_jscr);
 
     uint32_t new_len = 0u;
-    int erc = hw_jpeg_encode(pa_yuv1, pa_jscr, S2_MAIN_ENC_MAX, w, h, exif_len, 0x42480000u,
+    uint32_t q_init = (has_qtab && g_s1_main_len > main_sz + (main_sz >> 3)) ? 0x42300000u : 0x42480000u;
+    int erc = hw_jpeg_encode(pa_yuv1, pa_jscr, S2_MAIN_ENC_MAX, w, h, exif_len, q_init,
                              has_qtab ? g_qtab_y : 0, has_qtab ? g_qtab_c : 0, &new_len);
+#ifdef ZVC_DE24_LOG
+    enc_passes = 1u;
+#endif
     if ((erc != 0 || new_len > main_sz) && has_qtab && new_len > 0u) {
         static const uint32_t q_tbl[9] = {
             0x42300000u, 0x42240000u, 0x42140000u, 0x42040000u,
@@ -958,14 +1101,24 @@ static long handle_write_still(void *info_user)
         uint32_t qi = (pct >= 95u) ? 0u : (pct >= 90u) ? 1u : (pct >= 82u) ? 2u :
                       (pct >= 75u) ? 3u : (pct >= 68u) ? 4u : (pct >= 60u) ? 5u :
                       (pct >= 52u) ? 6u : (pct >= 44u) ? 7u : 8u;
+        if (q_init == 0x42300000u && qi == 0u) qi = 1u;
         erc = hw_jpeg_encode(pa_yuv1, pa_jscr, S2_MAIN_ENC_MAX, w, h, exif_len, q_tbl[qi], g_qtab_y, g_qtab_c, &new_len);
+#ifdef ZVC_DE24_LOG
+        enc_passes++;
+#endif
         if ((erc != 0 || new_len > main_sz) && qi < 8u) {
             uint32_t qi2 = (qi + 2u <= 8u) ? (qi + 2u) : 8u;
             erc = hw_jpeg_encode(pa_yuv1, pa_jscr, S2_MAIN_ENC_MAX, w, h, exif_len, q_tbl[qi2], g_qtab_y, g_qtab_c, &new_len);
+#ifdef ZVC_DE24_LOG
+            enc_passes++;
+#endif
         }
     }
     if (erc != 0 || new_len > main_sz) {
         erc = hw_jpeg_encode(pa_yuv1, pa_jscr, S2_MAIN_ENC_MAX, w, h, exif_len, 0x42480000u, 0, 0, &new_len);
+#ifdef ZVC_DE24_LOG
+        enc_passes++;
+#endif
     }
     if (erc == 0 && new_len > 32u && new_len <= main_sz && write_img_buf(va_jscr, main_ptr, new_len) == 0) {
         g_copy_to_user((uint8_t *)info_user + 0x9cu, &new_len, 4u);
@@ -976,6 +1129,9 @@ static long handle_write_still(void *info_user)
     } else {
         DE24_LOG("zvc_de24: S2 main SKIP erc=%d new=%u orig=%u zc=%d\n", erc, new_len, main_sz, zero_copy);
     }
+#ifdef ZVC_DE24_LOG
+    t_enc = de_now_ms();
+#endif
 
     /* 5. Blend screenNail (1616x1080) & hardware-scale EXIF thumJpg (160x120)! */
     if (g_s1_scrn_len > 256u && scrn_ptr && scrn_sz > 256u && scrn_sz <= S1_SCRN_CAP &&
@@ -1049,6 +1205,12 @@ static long handle_write_still(void *info_user)
 
 cleanup_dmm:
     run_on_jpegtsk(4u, 0u, 0);
+#ifdef ZVC_DE24_LOG
+    t_scrn = de_now_ms();
+    DE24_LOG("zvc_de24: S2 ms dmm=%u dec2=%u dec1=%u bld=%u enc=%u(p=%u) scrn=%u tot=%u uslp=%d\n",
+             t_dmm - t0, t_dec2 - t_dmm, t_dec1 - t_dec2, t_bld - t_dec1,
+             t_enc - t_bld, enc_passes, t_scrn - t_enc, t_scrn - t0, g_usleep_range ? 1 : 0);
+#endif
 finish_shot2:
     if (!g_continuous) {
         de24_disarm_locked();
@@ -1064,6 +1226,15 @@ void zvc_de24_init(void)
     g_vfree   = (fn_vfree_t)kallsyms_lookup_name("vfree");
     g_kmemcpy = (fn_memcpy_t)kallsyms_lookup_name("memcpy");
     g_msleep  = (fn_msleep_t)kallsyms_lookup_name("msleep");
+    g_usleep_range = (fn_usleep_range_t)kallsyms_lookup_name("usleep_range");
+#ifdef ZVC_DE24_LOG
+    g_gettimeofday = (fn_gettimeofday_t)kallsyms_lookup_name("do_gettimeofday");
+    g_filp_open    = (fn_filp_open_t)kallsyms_lookup_name("filp_open");
+    g_filp_close   = (fn_filp_close_t)kallsyms_lookup_name("filp_close");
+    g_vfs_write    = (fn_vfs_write_t)kallsyms_lookup_name("vfs_write");
+    g_vfs_fsync    = (fn_vfs_fsync_t)kallsyms_lookup_name("vfs_fsync");
+    g_vsnprintf    = (fn_vsnprintf_t)kallsyms_lookup_name("vsnprintf");
+#endif
     g_dma330  = (fn_dma330_t)kallsyms_lookup_name("dma330_mem_transfer_async");
     g_copy_from_user = (fn_copy_u_t)kallsyms_lookup_name("arm_copy_from_user");
     if (!g_copy_from_user) g_copy_from_user = (fn_copy_u_t)kallsyms_lookup_name("__copy_from_user");
@@ -1098,6 +1269,7 @@ long zvc_de24_dispatch(unsigned int fd, const void *buf, unsigned long count)
             if (g_in_ws) return -16;
             g_in_ws = 1u;
             long sr = de24_arm_locked();
+            DE24_LOG("zvc_de24: ARM rc=%ld mode=%u cont=%u\n", sr, g_blend_mode, g_continuous);
             g_in_ws = 0u;
             return sr;
         case DE24_CMD_CANCEL:
