@@ -4,6 +4,9 @@
 #include "lcd_cal.h"
 #include "flight_diag.h"
 #include "menu_touch_loader.h"
+#include "focus_bracket.h"
+#include "osd_hud.h"
+#include "lut_exif.h"
 #include "../lut_view/zvc_lang.h"
 #include "../fl4_kmod/de24_abi.h"
 
@@ -607,7 +610,8 @@ static MenuNode shortcut_items[2], shortcut_marker, *shortcut_children[2];
 typedef struct {
     MenuNode row, items[2], marker, *children[2];
 } LcdRadio;
-static LcdRadio lcd_switch, lcd_reset, touch_switch, dexp_cont_switch;
+static LcdRadio lcd_switch, lcd_reset, touch_switch, dexp_cont_switch, fb_ael_switch, fb_ret_switch, exif_switch;
+static MenuNode *page1_rows[5];
 
 /* ---- Hardware Double Exposure (zvc_fl4.ko de24_engine + in-process libmpr.so hook) ---- */
 static u32 de24_hooked;
@@ -747,6 +751,12 @@ static LcdRadio *lcd_radio(const MenuNode *row)
         return &touch_switch;
     if (row == &dexp_cont_switch.row)
         return &dexp_cont_switch;
+    if (row == &fb_ael_switch.row)
+        return &fb_ael_switch;
+    if (row == &fb_ret_switch.row)
+        return &fb_ret_switch;
+    if (row == &exif_switch.row)
+        return &exif_switch;
     return row == &lcd_reset.row ? &lcd_reset : 0;
 }
 
@@ -845,7 +855,10 @@ int zvc_sd_enter(u32 menu, u32 leaf, u32 ctx)
         if (radio) {
             u32 state = radio == &lcd_switch ? zvc_lcd_settings()->enabled :
                         radio == &touch_switch ? (u32)zvc_menu_touch_enabled() :
-                        radio == &dexp_cont_switch ? ((de24_state() & DE24_ST_CONT) ? 1u : 0u) : 0;
+                        radio == &dexp_cont_switch ? ((de24_state() & DE24_ST_CONT) ? 1u : 0u) :
+                        radio == &fb_ael_switch ? (zvc_fb_config()->ael_lock ? 1u : 0u) :
+                        radio == &fb_ret_switch ? (zvc_fb_config()->return_origin ? 1u : 0u) :
+                        radio == &exif_switch ? (u32)zvc_lut_exif_enabled() : 0;
             sync_switch_popup(&radio->row, state);
             /* Both firmware versions take a one-based option here. ENTER
              * reads the tab's confirmation index, not the popup highlight. */
@@ -882,7 +895,10 @@ void zvc_sd_draw(u32 popup, u32 label, const u32 *resid)
         int reset = radio == &lcd_reset;
         u32 title = reset ? ZVC_TXT_LCD_RESET :
                     radio == &touch_switch ? ZVC_TXT_MENU_TOUCH :
-                    radio == &dexp_cont_switch ? ZVC_TXT_DEXP_CONT : ZVC_TXT_LCD;
+                    radio == &dexp_cont_switch ? ZVC_TXT_DEXP_CONT :
+                    radio == &fb_ael_switch ? ZVC_TXT_FB_AEL :
+                    radio == &fb_ret_switch ? ZVC_TXT_FB_RETURN :
+                    radio == &exif_switch ? ZVC_TXT_LUT_EXIF : ZVC_TXT_LCD;
         set_text(popup + 0x60D8u, zvc_sd_lang_text(title));
         if (*resid == ZVC_SWITCH_OFF_RESID || *resid == ZVC_SWITCH_ON_RESID) {
             u32 text = *resid == ZVC_SWITCH_ON_RESID ?
@@ -951,12 +967,17 @@ int zvc_sd_confirm(u32 view, MenuNode *row, MenuNode *item)
 
 enum PackPage {
     ROOT, MANAGE, IMPORT, DELETE_LIST, DELETE_CONFIRM, NOTICE, LCD,
-    LCD_PRESETS, LCD_TARGET, LCD_SYNC, ZOOM, ZOOM_PICK, DEXP, DEXP_MODE
+    LCD_PRESETS, LCD_TARGET, LCD_SYNC, ZOOM, ZOOM_PICK,
+    TOOLS, DEXP, DEXP_MODE, FB, FB_MODE_PICK, FB_STEP_PICK, FB_SHOTS_PICK, FB_ORDER_PICK, FB_INTV_PICK, FB_ADV
 };
 enum RowAction {
     PACK, IMPORT_ALL, DELETE, CANCEL, CONFIRM, ACK, LCD_TOGGLE, LCD_EDIT, LCD_OPEN,
     LCD_PICK_PRESET, LCD_APPLY, LCD_EXECUTE, LCD_RESET, MENU_TOUCH, ZOOM_OPEN, ZOOM_SET,
-    DEXP_TOGGLE, DEXP_OPEN_MODE, DEXP_SET_MODE, DEXP_CONT
+    TOOLS_OPEN_DEXP, TOOLS_OPEN_FB,
+    DEXP_TOGGLE, DEXP_OPEN_MODE, DEXP_SET_MODE, DEXP_CONT,
+    FB_TOGGLE, FB_OPEN_MODE, FB_SET_MODE, FB_PICK_RANGE, FB_OPEN_ADV,
+    FB_OPEN_STEP, FB_SET_STEP, FB_OPEN_SHOTS, FB_SET_SHOTS,
+    FB_OPEN_ORDER, FB_SET_ORDER, FB_OPEN_INTV, FB_SET_INTV, FB_AEL, FB_RETURN
 };
 
 typedef struct {
@@ -1145,13 +1166,12 @@ static void reset_pages(int restore_labels)
 
 static void remember_lcd_page(void)
 {
-    if ((browser.frames[0].page != LCD && browser.frames[0].page != ZOOM &&
-         browser.frames[0].page != DEXP) ||
+    enum PackPage p0 = browser.frames[0].page;
+    if ((p0 != LCD && p0 != DEXP && p0 != FB && p0 != ZOOM) ||
         browser.page->children != browser.children)
         return;
     restore_menu = 0;
-    restore_lcd = browser.frames[0].page == DEXP ? 3u :
-                  browser.frames[0].page == ZOOM ? 2u : 1u;
+    restore_lcd = p0 == FB ? 4u : p0 == DEXP ? 3u : p0 == ZOOM ? 2u : 1u;
     restore_cursor = browser.depth == 1 ? browser.page->selected - 1 : browser.frames[0].cursor;
 }
 
@@ -1302,6 +1322,25 @@ static u32 dexp_check_prereq(void)
     return 0;
 }
 
+static u32 fb_check_prereq(void)
+{
+    u32 base = zvc_ui_binding.view_base;
+    if (!base)
+        return 0;
+    if (((int (*)(void))lcd_model_plt(0x18C780u))() != 0)
+        return ZVC_TXT_DEXP_NEED_STILL;
+    if (((int (*)(void))lcd_model_plt(0x1893C0u))() != 0)
+        return ZVC_TXT_DEXP_NEED_STILL;
+    int drv = dexp_model_value(15, 12, 358u);
+    if (drv >= 0 && drv != 0)
+        return ZVC_TXT_DEXP_NEED_SINGLE;
+    if (((int (*)(void))(base + 0x00685597u))() != 0)
+        return ZVC_TXT_DEXP_NEED_NO_INTV;
+    if (((int (*)(void))(base + 0x004421d7u))() > 0)
+        return ZVC_TXT_DEXP_NEED_NO_SMILE;
+    return 0;
+}
+
 static void lcd_observe_view(void)
 {
     zvc_lcd_observe_level(zvc_sd_read_lcd_level());
@@ -1310,6 +1349,10 @@ static void lcd_observe_view(void)
 u32 zvc_sd_set_root(u32 menu, u32 root, u32 ctx)
 {
     zvc_lcd_start_after_ui();
+    if (zvc_ui_binding.libobj_base && zvc_ui_binding.view_base) {
+        zvc_lut_exif_init(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+        zvc_fb_ensure_ev_hook(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+    }
     if (browser.depth && (menu == browser.menu || root == (u32)browser.page->parent->parent)) {
         remember_lcd_page();
         reset_pages(menu == browser.menu);
@@ -1323,13 +1366,24 @@ u32 zvc_sd_set_root(u32 menu, u32 root, u32 ctx)
         if (browser.depth)
             reset_pages(0);
         mounted_tabs = node->children;
-        if (page->children && page->children != mounted_rows &&
+        if (shortcut_vtable[10] && page->children && page->children != mounted_rows &&
             page->children != browser.children &&
             (page->child_count == 3 || page->child_count == 4) &&
             (u32)page->children[1] == zvc_ui_binding.manage_row &&
             (u32)page->children[2] == zvc_ui_binding.sd_row) {
-            mounted_rows = page->children;
-            mounted_row_count = page->child_count;
+            u32 base_n = (u32)page->child_count;
+            for (u32 i = 0; i < base_n; i++)
+                page1_rows[i] = page->children[i];
+            init_switch_popup(&exif_switch.row, page, base_n + 1u,
+                              exif_switch.items, exif_switch.children,
+                              (u32)zvc_lut_exif_enabled());
+            exif_switch.marker = (MenuNode){shortcut_option_vtable, 0, 0, page->props,
+                                            &exif_switch.row, 5, 1, 0, 0, 1};
+            page1_rows[base_n] = &exif_switch.row;
+            page->children = page1_rows;
+            page->child_count = (i32)(base_n + 1u);
+            mounted_rows = page1_rows;
+            mounted_row_count = (i32)(base_n + 1u);
         }
         if (restore_lcd)
             restore_menu = menu;
@@ -1367,10 +1421,26 @@ static const char *heading(enum PackPage page)
     case NOTICE: page = browser.frames[0].page; break;
     default: break;
     }
+    if (page == TOOLS)
+        return zvc_sd_lang_text(ZVC_TXT_TOOLS_PAGE);
     if (page == DEXP)
         return zvc_sd_lang_text(ZVC_TXT_DEXP_PAGE);
     if (page == DEXP_MODE)
         return zvc_sd_lang_text(ZVC_TXT_DEXP_MODE);
+    if (page == FB)
+        return zvc_sd_lang_text(ZVC_TXT_FB_PAGE);
+    if (page == FB_MODE_PICK)
+        return zvc_sd_lang_text(ZVC_TXT_FB_MODE);
+    if (page == FB_STEP_PICK)
+        return zvc_sd_lang_text(ZVC_TXT_FB_STEP);
+    if (page == FB_SHOTS_PICK)
+        return zvc_sd_lang_text(ZVC_TXT_FB_SHOTS);
+    if (page == FB_ORDER_PICK)
+        return zvc_sd_lang_text(ZVC_TXT_FB_ORDER);
+    if (page == FB_INTV_PICK)
+        return zvc_sd_lang_text(ZVC_TXT_FB_INTERVAL);
+    if (page == FB_ADV)
+        return zvc_sd_lang_text(ZVC_TXT_FB_ADV);
     if (page == ZOOM)
         return zvc_sd_lang_text(ZVC_TXT_ZOOM_PAGE);
     if (page == ZOOM_PICK)
@@ -1395,9 +1465,62 @@ static void draw_zoom_label(u32 label, u32 idx)
     set_text(label, zvc_sd_lang_text(tid));
 }
 
+static const char *fb_format_uint(u32 val, char suffix)
+{
+    char digits[10], *p = count_text;
+    u32 n = 0;
+    do {
+        u32 q = val / 10u;
+        digits[n++] = (char)('0' + val - q * 10u);
+        val = q;
+    } while (val);
+    while (n) *p++ = digits[--n];
+    if (suffix) *p++ = suffix;
+    *p = 0;
+    return count_text;
+}
+
+static const char *fb_format_range(const ZvcFbConfig *fc)
+{
+    if (!fc->fd_a || fc->fd_b <= fc->fd_a)
+        return zvc_sd_lang_text(ZVC_TXT_FB_UNSET);
+    char *p = count_text;
+    p = zvc_fb_format_dist(p, fc->fd_a, 0);
+    *p++ = '\xe2'; *p++ = '\x86'; *p++ = '\x92'; /* → */
+    p = zvc_fb_format_dist(p, fc->fd_b, 0);
+    if (fc->mode == ZVC_FB_MODE_AB_STEP) {
+        u32 est = zvc_fb_estimate_ab_shots(fc->fd_a, fc->fd_b, fc->ab_step_width);
+        if (est) {
+            *p++ = ' '; *p++ = '(';
+            *p++ = '\xe2'; *p++ = '\x89'; *p++ = '\x88'; /* ≈ centered in Sony font */
+            char digits[10];
+            u32 n = 0;
+            do { u32 q = est / 10u; digits[n++] = (char)('0' + est - q * 10u); est = q; } while (est);
+            while (n) *p++ = digits[--n];
+            *p++ = ')';
+        }
+    }
+    *p = 0;
+    return count_text;
+}
+
+static u32 fb_mode_text_id(u32 m)
+{
+    return m == ZVC_FB_MODE_AB_STEP ? ZVC_TXT_FB_MODE_AB_STEP :
+           m == ZVC_FB_MODE_AB_FIXED ? ZVC_TXT_FB_MODE_AB_FIXED : ZVC_TXT_FB_MODE_MANUAL;
+}
+
 static const char *row_text(PackRow row, char active[NAME_BYTES + 2])
 {
     (void)active;
+    if (row.action == FB_SET_STEP)
+        return fb_format_uint(row.index, 0);
+    if (row.action == FB_SET_SHOTS)
+        return fb_format_uint(zvc_fb_shots_value(row.index), 0);
+    if (row.action == FB_SET_INTV) {
+        u32 sec = zvc_fb_interval_sec(row.index);
+        return sec ? fb_format_uint(sec, 's') : zvc_sd_lang_text(ZVC_TXT_FB_INTV_MIN);
+    }
     if (row.action == PACK)
         return names[row.index];
     if (row.action == IMPORT_ALL)
@@ -1465,29 +1588,32 @@ void zvc_sd_menu_redraw(u32 menu, u32 flags)
     if (restore_lcd && menu == restore_menu && !tab)
         restore_lcd = restore_menu = 0;
     if (!browser.depth && restore_lcd && menu == restore_menu && tab) {
-        enum PackPage target_page = restore_lcd == 3u ? DEXP : restore_lcd == 2u ? ZOOM : LCD;
+        enum PackPage target_page = restore_lcd == 4u ? FB :
+                                    restore_lcd == 3u ? DEXP :
+                                    restore_lcd == 2u ? ZOOM : LCD;
         restore_lcd = restore_menu = 0;
         enter_pages(0, menu, page, target_page);
         frame()->cursor = restore_cursor;
         prepare_page();
     }
-    /* The top-level pages share a row owner. Expose all four positions
+    /* The top-level pages share a row owner. Expose all five positions
      * only for synchronous native pager layout, never for key navigation. */
-    int top_lcd = browser.depth && menu == browser.menu && frame()->page == LCD;
-    int top_zoom = browser.depth && menu == browser.menu && frame()->page == ZOOM;
+    int top_lcd  = browser.depth && menu == browser.menu && frame()->page == LCD;
     int top_dexp = browser.depth && menu == browser.menu && frame()->page == DEXP;
-    int virtual_quad = single_page && (!browser.depth || top_lcd || top_zoom || top_dexp);
+    int top_fb   = browser.depth && menu == browser.menu && frame()->page == FB;
+    int top_zoom = browser.depth && menu == browser.menu && frame()->page == ZOOM;
+    int virtual_five = single_page && (!browser.depth || top_lcd || top_dexp || top_fb || top_zoom);
     MenuNode **original = 0;
-    static MenuNode *positions[4];
-    if (virtual_quad) {
+    static MenuNode *positions[5];
+    if (virtual_five) {
         original = tab->children;
-        positions[0] = positions[1] = positions[2] = positions[3] = page;
+        positions[0] = positions[1] = positions[2] = positions[3] = positions[4] = page;
         tab->children = positions;
-        tab->child_count = 4;
-        tab->selected = top_zoom ? 4 : top_dexp ? 3 : top_lcd ? 2 : 1;
+        tab->child_count = 5;
+        tab->selected = top_zoom ? 5 : top_fb ? 4 : top_dexp ? 3 : top_lcd ? 2 : 1;
     }
     ((void (*)(u32, u32))zvc_ui_binding.stock_menu_redraw)(menu, flags);
-    if (virtual_quad) {
+    if (virtual_five) {
         tab->selected = 1;
         tab->child_count = 1;
         tab->children = original;
@@ -1496,11 +1622,13 @@ void zvc_sd_menu_redraw(u32 menu, u32 flags)
         char active[NAME_BYTES + 2];
         set_text(menu + MENU_TITLE_LABEL, heading(frame()->page));
         if (frame()->page == LCD)
-            draw_page_indicator(menu, 2, 4);
+            draw_page_indicator(menu, 2, 5);
         else if (frame()->page == DEXP)
-            draw_page_indicator(menu, 3, 4);
+            draw_page_indicator(menu, 3, 5);
+        else if (frame()->page == FB)
+            draw_page_indicator(menu, 4, 5);
         else if (frame()->page == ZOOM)
-            draw_page_indicator(menu, 4, 4);
+            draw_page_indicator(menu, 5, 5);
         else
             draw_page_indicator(menu, frame()->slice + 1, browser.page_count);
         for (u32 i = 0; i < browser.row_count; i++) {
@@ -1518,6 +1646,16 @@ void zvc_sd_menu_redraw(u32 menu, u32 flags)
                 } else if (frame()->page == DEXP_MODE) {
                     u32 cur_m = (de24_state() & DE24_ST_MODE_MASK) >> DE24_ST_MODE_SHIFT;
                     set_text(val_lbl, browser.rows[i].index == cur_m ? "\xe2\x97\x8f" : "");
+                } else if (frame()->page == FB_MODE_PICK) {
+                    set_text(val_lbl, browser.rows[i].index == zvc_fb_config()->mode ? "\xe2\x97\x8f" : "");
+                } else if (frame()->page == FB_STEP_PICK) {
+                    set_text(val_lbl, browser.rows[i].index == zvc_fb_cur_step_width() ? "\xe2\x97\x8f" : "");
+                } else if (frame()->page == FB_SHOTS_PICK) {
+                    set_text(val_lbl, browser.rows[i].index == zvc_fb_cur_shots_idx() ? "\xe2\x97\x8f" : "");
+                } else if (frame()->page == FB_ORDER_PICK) {
+                    set_text(val_lbl, browser.rows[i].index == zvc_fb_config()->order ? "\xe2\x97\x8f" : "");
+                } else if (frame()->page == FB_INTV_PICK) {
+                    set_text(val_lbl, browser.rows[i].index == zvc_fb_config()->interval_idx ? "\xe2\x97\x8f" : "");
                 }
             }
         }
@@ -1534,6 +1672,11 @@ void zvc_sd_menu_redraw(u32 menu, u32 flags)
                             zvc_zoom_lever_get(1));
             draw_zoom_label(menu + MENU_FIRST_BUTTON + 1 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
                             zvc_zoom_lever_get(0));
+        } else if (frame()->page == TOOLS) {
+            set_text(menu + MENU_FIRST_BUTTON + BUTTON_VALUE_LABEL,
+                     (de24_state() & DE24_ST_ARMED) ? zvc_sd_lang_text(ZVC_TXT_LCD_ON) : "");
+            set_text(menu + MENU_FIRST_BUTTON + 1 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
+                     zvc_fb_is_armed() ? zvc_sd_lang_text(ZVC_TXT_LCD_ON) : "");
         } else if (frame()->page == DEXP) {
             u32 st = de24_state();
             u32 cur_m = (st & DE24_ST_MODE_MASK) >> DE24_ST_MODE_SHIFT;
@@ -1542,10 +1685,55 @@ void zvc_sd_menu_redraw(u32 menu, u32 flags)
                      zvc_sd_lang_text(dexp_mode_text_id(cur_m)));
             set_text(menu + MENU_FIRST_BUTTON + 2 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
                      zvc_sd_lang_text((st & DE24_ST_CONT) ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
+        } else if (frame()->page == FB || frame()->page == FB_ADV) {
+            ZvcFbConfig *fc = zvc_fb_config();
+            for (u32 i = 0; i < browser.row_count; i++) {
+                u32 v_lbl = menu + MENU_FIRST_BUTTON + i * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL;
+                switch (browser.rows[i].action) {
+                case FB_OPEN_MODE:
+                    set_text(v_lbl, zvc_sd_lang_text(fb_mode_text_id(fc->mode)));
+                    break;
+                case FB_TOGGLE:
+                    set_text(v_lbl, "");
+                    break;
+                case FB_PICK_RANGE:
+                    set_text(v_lbl, fb_format_range(fc));
+                    break;
+                case FB_OPEN_STEP:
+                    set_text(v_lbl, fb_format_uint(zvc_fb_cur_step_width(), 0));
+                    break;
+                case FB_OPEN_SHOTS:
+                    set_text(v_lbl, fb_format_uint(zvc_fb_shots_value(zvc_fb_cur_shots_idx()), 0));
+                    break;
+                case FB_OPEN_ORDER:
+                    set_text(v_lbl, zvc_sd_lang_text(fc->order ? ZVC_TXT_FB_ORDER_PM : ZVC_TXT_FB_ORDER_PLUS));
+                    break;
+                case FB_OPEN_INTV: {
+                    u32 sec = zvc_fb_interval_sec(fc->interval_idx);
+                    set_text(v_lbl, sec ? fb_format_uint(sec, 's') : zvc_sd_lang_text(ZVC_TXT_FB_INTV_MIN));
+                    break;
+                }
+                case FB_AEL:
+                    set_text(v_lbl, zvc_sd_lang_text(fc->ael_lock ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
+                    break;
+                case FB_RETURN:
+                    set_text(v_lbl, zvc_sd_lang_text(fc->return_origin ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
+                    break;
+                default:
+                    set_text(v_lbl, "");
+                    break;
+                }
+            }
         }
     } else if (is_custom_tab(menu_root(menu), pack_page())) {
         set_text(menu + MENU_TITLE_LABEL, zvc_sd_lang_text(ZVC_TXT_MENU_LUT));
-        draw_page_indicator(menu, 1, 4);
+        draw_page_indicator(menu, 1, 5);
+        if (mounted_rows == page1_rows && mounted_row_count >= 4) {
+            u32 eidx = (u32)(mounted_row_count - 1);
+            set_text(row_label(menu, eidx), zvc_sd_lang_text(ZVC_TXT_LUT_EXIF));
+            set_text(menu + MENU_FIRST_BUTTON + eidx * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
+                     zvc_sd_lang_text(zvc_lut_exif_enabled() ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
+        }
     }
 }
 
@@ -1616,6 +1804,10 @@ static void make_lcd_list(PageFrame *current)
             append_row(ZOOM_SET, i, 0);
         break;
     }
+    case TOOLS:
+        append_row(TOOLS_OPEN_DEXP, 0, ZVC_TXT_DEXP_PAGE);
+        append_row(TOOLS_OPEN_FB, 0, ZVC_TXT_FB_PAGE);
+        break;
     case DEXP: {
         u32 st = de24_state();
         append_row(DEXP_TOGGLE, 0, (st & DE24_ST_ARMED) ? ZVC_TXT_DEXP_CANCEL : ZVC_TXT_DEXP_START);
@@ -1634,6 +1826,60 @@ static void make_lcd_list(PageFrame *current)
         }
         break;
     }
+    case FB: {
+        u32 m = zvc_fb_config()->mode;
+        append_row(FB_OPEN_MODE, 0, ZVC_TXT_FB_MODE);
+        append_row(FB_TOGGLE, 0, zvc_fb_is_armed() ? ZVC_TXT_FB_CANCEL : ZVC_TXT_FB_START);
+        if (m == ZVC_FB_MODE_AB_STEP) {
+            append_row(FB_PICK_RANGE, 0, ZVC_TXT_FB_SET_RANGE);
+            append_row(FB_OPEN_STEP, 0, ZVC_TXT_FB_STEP);
+        } else if (m == ZVC_FB_MODE_AB_FIXED) {
+            append_row(FB_PICK_RANGE, 0, ZVC_TXT_FB_SET_RANGE);
+            append_row(FB_OPEN_SHOTS, 0, ZVC_TXT_FB_SHOTS);
+        } else {
+            append_row(FB_OPEN_STEP, 0, ZVC_TXT_FB_STEP);
+            append_row(FB_OPEN_SHOTS, 0, ZVC_TXT_FB_SHOTS);
+            append_row(FB_OPEN_ORDER, 0, ZVC_TXT_FB_ORDER);
+        }
+        append_row(FB_OPEN_ADV, 0, ZVC_TXT_FB_ADV);
+        break;
+    }
+    case FB_ADV:
+        append_row(FB_AEL, 0, ZVC_TXT_FB_AEL);
+        append_row(FB_OPEN_INTV, 0, ZVC_TXT_FB_INTERVAL);
+        append_row(FB_RETURN, 0, ZVC_TXT_FB_RETURN);
+        break;
+    case FB_MODE_PICK:
+        append_row(FB_SET_MODE, ZVC_FB_MODE_AB_STEP, ZVC_TXT_FB_MODE_AB_STEP);
+        append_row(FB_SET_MODE, ZVC_FB_MODE_AB_FIXED, ZVC_TXT_FB_MODE_AB_FIXED);
+        append_row(FB_SET_MODE, ZVC_FB_MODE_MANUAL, ZVC_TXT_FB_MODE_MANUAL);
+        break;
+    case FB_STEP_PICK: {
+        browser.page_count = (10u + MENU_ROWS - 1u) / MENU_ROWS;
+        if (current->slice >= browser.page_count)
+            current->slice = browser.page_count - 1u;
+        u32 first = current->slice * MENU_ROWS;
+        for (u32 i = first; i < 10u && i < first + MENU_ROWS; ++i)
+            append_row(FB_SET_STEP, i + 1u, 0);
+        break;
+    }
+    case FB_SHOTS_PICK: {
+        browser.page_count = (ZVC_FB_SHOTS_OPT_COUNT + MENU_ROWS - 1u) / MENU_ROWS;
+        if (current->slice >= browser.page_count)
+            current->slice = browser.page_count - 1u;
+        u32 first = current->slice * MENU_ROWS;
+        for (u32 i = first; i < ZVC_FB_SHOTS_OPT_COUNT && i < first + MENU_ROWS; ++i)
+            append_row(FB_SET_SHOTS, i, 0);
+        break;
+    }
+    case FB_ORDER_PICK:
+        append_row(FB_SET_ORDER, 0u, ZVC_TXT_FB_ORDER_PLUS);
+        append_row(FB_SET_ORDER, 1u, ZVC_TXT_FB_ORDER_PM);
+        break;
+    case FB_INTV_PICK:
+        for (u32 i = 0; i < ZVC_FB_INTV_OPT_COUNT; ++i)
+            append_row(FB_SET_INTV, i, 0);
+        break;
     default:
         append_row(CANCEL, 0, ZVC_TXT_CANCEL);
         append_row(LCD_EXECUTE, 0, ZVC_TXT_LCD_CONFIRM);
@@ -1661,13 +1907,18 @@ static void prepare_page(void)
         MenuNode *page = browser.page;
         for (u32 i = 0; i < browser.row_count; i++) {
             enum RowAction action = browser.rows[i].action;
-            if (action == LCD_TOGGLE || action == LCD_RESET || action == MENU_TOUCH || action == DEXP_CONT) {
+            if (action == LCD_TOGGLE || action == LCD_RESET || action == MENU_TOUCH ||
+                action == DEXP_CONT || action == FB_AEL || action == FB_RETURN) {
                 LcdRadio *radio = action == LCD_TOGGLE ? &lcd_switch :
                                   action == MENU_TOUCH ? &touch_switch :
-                                  action == DEXP_CONT ? &dexp_cont_switch : &lcd_reset;
+                                  action == DEXP_CONT ? &dexp_cont_switch :
+                                  action == FB_AEL ? &fb_ael_switch :
+                                  action == FB_RETURN ? &fb_ret_switch : &lcd_reset;
                 u32 init_val = radio == &lcd_switch ? zvc_lcd_settings()->enabled :
                                radio == &touch_switch ? (u32)zvc_menu_touch_enabled() :
-                               radio == &dexp_cont_switch ? ((de24_state() & DE24_ST_CONT) ? 1u : 0u) : 0;
+                               radio == &dexp_cont_switch ? ((de24_state() & DE24_ST_CONT) ? 1u : 0u) :
+                               radio == &fb_ael_switch ? (zvc_fb_config()->ael_lock ? 1u : 0u) :
+                               radio == &fb_ret_switch ? (zvc_fb_config()->return_origin ? 1u : 0u) : 0;
                 init_switch_popup(&radio->row, page, i + 1, radio->items, radio->children, init_val);
                 radio->marker = (MenuNode){shortcut_option_vtable, 0, 0, page->props,
                                            &radio->row, 5, 1, 0, 0, 1};
@@ -1707,13 +1958,25 @@ static void notice(u32 id, u32 count)
 static int lcd_radio_page(const LcdRadio *radio)
 {
     u32 index = radio->row.index - 1;
-    return browser.depth && (frame()->page == LCD || frame()->page == DEXP) &&
+    return browser.depth && (frame()->page == LCD || frame()->page == DEXP || frame()->page == FB || frame()->page == FB_ADV) &&
            browser.page->children == browser.children &&
            index < browser.row_count && browser.children[index] == &radio->row;
 }
 
 static void lcd_radio_confirmed(u32 view, LcdRadio *radio, const MenuNode *item)
 {
+    if (radio == &exif_switch) {
+        if (item == &radio->items[0] || item == &radio->items[1]) {
+            u32 second = item == &radio->items[1];
+            zvc_lut_exif_set_enabled((int)second);
+            sync_switch_popup(&radio->row, second);
+        }
+        ((void (*)(u32))(zvc_ui_binding.view_base + 0x2F43F5u))(view);
+        u32 m = menu_widget(view);
+        if (m)
+            zvc_sd_menu_redraw(m, 1);
+        return;
+    }
     u32 menu = view == browser.view && lcd_radio_page(radio) ? browser.menu : 0;
     int rc = 0;
     if (menu && (item == &radio->items[0] || item == &radio->items[1])) {
@@ -1729,6 +1992,12 @@ static void lcd_radio_confirmed(u32 view, LcdRadio *radio, const MenuNode *item)
                 rc = zvc_menu_touch_set((int)second);
         } else if (radio == &dexp_cont_switch) {
             rc = de24_ctrl(DE24_CMD_SET_CONT, second);
+        } else if (radio == &fb_ael_switch) {
+            zvc_fb_config()->ael_lock = second ? 1u : 0u;
+            zvc_fb_save_cfg();
+        } else if (radio == &fb_ret_switch) {
+            zvc_fb_config()->return_origin = second ? 1u : 0u;
+            zvc_fb_save_cfg();
         } else if (radio == &lcd_reset) {
             if (second) {
                 zvc_lcd_reset(&next);
@@ -1881,6 +2150,12 @@ static void choose_row(u32 index)
         else
             go_back();
         break;
+    case TOOLS_OPEN_DEXP:
+        push_page(DEXP);
+        break;
+    case TOOLS_OPEN_FB:
+        push_page(FB);
+        break;
     case DEXP_OPEN_MODE: {
         u32 cur_m = (de24_state() & DE24_ST_MODE_MASK) >> DE24_ST_MODE_SHIFT;
         u32 pos = 0u;
@@ -1899,7 +2174,64 @@ static void choose_row(u32 index)
             go_back();
         break;
     case DEXP_TOGGLE:
+    case FB_TOGGLE:
         break; /* Handled in zvc_sd_menu_action so START can cleanly exit to LiveView */
+    case FB_OPEN_MODE:
+        push_page(FB_MODE_PICK);
+        frame()->cursor = zvc_fb_config()->mode;
+        break;
+    case FB_SET_MODE:
+        zvc_fb_config()->mode = row.index < ZVC_FB_MODE_COUNT ? row.index : ZVC_FB_MODE_AB_STEP;
+        zvc_fb_save_cfg();
+        go_back();
+        break;
+    case FB_PICK_RANGE:
+        break; /* Handled in zvc_sd_menu_action to exit cleanly into LiveView A/B picker */
+    case FB_OPEN_ADV:
+        push_page(FB_ADV);
+        frame()->cursor = 0u;
+        break;
+    case FB_OPEN_STEP: {
+        u32 sw = zvc_fb_cur_step_width();
+        u32 pos = sw ? sw - 1u : 0u;
+        push_page(FB_STEP_PICK);
+        frame()->slice = pos / MENU_ROWS;
+        frame()->cursor = pos % MENU_ROWS;
+        break;
+    }
+    case FB_SET_STEP:
+        zvc_fb_set_cur_step_width(row.index);
+        go_back();
+        break;
+    case FB_OPEN_SHOTS: {
+        u32 pos = zvc_fb_cur_shots_idx();
+        push_page(FB_SHOTS_PICK);
+        frame()->slice = pos / MENU_ROWS;
+        frame()->cursor = pos % MENU_ROWS;
+        break;
+    }
+    case FB_SET_SHOTS:
+        zvc_fb_set_cur_shots_idx(row.index);
+        go_back();
+        break;
+    case FB_OPEN_ORDER:
+        push_page(FB_ORDER_PICK);
+        frame()->cursor = zvc_fb_config()->order ? 1u : 0u;
+        break;
+    case FB_SET_ORDER:
+        zvc_fb_config()->order = row.index ? 1u : 0u;
+        zvc_fb_save_cfg();
+        go_back();
+        break;
+    case FB_OPEN_INTV:
+        push_page(FB_INTV_PICK);
+        frame()->cursor = zvc_fb_config()->interval_idx;
+        break;
+    case FB_SET_INTV:
+        zvc_fb_config()->interval_idx = row.index;
+        zvc_fb_save_cfg();
+        go_back();
+        break;
     case LCD_APPLY:
     case LCD_EXECUTE: {
         if (row.action == LCD_APPLY)
@@ -1972,7 +2304,7 @@ static void enter_pages(u32 view, u32 menu, MenuNode *page, enum PackPage entry)
     browser.root_count = page->child_count;
     browser.root_cursor = (i32)page->selected;
     zvc_current_pack_label();
-    if (entry != LCD && entry != ZOOM && entry != DEXP)
+    if (entry != LCD && entry != ZOOM && entry != TOOLS)
         size_rows(menu, entry == MANAGE ? 36.0f : 0.0f);
     push_page(entry);
     if (entry == LCD) {
@@ -1981,7 +2313,7 @@ static void enter_pages(u32 view, u32 menu, MenuNode *page, enum PackPage entry)
         zvc_lcd_refresh();
         return;
     }
-    if (entry == ZOOM || entry == DEXP)
+    if (entry == ZOOM || entry == TOOLS)
         return;
     int rc = scan_page(entry);
     if (rc && rc != -2 && rc != -19)
@@ -2065,9 +2397,14 @@ int zvc_sd_menu_action(u32 view, u32 action)
     if (!view)
         return 0;
     zvc_lcd_start_after_ui();
+    if (zvc_ui_binding.libobj_base && zvc_ui_binding.view_base) {
+        zvc_lut_exif_init(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+        zvc_fb_ensure_ev_hook(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+    }
     int flip = action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT;
     if ((action == 2u || action == 3u) && browser.depth &&
-        (frame()->page == LCD || frame()->page == ZOOM || frame()->page == DEXP)) {
+        (frame()->page == LCD || frame()->page == ZOOM || frame()->page == TOOLS ||
+         frame()->page == DEXP || frame()->page == FB)) {
         MenuNode *p = pack_page();
         u32 m = active_menu(view, p);
         if (m && *(u32 *)(m + 0x1F4u) > 1u)
@@ -2103,7 +2440,8 @@ int zvc_sd_menu_action(u32 view, u32 action)
 
     u32 index = page->selected - 1;
     if (action == MENU_ACTION_BACK) {
-        if (browser.depth == 1 && (frame()->page == LCD || frame()->page == ZOOM || frame()->page == DEXP)) {
+        if (browser.depth == 1 && (frame()->page == LCD || frame()->page == DEXP ||
+                                   frame()->page == FB || frame()->page == ZOOM)) {
             remember_lcd_page();
             reset_pages(1);
             return 0; /* Let the camera exit to live view. */
@@ -2129,11 +2467,19 @@ int zvc_sd_menu_action(u32 view, u32 action)
                 lcd_observe_view();
                 zvc_lcd_refresh();
             } else if (current->page == DEXP && action == MENU_ACTION_RIGHT) {
+                current->page = FB;
+                current->slice = 0;
+                current->cursor = 0;
+            } else if (current->page == FB && action == MENU_ACTION_LEFT) {
+                current->page = DEXP;
+                current->slice = 0;
+                current->cursor = 0;
+            } else if (current->page == FB && action == MENU_ACTION_RIGHT) {
                 current->page = ZOOM;
                 current->slice = 0;
                 current->cursor = 0;
             } else if (current->page == ZOOM && action == MENU_ACTION_LEFT) {
-                current->page = DEXP;
+                current->page = FB;
                 current->slice = 0;
                 current->cursor = 0;
             } else if (current->page == ZOOM && action == MENU_ACTION_RIGHT) {
@@ -2160,7 +2506,8 @@ int zvc_sd_menu_action(u32 view, u32 action)
         if (index >= browser.row_count)
             return 0;
         if (browser.rows[index].action == LCD_TOGGLE || browser.rows[index].action == LCD_RESET ||
-            browser.rows[index].action == MENU_TOUCH || browser.rows[index].action == DEXP_CONT) {
+            browser.rows[index].action == MENU_TOUCH || browser.rows[index].action == DEXP_CONT ||
+            browser.rows[index].action == FB_AEL || browser.rows[index].action == FB_RETURN) {
             frame()->cursor = index;
             /* Native Action(1) opens the radio popup and switches the
              * owning ViewSettingMenu to popup input mode on success. */
@@ -2169,18 +2516,73 @@ int zvc_sd_menu_action(u32 view, u32 action)
             frame()->cursor = index;
             if (de24_state() & DE24_ST_ARMED) {
                 de24_ctrl(DE24_CMD_CANCEL, 0);
+                zvc_osd_hud_set_de24_watch(0);
             } else {
                 u32 reason_txt = dexp_check_prereq();
-                if (!reason_txt && de24_ensure_hook() == 0 && de24_ctrl(DE24_CMD_START, 0) == 0) {
-                    remember_lcd_page();
-                    reset_pages(1);
-                    if (zvc_ui_binding.view_base)
-                        ((void (*)(u32, u32))(zvc_ui_binding.view_base + 0x30412Bu))(view, MENU_ACTION_BACK);
-                    return 1;
+                if (!reason_txt) {
+                    zvc_fb_cancel();
+                    if (de24_ensure_hook() == 0 && de24_ctrl(DE24_CMD_START, 0) == 0) {
+                        zvc_osd_hud_install(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+                        zvc_osd_hud_set_de24_watch(1);
+                        zvc_osd_hud_set_liveview(1);
+                        remember_lcd_page();
+                        reset_pages(1);
+                        if (zvc_ui_binding.view_base)
+                            ((void (*)(u32, u32))(zvc_ui_binding.view_base + 0x30412Bu))(view, MENU_ACTION_BACK);
+                        zvc_fb_kick_to_rec(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+                        return 1;
+                    }
                 }
                 dexp_show_caution(view, reason_txt ? reason_txt : ZVC_TXT_DEXP_FAILED);
                 return 1;
             }
+        } else if (browser.rows[index].action == FB_TOGGLE) {
+            frame()->cursor = index;
+            if (zvc_fb_is_armed()) {
+                zvc_fb_cancel();
+            } else {
+                u32 reason_txt = fb_check_prereq();
+                if (!reason_txt && zvc_fb_config()->mode != ZVC_FB_MODE_MANUAL &&
+                    !zvc_fb_has_valid_ab()) {
+                    reason_txt = ZVC_TXT_FB_NEED_RANGE;
+                }
+                if (!reason_txt) {
+                    if (de24_state() & DE24_ST_ARMED) {
+                        de24_ctrl(DE24_CMD_CANCEL, 0);
+                        zvc_osd_hud_set_de24_watch(0);
+                    }
+                    if (de24_ensure_hook() == 0 &&
+                        zvc_fb_start(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base) == 0) {
+                        zvc_osd_hud_set_liveview(1);
+                        remember_lcd_page();
+                        reset_pages(1);
+                        if (zvc_ui_binding.view_base)
+                            ((void (*)(u32, u32))(zvc_ui_binding.view_base + 0x30412Bu))(view, MENU_ACTION_BACK);
+                        zvc_fb_kick_to_rec(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+                        return 1;
+                    }
+                }
+                dexp_show_caution(view, reason_txt ? reason_txt : ZVC_TXT_FB_FAILED);
+                return 1;
+            }
+        } else if (browser.rows[index].action == FB_PICK_RANGE) {
+            frame()->cursor = index;
+            u32 reason_txt = fb_check_prereq();
+            if (!reason_txt) {
+                zvc_fb_cancel();
+                if (de24_ensure_hook() == 0 &&
+                    zvc_fb_start_ab_picker(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base) == 0) {
+                    zvc_osd_hud_set_liveview(1);
+                    remember_lcd_page();
+                    reset_pages(1);
+                    if (zvc_ui_binding.view_base)
+                        ((void (*)(u32, u32))(zvc_ui_binding.view_base + 0x30412Bu))(view, MENU_ACTION_BACK);
+                    zvc_fb_kick_to_rec(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+                    return 1;
+                }
+            }
+            dexp_show_caution(view, reason_txt ? reason_txt : ZVC_TXT_FB_FAILED);
+            return 1;
         } else if (browser.rows[index].action == LCD_EDIT) {
             frame()->cursor = index;
             lcd_observe_view();

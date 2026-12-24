@@ -218,14 +218,14 @@ def main():
         link_flags = ["-flto=1", "-flto-partition=one", "-fno-strict-aliasing",
                       *(f"-Wl,-u,{symbol}" for symbol in roots)]
     preload_so = out / "libzvc_preload.so"
-    run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-mfpu=vfpv3", "-mfloat-abi=softfp",
+    run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp",
          "-fPIC", "-fvisibility=hidden", "-Os", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-nostdlib", "-shared", "-Wl,-z,text",
          "-Wl,-init,zvc_preload_init", "-Wl,-soname,libzvc_preload.so",
          "-Wl,--build-id=none", "-DZVC_SHARED_CRC", *diagnostic_flags, *link_flags,
          HERE / "libzvc_preload.c", HERE / "sd_update.c", HERE / "pack_store.c",
          HERE / "lcd_cal.c", HERE / "lcd_cal_store.c", HERE / "lcd_cal_runtime.c",
-         HERE / "menu_touch_loader.c",
+         HERE / "menu_touch_loader.c", HERE / "focus_bracket.c", HERE / "osd_hud.c", HERE / "lut_exif.c",
          BASE / "lut_view/lut_view.c",
          BASE / "lut_view/lcd_ui_loader.c", "-o", preload_so])
 

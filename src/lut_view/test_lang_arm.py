@@ -42,7 +42,7 @@ int test_main(void)
     static const struct { u32 id; const char *text[3]; } packs[] = {
         {ZVC_TXT_MENU_MANAGE, {"管理机内滤镜包", "管理機內濾鏡包", "Manage LUT Packs"}},
         {ZVC_TXT_IMPORT_ALL, {"全部导入 (%u个)", "全部匯入 (%u個)", "Import All (%u)"}},
-        {ZVC_TXT_DELETE_PACK, {"删除机内滤镜包...", "刪除機內濾鏡包...", "Delete LUT Pack..."}},
+        {ZVC_TXT_DELETE_PACK, {"删除机内滤镜包", "刪除機內濾鏡包", "Delete LUT Pack"}},
         {ZVC_TXT_CANCEL, {"取消", "取消", "Cancel"}},
         {ZVC_TXT_CONFIRM_DELETE, {"确认删除", "確認刪除", "Confirm Delete"}},
         {ZVC_TXT_STORAGE_FULL, {"机内已满18个包，请先删除旧包",
@@ -60,6 +60,9 @@ int test_main(void)
         {ZVC_TXT_LCD_GAMMA, {"伽马", "伽瑪", "Gamma"}},
         {ZVC_TXT_NO_BUNDLE, {"未找到可导入的 24 项滤镜包",
                              "未找到可匯入的 24 項濾鏡包", "No 24-coef bundle found"}},
+        {ZVC_TXT_DEXP_PAGE, {"双重曝光", "雙重曝光", "Double Exposure"}},
+        {ZVC_TXT_FB_PAGE, {"对焦包围", "對焦包圍", "Focus Bracket"}},
+        {ZVC_TXT_LUT_EXIF, {"LUT 写入照片 EXIF", "LUT 寫入相片 EXIF", "Record LUT in EXIF"}},
     };
     for (unsigned int i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
         test_mode = expected[i].mode;

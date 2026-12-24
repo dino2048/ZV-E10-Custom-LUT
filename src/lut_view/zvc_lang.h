@@ -66,6 +66,30 @@ enum {
     ZVC_TXT_DEXP_NEED_SINGLE,
     ZVC_TXT_DEXP_NEED_NO_INTV,
     ZVC_TXT_DEXP_NEED_NO_SMILE,
+    ZVC_TXT_TOOLS_PAGE,
+    ZVC_TXT_FB_PAGE,
+    ZVC_TXT_FB_START,
+    ZVC_TXT_FB_CANCEL,
+    ZVC_TXT_FB_STEP,
+    ZVC_TXT_FB_SHOTS,
+    ZVC_TXT_FB_ORDER,
+    ZVC_TXT_FB_ORDER_PLUS,
+    ZVC_TXT_FB_ORDER_PM,
+    ZVC_TXT_FB_INTERVAL,
+    ZVC_TXT_FB_INTV_MIN,
+    ZVC_TXT_FB_AEL,
+    ZVC_TXT_FB_MODE,
+    ZVC_TXT_FB_MODE_AB_STEP,
+    ZVC_TXT_FB_MODE_AB_FIXED,
+    ZVC_TXT_FB_MODE_MANUAL,
+    ZVC_TXT_FB_SET_RANGE,
+    ZVC_TXT_FB_UNSET,
+    ZVC_TXT_FB_NEED_RANGE,
+    ZVC_TXT_FB_ADV,
+    ZVC_TXT_FB_RETURN,
+    ZVC_TXT_FB_FAILED,
+    ZVC_TXT_FB_NEED_AF_LENS,
+    ZVC_TXT_LUT_EXIF,
     ZVC_TXT_COUNT
 };
 
@@ -148,7 +172,31 @@ enum {
     X(DEXP_NEED_JPEG, "文件格式不兼容\n请将文件格式设为仅 JPEG", "檔案格式不相容\n請將檔案格式設為僅 JPEG", "Incompatible File Format.\nSet File Format to JPEG only.") \
     X(DEXP_NEED_SINGLE, "拍摄模式不兼容\n请将拍摄模式设为单张拍摄", "拍攝模式不相容\n請將拍攝模式設為單張拍攝", "Incompatible Drive Mode.\nSet Drive Mode to Single.") \
     X(DEXP_NEED_NO_INTV, "间隔拍摄进行中\n请先停止间隔拍摄", "間隔拍攝進行中\n請先停止間隔拍攝", "Interval Shoot active.\nStop Interval Shoot first.") \
-    X(DEXP_NEED_NO_SMILE, "微笑快门已开启\n请先关闭微笑快门", "微笑快門已開啟\n請先關閉微笑快門", "Smile Shutter is On.\nTurn off Smile Shutter first.")
+    X(DEXP_NEED_NO_SMILE, "微笑快门已开启\n请先关闭微笑快门", "微笑快門已開啟\n請先關閉微笑快門", "Smile Shutter is On.\nTurn off Smile Shutter first.") \
+    X(TOOLS_PAGE, "拍摄工具", "拍攝工具", "Shooting Tools") \
+    X(FB_PAGE, "对焦包围", "對焦包圍", "Focus Bracket") \
+    X(FB_START, "开始对焦包围", "開始對焦包圍", "Start Focus Bracket") \
+    X(FB_CANCEL, "取消对焦包围", "取消對焦包圍", "Cancel Focus Bracket") \
+    X(FB_STEP, "步进宽度", "步進寬度", "Step Width") \
+    X(FB_SHOTS, "拍摄张数", "拍攝張數", "Number of Shots") \
+    X(FB_ORDER, "包围顺序", "包圍順序", "Bracket Order") \
+    X(FB_ORDER_PLUS, "0 → +", "0 → +", "0 -> +") \
+    X(FB_ORDER_PM, "0 → - → +", "0 → - → +", "0 -> - -> +") \
+    X(FB_INTERVAL, "拍摄间隔", "拍攝間隔", "Shot Interval") \
+    X(FB_INTV_MIN, "最短", "最短", "Shortest") \
+    X(FB_AEL, "曝光锁定", "曝光鎖定", "Exposure Lock") \
+    X(FB_MODE, "包围模式", "包圍模式", "Bracket Mode") \
+    X(FB_MODE_AB_STEP, "A→B 区间 (按步长)", "A→B 區間 (按步長)", "A->B Range (Step)") \
+    X(FB_MODE_AB_FIXED, "A→B 区间 (按张数)", "A→B 區間 (按張數)", "A->B Range (Shots)") \
+    X(FB_MODE_MANUAL, "标准包围 (拍至 ∞)", "標準包圍 (拍至 ∞)", "Standard (to Inf)") \
+    X(FB_SET_RANGE, "设定对焦区间", "設定對焦區間", "Set Focus Range") \
+    X(FB_UNSET, "未设定", "未設定", "Not Set") \
+    X(FB_NEED_RANGE, "未设定对焦区间\n请先执行「设定对焦区间」", "未設定對焦區間\n請先執行「設定對焦區間」", "Focus range not set.\nRun Set Focus Range first.") \
+    X(FB_ADV, "高级设置", "進階設定", "Advanced") \
+    X(FB_RETURN, "拍完复位焦点", "拍完復位焦點", "Reset Focus After") \
+    X(FB_FAILED, "暂无法启动对焦包围", "暫無法啟動對焦包圍", "Focus Bracket unavailable") \
+    X(FB_NEED_AF_LENS, "当前镜头不支持\n请安装自动对焦电子镜头", "目前鏡頭不支援\n請安裝自動對焦電子鏡頭", "Lens unsupported.\nAttach an electronic AF lens.") \
+    X(LUT_EXIF, "LUT 写入照片 EXIF", "LUT 寫入相片 EXIF", "Record LUT in EXIF")
 
 static inline const char *zvc_lang_pick(int mode, const char *zh_cn,
                                         const char *zh_tw, const char *en)

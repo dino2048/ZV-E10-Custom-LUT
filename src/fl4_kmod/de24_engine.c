@@ -71,7 +71,6 @@ typedef void  (*fn_gettimeofday_t)(De24Timeval *tv);
 typedef void *(*fn_filp_open_t)(const char *path, int flags, int mode);
 typedef int   (*fn_filp_close_t)(void *filp, void *id);
 typedef long  (*fn_vfs_write_t)(void *filp, const char *buf, unsigned long count, long long *pos);
-typedef int   (*fn_vfs_fsync_t)(void *filp, int datasync);
 typedef int   (*fn_vsnprintf_t)(char *buf, unsigned long size, const char *fmt, __builtin_va_list args);
 #endif
 typedef unsigned long (*fn_copy_u_t)(void *to, const void *from, unsigned long n);
@@ -123,7 +122,6 @@ static fn_gettimeofday_t g_gettimeofday;
 static fn_filp_open_t    g_filp_open;
 static fn_filp_close_t   g_filp_close;
 static fn_vfs_write_t    g_vfs_write;
-static fn_vfs_fsync_t    g_vfs_fsync;
 static fn_vsnprintf_t    g_vsnprintf;
 static char              g_log_line[256];
 static uint32_t de_now_ms(void) {
@@ -153,7 +151,6 @@ static void de24_log_fmt(const char *fmt, ...) {
             long long pos = 0;
             g_vfs_write(f, g_log_line, (unsigned long)n, &pos);
             *limit = old_limit;
-            if (g_vfs_fsync) g_vfs_fsync(f, 0);
             g_filp_close(f, (void *)0);
         }
     }
@@ -203,13 +200,35 @@ static volatile uint32_t g_lv_settle;
 static volatile uint32_t g_lv_last_mem;
 static volatile uint32_t g_lv_hold_frames;
 static volatile uint32_t g_lv_sa_busy;
+static uint16_t g_lv_w = (uint16_t)LV_W;
+static uint16_t g_lv_h = (uint16_t)LV_H;
+static uint16_t g_lv_sa6_h = (uint16_t)LV_SA6_H;
+
+static void de24_select_lv_dims(uint32_t w, uint32_t h)
+{
+    uint32_t w100 = w * 100u;
+    if (w100 > h * 165u) {
+        /* 16:9 */
+        g_lv_w = 640u; g_lv_h = 360u; g_lv_sa6_h = 368u;
+    } else if (w100 >= h * 140u) {
+        /* 3:2 (default) */
+        g_lv_w = 640u; g_lv_h = 428u; g_lv_sa6_h = 432u;
+    } else if (w100 >= h * 118u) {
+        /* 4:3 */
+        g_lv_w = 576u; g_lv_h = 432u; g_lv_sa6_h = 432u;
+    } else {
+        /* 1:1 */
+        g_lv_w = 432u; g_lv_h = 432u; g_lv_sa6_h = 432u;
+    }
+}
 #ifdef ZVC_DE24_LOG
 static volatile uint32_t g_lv_cnt_ok, g_lv_cnt_hold, g_lv_cnt_rc_fail, g_lv_cnt_sa_fail, g_lv_cnt_pass;
-static volatile uint32_t g_lv_pass_pa, g_lv_pass_wh, g_lv_pass_ycc, g_lv_pass_flag;
+static volatile uint32_t g_lv_pass_pa, g_lv_pass_wh, g_lv_pass_dwh, g_lv_pass_ycc, g_lv_pass_flag, g_lv_last_rrc;
 static void de24_log_lv_summary(const char *tag) {
-    DE24_LOG("zvc_de24: LV(%s) ok=%u hold=%u rcf=%u saf=%u pass=%u last(pa=%08x wh=%ux%u ycc=%u flg=%u)\n",
-             tag, g_lv_cnt_ok, g_lv_cnt_hold, g_lv_cnt_rc_fail, g_lv_cnt_sa_fail, g_lv_cnt_pass,
-             g_lv_pass_pa, g_lv_pass_wh >> 16, g_lv_pass_wh & 0xffffu, g_lv_pass_ycc, g_lv_pass_flag);
+    DE24_LOG("zvc_de24: LV(%s) lv=%ux%u ok=%u hold=%u rcf=%u(rrc=%08x) saf=%u pass=%u last(pa=%08x wh=%ux%u dwh=%ux%u ycc=%u flg=%u)\n",
+             tag, g_lv_w, g_lv_h, g_lv_cnt_ok, g_lv_cnt_hold, g_lv_cnt_rc_fail, g_lv_last_rrc, g_lv_cnt_sa_fail, g_lv_cnt_pass,
+             g_lv_pass_pa, g_lv_pass_wh >> 16, g_lv_pass_wh & 0xffffu,
+             g_lv_pass_dwh >> 16, g_lv_pass_dwh & 0xffffu, g_lv_pass_ycc, g_lv_pass_flag);
 }
 #endif
 
@@ -439,7 +458,7 @@ static void rtos_jpeg_worker(void) {
         uint16_t sw = (uint16_t)(g_w_uid >> 16);
         uint16_t sh = (uint16_t)(g_w_uid & 0xffffu);
         g_w_rc1 = lv_rc_scale_ex_rtos(g_pa_lv2, (uint32_t)sw * (uint32_t)sh * 2u,
-                                      sw, sh, sw, sh, 0u, g_pa_lv, (uint16_t)LV_W, (uint16_t)LV_H);
+                                      sw, sh, sw, sh, 0u, g_pa_lv, g_lv_w, g_lv_h);
         rtos_dmm_free_one(&g_h_lv2);
         g_pa_lv2 = 0u; g_sz_lv2 = 0u;
     } else if (g_w_op == 8u) {
@@ -712,11 +731,11 @@ static int lv_sa6_blend_rtos(uint32_t live_pa, uint32_t snap_pa, uint32_t out_pa
     sp->blend_mode       = mode;
     sp->weight_mean_flag = 1u;
     sp->weight_mean_val  = 127u;
-    sp->width            = LV_SA6_W;
-    sp->height           = LV_SA6_H;
-    sp->input0_stride_px = LV_SA6_W;
-    sp->input1_stride_px = LV_SA6_W;
-    sp->output_stride_px = LV_SA6_W;
+    sp->width            = g_lv_w;
+    sp->height           = g_lv_sa6_h;
+    sp->input0_stride_px = g_lv_w;
+    sp->input1_stride_px = g_lv_w;
+    sp->output_stride_px = g_lv_w;
     sp->sfr_mode         = 0u;
 
     const int sa_core = 3;
@@ -763,13 +782,27 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
         int is_sram = (pa >= 0xfe000000u && pa < 0xff000000u);
         uint32_t mem_t = is_sram ? 1u : (is_ddr ? 2u : 0u);
 
+        int valid_wh = (buf_w >= 512u && buf_w <= 1280u && (buf_w & 15u) == 0u &&
+                        buf_h >= 360u && buf_h <= 960u);
+#ifdef ZVC_DE24_LOG
+        if (dev_id == 1u && flag == 0u && g_lv_active && !valid_wh) {
+            g_lv_cnt_pass++;
+            g_lv_pass_pa   = pa;
+            g_lv_pass_wh   = ((uint32_t)buf_w << 16) | buf_h;
+            g_lv_pass_dwh  = ((uint32_t)disp_w << 16) | disp_h;
+            g_lv_pass_ycc  = ycc;
+            g_lv_pass_flag = flag;
+        }
+#endif
         if ((dev_id == 0u || dev_id == 1u) && flag == 0u && ycc == 1u &&
-            (is_ddr || is_sram) && buf_w == 1152u && buf_h == 684u) {
+            (is_ddr || is_sram) && valid_wh) {
+            uint16_t in_vw = (disp_w >= 320u && disp_w <= buf_w) ? disp_w : buf_w;
+            uint16_t in_vh = (disp_h >= 240u && disp_h <= buf_h) ? disp_h : buf_h;
             uint32_t src_sz = is_sram ? 0x0010a400u : 0x0012c000u;
             if (g_lv_want_snap && dev_id == 1u) {
                 g_lv_sa_busy = 1u;
-                uint32_t rrc = lv_rc_scale_ex_rtos(pa, src_sz, 1152u, 684u, 1024u, 684u, 1u,
-                                                   g_pa_lv, (uint16_t)LV_W, (uint16_t)LV_H);
+                uint32_t rrc = lv_rc_scale_ex_rtos(pa, src_sz, buf_w, buf_h, in_vw, in_vh, 1u,
+                                                   g_pa_lv, g_lv_w, g_lv_h);
                 g_lv_want_snap = 0u;
                 if (rrc == 0u) g_lv_active = 1u;
                 g_lv_sa_busy = 0u;
@@ -802,8 +835,8 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
                         g_lv_sa_busy = 1u;
                         g_lv_buf_idx = (g_lv_buf_idx + 1u) & 3u;
                         uint32_t out_pa = g_pa_lv + (1u + g_lv_buf_idx) * LV_RING_STRIDE;
-                        uint32_t rrc = lv_rc_scale_ex_rtos(pa, src_sz, 1152u, 684u, 1024u, 684u, 1u,
-                                                           out_pa, (uint16_t)LV_W, (uint16_t)LV_H);
+                        uint32_t rrc = lv_rc_scale_ex_rtos(pa, src_sz, buf_w, buf_h, in_vw, in_vh, 1u,
+                                                           out_pa, g_lv_w, g_lv_h);
                         if (rrc == 0u) {
                             if (lv_sa6_blend_rtos(out_pa, g_pa_lv, out_pa) == 0) {
                                 g_lv_cur_out_pa = out_pa;
@@ -817,7 +850,7 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
 #endif
                         }
 #ifdef ZVC_DE24_LOG
-                        else { g_lv_cnt_rc_fail++; }
+                        else { g_lv_cnt_rc_fail++; g_lv_last_rrc = rrc; g_lv_pass_wh = ((uint32_t)buf_w << 16) | buf_h; g_lv_pass_dwh = ((uint32_t)disp_w << 16) | disp_h; }
 #endif
                         g_lv_sa_busy = 0u;
                     }
@@ -826,10 +859,10 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
                     uint32_t s04 = *(uint32_t *)(b + 0x04u);
                     uint32_t s0c = *(uint32_t *)(b + 0x0cu);
                     *(uint32_t *)(b + 0x00u) = g_lv_cur_out_pa;
-                    *(uint16_t *)(b + 0x04u) = (uint16_t)LV_W;
-                    *(uint16_t *)(b + 0x06u) = (uint16_t)LV_H;
-                    *(uint16_t *)(b + 0x0cu) = (uint16_t)LV_W;
-                    *(uint16_t *)(b + 0x0eu) = (uint16_t)LV_H;
+                    *(uint16_t *)(b + 0x04u) = g_lv_w;
+                    *(uint16_t *)(b + 0x06u) = g_lv_h;
+                    *(uint16_t *)(b + 0x0cu) = g_lv_w;
+                    *(uint16_t *)(b + 0x0eu) = g_lv_h;
                     *(uint32_t *)(b + 0x20u) = 0u;
                     uint32_t rc = g_vph_orig_upd(self, p90, flag);
                     *(uint32_t *)(b + 0x00u) = pa;
@@ -842,23 +875,22 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
         } else if (dev_id == 1u && flag == 0u && ycc == 1u && (is_ddr || is_sram) &&
                    g_lv_active && !g_lv_wait_sram && g_lv_settle == 0u &&
                    g_lv_ok_frame && g_lv_cur_out_pa != 0u) {
-            /* Safe hold on transient non-684 height frames (e.g. 1152x570 in AF-C):
-             * never feed non-16-aligned 570 to rcrt_Resize, and never flash raw live view! */
             g_lv_last_mem = mem_t;
 #ifdef ZVC_DE24_LOG
             g_lv_cnt_pass++;
             g_lv_pass_pa   = pa;
             g_lv_pass_wh   = ((uint32_t)buf_w << 16) | buf_h;
+            g_lv_pass_dwh  = ((uint32_t)disp_w << 16) | disp_h;
             g_lv_pass_ycc  = ycc;
             g_lv_pass_flag = flag;
 #endif
             uint32_t s04 = *(uint32_t *)(b + 0x04u);
             uint32_t s0c = *(uint32_t *)(b + 0x0cu);
             *(uint32_t *)(b + 0x00u) = g_lv_cur_out_pa;
-            *(uint16_t *)(b + 0x04u) = (uint16_t)LV_W;
-            *(uint16_t *)(b + 0x06u) = (uint16_t)LV_H;
-            *(uint16_t *)(b + 0x0cu) = (uint16_t)LV_W;
-            *(uint16_t *)(b + 0x0eu) = (uint16_t)LV_H;
+            *(uint16_t *)(b + 0x04u) = g_lv_w;
+            *(uint16_t *)(b + 0x06u) = g_lv_h;
+            *(uint16_t *)(b + 0x0cu) = g_lv_w;
+            *(uint16_t *)(b + 0x0eu) = g_lv_h;
             *(uint32_t *)(b + 0x20u) = 0u;
             uint32_t rc = g_vph_orig_upd(self, p90, flag);
             *(uint32_t *)(b + 0x00u) = pa;
@@ -968,6 +1000,7 @@ static long handle_write_still(void *info_user)
         if (!has_soi) { g_s1_main_buf[0] = 0xffu; g_s1_main_buf[1] = 0xd8u; g_s1_main_len = main_sz + 2u; }
         else { g_s1_main_buf[0] = 0u; g_s1_main_buf[1] = 0u; g_s1_main_len = main_sz; }
         g_s1_main_w = w; g_s1_main_h = h;
+        de24_select_lv_dims(w, h);
         g_s1_scrn_len = 0u;
         if (scrn_ptr && scrn_sz > 256u && scrn_sz + 2u <= S1_SCRN_CAP &&
             read_img_buf(scrn_ptr, scrn_sz, g_s1_scrn_buf + 2u) == 0) {
@@ -1232,7 +1265,6 @@ void zvc_de24_init(void)
     g_filp_open    = (fn_filp_open_t)kallsyms_lookup_name("filp_open");
     g_filp_close   = (fn_filp_close_t)kallsyms_lookup_name("filp_close");
     g_vfs_write    = (fn_vfs_write_t)kallsyms_lookup_name("vfs_write");
-    g_vfs_fsync    = (fn_vfs_fsync_t)kallsyms_lookup_name("vfs_fsync");
     g_vsnprintf    = (fn_vsnprintf_t)kallsyms_lookup_name("vsnprintf");
 #endif
     g_dma330  = (fn_dma330_t)kallsyms_lookup_name("dma330_mem_transfer_async");

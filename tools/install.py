@@ -78,6 +78,34 @@ def active_stored_pack(camera, protected):
     return (path, checksum) if checksum is not None else None
 
 
+def cleanup_binary_backups(camera, current_backup, saved):
+    """Remove obsolete plugin binary backups after verified install, keeping only replaced user LUT bundles."""
+    keep_names = {BUNDLE, "stored-pack.bin"}
+    kept_any = False
+    for path, bak in saved.items():
+        if Path(bak).name in keep_names:
+            kept_any = True
+        else:
+            try:
+                camera.remove(bak)
+            except CameraError:
+                pass
+    try:
+        if not kept_any:
+            camera.shell(f"busybox rmdir {quote(current_backup)} 2>/dev/null || true")
+        # Also reclaim space from accumulated plugin binary backups left by older releases.
+        camera.shell(
+            f"busybox rm -f {DEVICE_DIR}/backup-*/zvc_* {DEVICE_DIR}/backup-*/libzvc_preload.so "
+            f"{DEVICE_DIR}/backup-*/ld.so.preload"
+        )
+        camera.shell(
+            f"busybox rm -f {DEVICE_DIR}/backup-*/style_menu.bin {DEVICE_DIR}/backup-*/lut_view.bin; "
+            f"busybox rmdir {DEVICE_DIR}/backup-* 2>/dev/null || true"
+        )
+    except CameraError:
+        pass
+
+
 def install_locked(camera, payloads, replace_bundle, skip_preload):
     names = (*FILES, *(name for name in OPTIONAL_IMAGES if name in payloads))
     paths = {name: f"{DEVICE_DIR}/{name}" for name in names}
@@ -126,7 +154,6 @@ def install_locked(camera, payloads, replace_bundle, skip_preload):
     stage = f"{DEVICE_DIR}/stage-{tx}"
     preload_stage = f"/etc/.zvc-{tx}"
     camera.shell(f"busybox mkdir {backup} {stage}")
-    print(f"Backup directory: {backup}", flush=True)
     saved = {}
     staged = {}
     for index, (path, data) in enumerate(changed.items()):
@@ -197,6 +224,9 @@ def install_locked(camera, payloads, replace_bundle, skip_preload):
         camera.shell(f"busybox rmdir {stage}")
     except CameraError as exc:
         print(f"Staging cleanup failed: {exc}", file=sys.stderr)
+    cleanup_binary_backups(camera, backup, saved)
+    if any(Path(b).name in (BUNDLE, "stored-pack.bin") for b in saved.values()):
+        print(f"User bundle backup: {backup}", flush=True)
     if was_disabled:
         print("The existing disable flag is still set.")
 

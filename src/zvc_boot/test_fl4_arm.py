@@ -55,6 +55,12 @@ unsigned long kallsyms_lookup_name(const char *name) { return 0; }
 int printk(const char *fmt, ...) { return 0; }
 int stop_machine(int (*fn)(void *), void *arg, const void *cpus) { return 0; }
 void on_each_cpu(void (*fn)(void *), void *info, int wait) {}
+void zvc_de24_init(void) {}
+long zvc_de24_dispatch(unsigned int fd, const void *buf, unsigned long count)
+{
+    (void)fd; (void)buf; (void)count;
+    return -22;
+}
 
 static unsigned long copy(void *dest, const void *src, unsigned long count)
 {
@@ -464,6 +470,8 @@ class KernelReplay:
         return self.u.reg_read(UC_ARM_REG_R0)
 
     def forward(self, call, fd, data, count, extra):
+        if call == 4 and fd in (0x7E60, 0x7E61):
+            return 0
         if call != 4 or fd not in (0x7E59, 0x7E5C, 0x7E5D, 0x7E5E):
             return self.dispatch(call, fd, data, count, extra)
         if fd == 0x7E5C:

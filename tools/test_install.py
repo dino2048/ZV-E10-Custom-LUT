@@ -51,6 +51,17 @@ class MemoryCamera:
         if cmd.startswith("(set -C; : > "):
             assert DISABLED not in self.files
             self.files[DISABLED] = b""
+        if cmd.startswith(f"busybox rm -f {DEVICE_DIR}/backup-*/zvc_"):
+            for k in list(self.files):
+                if k.startswith(f"{DEVICE_DIR}/backup-/") or k.startswith(f"{DEVICE_DIR}/backup-"):
+                    bn = Path(k).name
+                    if bn.startswith("zvc_") or bn in ("libzvc_preload.so", "ld.so.preload"):
+                        self.files.pop(k, None)
+        if cmd.startswith(f"busybox rm -f {DEVICE_DIR}/backup-*/style_menu.bin"):
+            for k in list(self.files):
+                if k.startswith(f"{DEVICE_DIR}/backup-"):
+                    if Path(k).name in ("style_menu.bin", "lut_view.bin"):
+                        self.files.pop(k, None)
         return "yes" if cmd.startswith("if [ -x ") else ""
 
     def digest(self, path):
@@ -169,7 +180,19 @@ class PublicInstallTest(unittest.TestCase):
         self.assertEqual(camera.files[f"{DEVICE_DIR}/zvc.cfg"], old[f"{DEVICE_DIR}/zvc.cfg"])
         self.assertEqual(camera.files[PRELOAD], old[PRELOAD] + PRELOAD_LINE + b"\n")
         self.assertNotIn(DISABLED, camera.files)
-        self.assertTrue(any(path.startswith(f"{DEVICE_DIR}/backup-") for path in camera.files))
+        self.assertFalse(any(path.startswith(f"{DEVICE_DIR}/backup-") for path in camera.files))
+
+    def test_upgrade_cleans_historical_binary_backups_and_keeps_user_bundles(self):
+        camera = MemoryCamera()
+        camera.files[f"{DEVICE_DIR}/backup-old1/libzvc_preload.so"] = b"old so"
+        camera.files[f"{DEVICE_DIR}/backup-old1/zvc_fl4.ko"] = b"old ko"
+        camera.files[f"{DEVICE_DIR}/backup-old2/zvc_boot.elf"] = b"old boot"
+        camera.files[f"{DEVICE_DIR}/backup-old2/style_menu.bin"] = b"old menu"
+        camera.files[f"{DEVICE_DIR}/backup-old3/{BUNDLE}"] = b"old user bundle"
+        camera.files[f"{DEVICE_DIR}/{BUNDLE}"] = camera.bundled[BUNDLE]
+        install(camera, camera.bundled)
+        leftover = [p for p in camera.files if p.startswith(f"{DEVICE_DIR}/backup-")]
+        self.assertEqual(leftover, [f"{DEVICE_DIR}/backup-old3/{BUNDLE}"])
 
     def test_first_install_and_explicit_bundle_replacement(self):
         camera = MemoryCamera()

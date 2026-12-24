@@ -259,7 +259,7 @@ def build(output_dir=OUT, runtime=False, trace=False):
         sources = [HERE / "lcd_icons.c", HERE / "lut_badge.c"]
         if runtime:
             sources.append(HERE / "lcd_icons_runtime.c")
-        run("gcc", "-march=armv7-a", "-mthumb", "-mfpu=vfpv3", "-mfloat-abi=softfp", "-Os", "-fPIC", "-ffreestanding", "-fno-builtin",
+        run("gcc", "-march=armv7-a", "-mthumb", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp", "-Os", "-fPIC", "-ffreestanding", "-fno-builtin",
             "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
             "-fvisibility=hidden", "-Wall", "-Wextra", "-Werror",
             *(["-DZVC_LCD_WRITE_TRACE"] if trace else []), "-nostdlib", "-Wl,--no-undefined", "-Wl,--build-id=none",

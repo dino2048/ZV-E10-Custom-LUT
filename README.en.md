@@ -3,8 +3,8 @@
 <p align="center"><a href="README.md">中文</a> · English</p>
 
 <p align="center">
-  <strong>Native-menu in-camera custom looks for the first-generation Sony ZV-E10 (firmware 2.02 / 2.03)</strong><br>
-  Native 7th menu tab · Hardware 4-pipeline ISP SOOC JPEGs · SD hot-swap · Zero firmware flashing
+  <strong>Native-menu in-camera custom looks & shooting toolkit for Sony ZV-E10 (firmware 2.02 / 2.03)</strong><br>
+  Native 7th menu tab · 4-pipeline ISP SOOC JPEGs · Double Exposure · Focus Bracketing · LCD Calibration & Touch · Reversible
 </p>
 
 <p align="center">
@@ -29,26 +29,17 @@
 
 ## ✨ Key features
 
-A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.02 / 2.03), and the original implementation of the `zvc_fl4` 4-pipeline engine and `ZVLOOK01` / `.zvelook` format.
+A native-menu in-camera look and shooting toolkit for the first-generation ZV-E10 (firmware 2.02 / 2.03):
 
-- **🎛️ Native 7th menu tab · Auto multi-language UI**  
-  Integrates directly into Sony's stock main menu with native UI and dial controls, lightweight and responsive; supports **Simplified Chinese / Traditional Chinese**, and automatically displays **English** on all other camera languages (live-switches without rebooting).
-- **🎨 Hardware 4-pipeline ISP · 24-coeff dynamic chroma · Dynamic badge icons**  
-  Drives the native 3×3 matrix, 24-coefficient dynamic chroma, 96-node Gamma, and 5×9×9 color grid for WYSIWYG live view and SOOC JPEGs; holds 18 looks with 7 saved per-look adjustments and works with Auto HDR still compositing; renders **1:1 stock-proportioned smooth short-code icons** for Custom LUTs (`OFF` for slot 0, 55 preset short codes such as `FL2`/`CC`/`P400`/`800T`, automatic extraction or `LUT` fallback for third-party packs, auto-refreshed on pack switch).
-- **📦 All 11 single-brand preset bundles pre-installed · SD card expansion**  
-  Installation automatically seeds all 11 preset packs (Default 18, Sony 11, Fujifilm Digital 12, Fujifilm Physical Film 12, Kodak 16, Leica 12, Ricoh GR III 7, Nikon 10, Canon 6, Panasonic 6, Hasselblad 2 — 112 looks total) into internal storage for card-free switching. SD card `ZVC/` hot-import remains available for adding your own custom-trained packs (up to 18 packs stored internally, FAT32 / exFAT, [Bundles](looks/README.en.md) · [SD import](docs/sd-update.en.md)).
-- **🖥️ 6-level LCD calibration (display-only)**  
-  Independently implemented hardware 3×3 matrix + 3×33 curve calibration (Q27 fixed-point) affecting **the rear LCD only** (never alters still JPG/RAW or recorded video). Includes **4 practical ZV-E10 presets** (Stock / Clean Neutral / Warm Vivid / Outdoor Contrast), stores independent profiles for all 6 brightness levels (`-2 / -1 / 0 / +1 / +2 / Sunny Weather`), reuses Sony's native transparent View 32 UI with stock-style custom icons, previews backlight live while switching levels, and auto-tracks brightness from boot. Uses the standard 8-parameter (`TMP/TNT/SAT/CON/GAM/R/G/B`) `-30..+30` convention so community-shared calibration settings can be applied directly.
-- **👆 Native menu, Fn & playback full touch**  
-  Adds touch control to Sony's native main menu (tabs 1–7, page dots, native swipe paging across all tabs, row select/enter with physical key sync, popups including custom switches), instant-on-boot Fn 12-tile touch, and **single-finger playback swipe** (automatically skipped while zoomed), with an independent toggle under the 7th tab's `Display & Touch` page.
-- **🎞️ Hardware 24MP Double Exposure (7th tab, Page 3)**  
-  Drives Sony's native SA hardware image-compositing engine directly: after Shot 1, live view displays a real-time translucent ghost overlay for framing; Shot 2 outputs a full **24MP native SOOC JPEG** with hardware-rebuilt playback screenNail and EXIF thumbnail for seamless in-camera playback and 100% zoom. Supports all 7 native Sony blend modes (**Mean / Add / Lighten / Darken / Screen / Multiply / Weighted Mean**), optional continuous shooting, and automatic mode-conflict guards with native Sony caution dialogs.
-- **🎚️ Zoom lever anti-misoperation & custom shortcuts**  
-  Page 4 (`Zoom Lever`) under the 7th tab allows W and T to each be set independently to Stock Zoom, Disabled during shooting (zoom still works automatically in playback), or any of 58 native shortcuts (such as Shoot Mode P/A/S/M, Creative Style / Custom LUT, White Balance, ISO, Silent Shooting, Grid Line, and Focus Magnifier). Leaves your existing custom buttons untouched and automatically matches the camera's menu language.
-- **🛠️ Built-in PC training pipeline**  
-  Fit your own `.cube`, `.dcp`, or 16-bit sRGB TIFF grades into `.zvelook` packs with the bundled 4-pipeline calibration CLI ([Training guide](training/README.en.md)).
-- **🛡️ Zero firmware flashing · Auto-disable · Reversible**  
-  Leaves factory system files untouched and runs in RAM only; verifies and backs up files on install, auto-disables after two incomplete starts (`boot.guard`) to prevent boot loops, and uninstalls cleanly while coexisting with [ZV-E10-Mods](https://github.com/dino2048/ZV-E10-Mods) and [5 GHz Wi-Fi Unlock](https://github.com/dino2048/ZV-E10-5GHz-WiFi-Unlock) ([Recovery](docs/recovery.en.md)).
+- **🎛️ Native 7th menu tab · Multi-language UI**: Integrates directly into Sony's main menu with automatic English / Simplified Chinese / Traditional Chinese UI.
+- **🎨 4-Pipeline hardware LUTs · EXIF tag & playback badge**: WYSIWYG live view and SOOC JPEGs across 18 looks, 7 sliders, and short-code icons; optionally records look info in photo EXIF and shows a compact badge on the Histogram playback screen.
+- **📦 11 preset brand bundles · SD hot-swap**: Pre-installs 11 packs (112 film & digital looks) for card-free switching, plus SD `ZVC/` import (up to 18 internal packs).
+- **🖥️ 6-level LCD calibration**: Display-only color calibration (never alters photos or video) with 4 presets, 6 independent brightness profiles, and live preview.
+- **👆 Menu, Fn & playback touch**: Touch navigation across main-menu tabs 1–7, paging, popups, Fn 12-tile grid, and single-finger playback swipe.
+- **🎞️ 24MP Double Exposure**: Live-view ghost framing across all 4 aspect ratios (`3:2`, `16:9`, `4:3`, `1:1`), 7 blend modes, optional continuous mode, and full-res SOOC JPEG output.
+- **🎯 Focus Bracketing**: Supports `A->B Range (Step)`, `A->B Range (Shots)`, and `Standard (to Inf)` with live-view two-point picking, auto-return to `A`, and one-press shutter execution.
+- **🎚️ Zoom lever guard & custom shortcuts**: Set W and T independently to Stock Zoom, Disabled during shooting (zoom preserved in playback), or 58 native shortcuts.
+- **🛠️ PC training CLI · Reversible & safe**: Fit `.cube` / `.dcp` / TIFF grades into `.zvelook` packs; zero firmware flashing, auto-disable boot guard (`boot.guard`), and clean uninstall.
 
 <details>
 <summary>Show written paths and the nine core components</summary>
@@ -56,10 +47,10 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 | Path / file | Purpose |
 | --- | --- |
 | `/etc/ld.so.preload` | Appends a single startup line while preserving any existing entries |
-| `libzvc_preload.so` | Resident base: starts the loader, hosts LUT/SD/LCD calibration runtime and module loaders |
+| `libzvc_preload.so` | Resident base: starts the loader, hosts LUT/SD/LCD calibration, EXIF writer & playback badge, Focus Bracketing engine, synchronous OSD HUD, and module loaders |
 | `zvc_boot.elf` | Startup loader: verifies payload integrity, then loads the imaging module, custom menu, and dormant gates in RAM |
-| `zvc_fl4.ko` | Imaging module: applies the active look's parameters to live view and still JPEGs, and hosts the 24MP hardware double-exposure engine |
-| `style_menu.bin` | Menu module: adds the seventh main-menu tab (`Custom LUT` + `Display & Touch` + `Double Exposure` + `Zoom Lever`) |
+| `zvc_fl4.ko` | Imaging module: applies the active look's parameters to live view and still JPEGs, and hosts the multi-aspect 24MP hardware double-exposure engine |
+| `style_menu.bin` | Menu module: adds the seventh main-menu tab (`Custom LUT` + `Display & Touch` + `Double Exposure` + `Focus Bracket` + `Zoom Lever`) |
 | `lut_view.bin` | Adjustment UI: provides the look selector, live preview, and seven per-look sliders |
 | `zvc_lcd_ui.bin` | LCD UI module: View 32 2-page 8-axis calibration renderer and live backlight preview |
 | `zvc_lcd_icons.bin` | Icon module: 6-level View 32 calibration icons + 1:1 stock-sized dynamic Custom LUT short-code icons (including `OFF`) |
@@ -70,6 +61,7 @@ A native-menu in-camera look plugin for the first-generation ZV-E10 (firmware 2.
 
 ## 🆕 Recent updates
 
+- **`v0.6.0`**: Added **Focus Bracketing** (7th tab, Page 4, with `A->B Range (Step)`, `A->B Range (Shots)`, and `Standard (to Inf)`, live-view `A->B` picking & auto-return, and exposure lock; `Zoom Lever` moved to Page 5); added **photo EXIF look metadata & Histogram playback short-code badge** (toggleable on Tab 7 Page 1, `.JPG`/`.ARW`); expanded **Double Exposure live-view ghost across all 4 aspect ratios (`3:2`, `16:9`, `4:3`, `1:1`)** with an upper-left status pill ([#20](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/20)); updated `tools/install.py` to automatically clean obsolete binary backups after verified upgrades. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
 - **`v0.5.1`**: Refined **Double Exposure** UX and stability: fixed the native Sony caution dialog showing only a generic disabled message so it now displays the exact blocking reason (Still Photo / JPEG-only / Single Shooting / Interval / Smile Shutter); fixed intermittent brief ghost disappearance in AF-C mode; optimized Shot 2 kernel wait scheduling (`usleep_range` + first-pass Q prediction) while keeping default release builds completely log-free. Note: slight live-view ghost flicker in AF-C mode is normal due to background buffer switching and does not affect the final 24MP output (switching to AF-S / MF reduces flicker noticeably). Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
 - **`v0.5.0`**: Added **24MP Hardware Double Exposure** (7th tab, Page 3 `Double Exposure`; `Zoom Lever` moved to Page 4): drives the camera's native SA hardware compositing engine directly with a real-time live-view ghost after Shot 1, full 24MP native SOOC JPEG output with hardware-rebuilt playback screenNail and EXIF thumbnail (seamless in-camera playback & 100% zoom), all 7 native Sony blend modes (Mean, Add, Lighten, Darken, Screen, Multiply, Weighted Mean), optional continuous shooting, and 6 mode-conflict guards (showing a native Sony caution dialog when blocked). Default release builds remain completely log-free. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
 - **`v0.4.10`**: Fixed flicking a customized zoom lever inside `Menu -> Delete -> Multiple Img.` playback accidentally exiting back to live view; fixed setting one direction to Stock Zoom and the other to a custom shortcut still zooming out in still zoom-bar or Movie / S&Q modes or getting stuck after repeated flicks, now matching native `C1` behavior (flick once to open/switch, flick again to return to live view); fixed booting directly into Movie or S&Q mode requiring a trip into the Settings menu before zoom lever customization activated. Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments).
@@ -122,8 +114,10 @@ The installer scripts handle verification and backups automatically. **If you ar
 - **Seven per-look adjustments**. Use the direction keys to adjust Contrast, Highlights, Shadows, Fade, Saturation, Sharpness, and Strength. Press `OK` to save, **half-press the shutter to save the current preview and exit**, or press `MENU` to cancel. `Off` restores stock sharpness.
 - `Import LUT from SD` can import all packs or import and activate one pack. The camera stores up to 18 packs. Use `Manage LUT Packs` to switch between them or delete one. Adjustments and Strength are saved per look. [Pack management guide](docs/sd-update.en.md)
 - **Menu touch scope (enabled by default)**. Menu touch is ported from the upstream open-source **Prism** project (see [PRISM-LICENSE.txt](src/menu_touch/PRISM-LICENSE.txt)) with ZV-E10 adaptations and stability fixes. It defaults to On after installation (toggleable on page 2 of the seventh tab) and supports **main-menu tabs 1–7, page switching, menu rows, secondary popups, seventh-tab subpages, the Fn 12-tile grid, and playback left/right swipe**. Independent native full-screen subpages launched from the menu (such as Smartphone Connection, Format confirmation, or Version info) safely ignore touch so you can use physical buttons; touch resumes automatically when returning to the main menu.
-- **Double Exposure notes**. Under Page 3 (`Double Exposure`) of the seventh tab, select `Start Double Exposure` to return to live view ready to shoot (automatically disarms after Shot 2 or power-off unless `Continuous` is enabled; zero memory overhead while disarmed). Currently requires **Still Photo mode + JPEG-only + Single Shooting**; Movie/S&Q, Panorama, RAW/RAW+JPEG, Continuous/Bracket/Self-Timer, Interval Shooting, and Smile Shutter display a native Sony caution stating the specific reason and block arming. Shot 2 hardware compositing and thumbnail rebuild take ~3–4 seconds—wait for the card-access LED to turn off before entering playback. Slight live-view ghost flicker in **AF-C (Continuous AF)** mode or at the moment of half-shutter press/release is normal due to background live-view buffer switching and does not affect the final 24MP output (switching to AF-S / MF reduces flicker noticeably).
-- **Zoom lever shortcuts & anti-misoperation**. Under Page 4 (`Zoom Lever`) of the seventh tab, W and T can each be assigned to Stock Zoom, Disabled during shooting, or any of 58 native shortcuts. To prevent accidental triggers while changing settings, custom lever shortcuts are active only in live shooting view and are automatically ignored inside the main menu and Fn menu; during photo playback, the lever automatically resumes stock zoom.
+- **EXIF LUT metadata & Playback badge**. `Record LUT in EXIF` (Tab 7 Page 1, On by default) saves the active look and adjustments into `.JPG` and `.ARW` EXIF metadata; switching single-photo playback (`DISP`) to the **Histogram screen** displays a compact short-code badge in the bottom-right corner.
+- **Double Exposure (Tab 7 Page 3)**. Supports `3:2`, `16:9`, `4:3`, and `1:1` in **Still Photo + JPEG-only + Single Shooting** mode (shows a native caution reason if incompatible). Shot 2 saves in ~3–4 seconds—wait for the card LED to turn off before entering playback; slight ghost flicker in AF-C is normal (switch to AF-S / MF to reduce).
+- **Focus Bracketing (Tab 7 Page 4)**. Requires an electronic AF lens in single still shooting mode (supports JPEG, RAW, and RAW+JPEG). For `A->B` modes, select `Set Focus Range`, focus on the near and far points and press `OK` to lock `A` and `B` (submenus automatically yield `OK`; half-press shutter to resume); once parked at `A` (`READY`), **press the shutter once** to shoot the sequence.
+- **Zoom lever (Tab 7 Page 5)**. Set W and T independently to Stock Zoom, Disabled during shooting, or 58 native shortcuts; active only in live shooting view and automatically restores stock zoom in playback.
 
 ## Look accuracy & technical expectations
 
@@ -196,6 +190,6 @@ Each project above is independently maintained by its respective author.
 | Desktop imaging & matrices | [Jannchie/llr](https://github.com/Jannchie/llr) | A7 IV desktop imaging and hue-sector matrices |
 | Gen-3 menu & ecosystem | [PCIEARIA/A6400-Extra-Menu](https://github.com/PCIEARIA/A6400-Extra-Menu) | A6400 (BIONZ X) native seventh main-menu tab extension and UI injection reference |
 | Native menu & Fn touch | Prism (`MTF2`, license in [PRISM-LICENSE.txt](src/menu_touch/PRISM-LICENSE.txt)) | Upstream ZV-E10 native menu & Fn touch prototype, adapted here for Tab 7, custom popups, and boot preload |
-| Community testing & feedback | [@hlpers9183-bit](https://github.com/hlpers9183-bit) | Hardware calibration of the 5×9×9 `Cb/Cr` nonlinear companding response used for look retraining ([#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)), and Auto HDR reboot report ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)) |
+| Community testing & feedback | [@hlpers9183-bit](https://github.com/hlpers9183-bit) | Hardware calibration of the 5×9×9 `Cb/Cr` nonlinear companding response used for look retraining ([#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)), Auto HDR reboot report ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)), and non-`3:2` Double Exposure live-view ghost report ([#20](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/20)) |
 
 See [LICENSE](LICENSE) and [third-party notices](licenses/). Fitting target sources are listed in the [default bundle catalog](looks/README.en.md).

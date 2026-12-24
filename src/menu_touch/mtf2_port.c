@@ -614,7 +614,7 @@ static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) 
     /* The custom header advertises virtual top-level pages on a single row owner.
      * Navigate through the same key path so the destination rows are built. */
     unsigned vpages = rd32(menu, 0x1e8u);
-    if (tab_sel == 7u && pages == 1u && vpages >= 2u && vpages <= 4u) {
+    if (tab_sel == 7u && pages == 1u && vpages >= 2u && vpages <= MT_MAX_PAGES) {
         unsigned current = rd32(menu, 0x1f4u);
         for (unsigned p = 1; p <= vpages; ++p) {
             if (!is_hit(menu + 0x166b4u + (p - 1) * 0x220u, &pt))

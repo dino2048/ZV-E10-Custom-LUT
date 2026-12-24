@@ -12,6 +12,7 @@
 #define DE24_CMD_CANCEL    2u       /* disarm & free all buffers             */
 #define DE24_CMD_SET_MODE  3u       /* arg = 0..6 (SA6 blend mode)           */
 #define DE24_CMD_SET_CONT  4u       /* arg = 0 (single) / 1 (continuous)     */
+#define DE24_CMD_GET_WS_SEQ 5u      /* returns monotonic WriteStill counter  */
 
 #define DE24_ST_ARMED      (1u << 0)
 #define DE24_ST_SHOT1      (1u << 1)

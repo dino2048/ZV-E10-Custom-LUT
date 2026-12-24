@@ -5,6 +5,9 @@
  */
 #include "lcd_cal.h"
 #include "menu_touch_loader.h"
+#include "focus_bracket.h"
+#include "osd_hud.h"
+#include "lut_exif.h"
 #include "pack_store.h"
 #include "sd_update.h"
 
@@ -158,13 +161,19 @@ static int is_shooting_live_view(uint32_t self)
 __attribute__((visibility("default")))
 void zvc_sd_product_entry(uint32_t self)
 {
-    if (is_shooting_live_view(self)) {
+    int in_lv = is_shooting_live_view(self);
+    zvc_osd_hud_set_liveview(in_lv);
+    if (in_lv) {
 #ifndef ZVC_LCD_READONLY
         zvc_lcd_start_after_ui();
 #endif
 #ifdef ZVC_MENU_TOUCH
         zvc_menu_touch_on_boot();
 #endif
+        if (zvc_ui_binding.libobj_base && zvc_ui_binding.view_base) {
+            zvc_lut_exif_init(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+            zvc_fb_ensure_ev_hook(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+        }
     }
 }
 

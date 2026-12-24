@@ -47,7 +47,7 @@ def build():
         extra = ["-DMT_MAX_TABS=7u"]
         if args.flight_diag:
             extra.append("-DZVC_FLIGHT_DIAG")
-        run("gcc", "-march=armv7-a", "-mthumb", "-mfpu=vfpv3", "-mfloat-abi=softfp",
+        run("gcc", "-march=armv7-a", "-mthumb", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp",
             "-Os", "-fPIC", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
             "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fvisibility=hidden",
             "-nostdlib", "-Wl,-z,noexecstack", "-Wl,--no-undefined", "-Wl,--build-id=none", f"-Wl,-T,{script}",

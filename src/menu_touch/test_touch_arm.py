@@ -368,7 +368,7 @@ class MenuTouchArm(unittest.TestCase):
             self.assertEqual(r.cam.word(r.cam.root + 24), i)
             if i == 7:
                 r.cam.redraw()
-                self.assertEqual(r.cam.page_indicator(), "1/3")
+                self.assertEqual(r.cam.page_indicator(), "1/5")
         self.assertEqual(r.calls, [(1, r.cam.root, i) for i in (2, 3, 4, 5, 6, 7, 1)])
         r.tap(120, 158)
         self.assertEqual(r.calls[-1], (2, r.exposure_page, 2))
@@ -414,9 +414,9 @@ class MenuTouchArm(unittest.TestCase):
         self.assertEqual(c.word(c.root + 8), 7)
         r.tap(570, 28)
         self.assertEqual(c.word(c.root + 24), 7)
-        self.assertEqual(c.page_indicator(), "1/3")
+        self.assertEqual(c.page_indicator(), "1/5")
         c.right()
-        self.assertEqual(c.page_indicator(), "2/3")
+        self.assertEqual(c.page_indicator(), "2/5")
 
     def test_lcd_right_wrap_releases_tab_and_page_selection(self):
         r = self.r
@@ -440,10 +440,9 @@ class MenuTouchArm(unittest.TestCase):
 
         tap_tab(7)
         self.assertEqual(selected(c.root), [7])
-        swipe_right()
-        self.assertEqual(c.page_indicator(), "2/3")
-        swipe_right()
-        self.assertEqual(c.page_indicator(), "3/3")
+        for pg in ("2/5", "3/5", "4/5", "5/5"):
+            swipe_right()
+            self.assertEqual(c.page_indicator(), pg)
         swipe_right()
         self.assertEqual(c.page_indicator(), "1/12")
         self.assertEqual(c.word(c.page + 4), c.root_rows)
@@ -457,12 +456,12 @@ class MenuTouchArm(unittest.TestCase):
             for _ in range(attempts):
                 tap_tab(source)
                 tap_tab(7)
-                self.assertEqual(c.page_indicator(), "1/3")
+                self.assertEqual(c.page_indicator(), "1/5")
                 self.assertEqual(selected(c.root), [7])
         tap_tab(1)
         c.left()
         self.assertEqual(selected(c.root), [7])
-        self.assertEqual(c.page_indicator(), "3/3")
+        self.assertEqual(c.page_indicator(), "5/5")
         swipe_right()
         self.assertEqual(selected(c.root), [1])
         tap_tab(7)
@@ -487,9 +486,8 @@ class MenuTouchArm(unittest.TestCase):
 
         r.u.hook_add(UC_HOOK_CODE, notify, begin=VIEW + 0x2ffd74, end=VIEW + 0x2ffd74)
         r.tap(570, 28)
-        c.right()
-        c.right()
-        c.right()
+        for _ in range(5):
+            c.right()
         r.tap(150, 28)
         r.tap(490, 28)
         self.assertEqual(c.page_indicator(), "1/3")
@@ -501,8 +499,8 @@ class MenuTouchArm(unittest.TestCase):
             c.right()
             c.redraw()
             observed.append((c.word(c.root + 24), c.page_indicator()))
-        self.assertEqual(observed, [(6, "2/3"), (6, "3/3"), (7, "1/3"), (7, "2/3"), (7, "3/3")] +
-                         [(1, f"{i}/12") for i in range(1, 9)])
+        self.assertEqual(observed, [(6, "2/3"), (6, "3/3"), (7, "1/5"), (7, "2/5"), (7, "3/5"), (7, "4/5"), (7, "5/5")] +
+                         [(1, f"{i}/12") for i in range(1, 7)])
         r.tap(570, 28)
         self.assertEqual(c.word(c.root + 24), 7)
 
@@ -812,7 +810,7 @@ class MenuTouchArm(unittest.TestCase):
         r.attach_setting_view()
         r.tap(570, 28)
         c.right()
-        self.assertEqual(c.page_indicator(), "2/3")
+        self.assertEqual(c.page_indicator(), "2/5")
         r.tap(490, 28)
         put32(r.u, c.tab + 24, 2)  # Virtual position left on the single physical page.
         r.tap(570, 28)
@@ -836,7 +834,7 @@ class MenuTouchArm(unittest.TestCase):
         r.tap(120, 215)
         self.assertEqual(c.word(STATE + 40), 0)
         self.assertEqual(c.word(STATE + 24), 3)
-        self.assertEqual(c.word(OBJECT + 0x1ec), 4)
+        self.assertEqual(c.word(OBJECT + 0x1ec), 5)
         for offset, value in ((c.tab + 24, 0), (c.tab + 24, 2), (c.page + 8, 1)):
             put32(r.u, offset, value)  # After header redraw, before release.
             r.tap(120, 215)
@@ -844,7 +842,7 @@ class MenuTouchArm(unittest.TestCase):
             self.assertEqual(c.word(STATE + 24), 4)
             self.assertEqual(c.word(c.tab + 24), 1)
         calls = len(r.calls), len(r.keys)
-        r.tap(120, 320)  # No fifth row on 1/2.
+        r.tap(120, 380)  # No sixth row on 1/5.
         self.assertEqual(c.word(STATE + 40), 199)
         self.assertEqual((len(r.calls), len(r.keys)), calls)
 
@@ -865,10 +863,10 @@ class MenuTouchArm(unittest.TestCase):
                 self.assertFalse(c.full_screen)
                 r.u.mem_write(field, old)
         c.left()
-        self.assertEqual(c.page_indicator(), "3/3")
+        self.assertEqual(c.page_indicator(), "5/5")
         c.right()
         self.assertEqual(c.word(c.page + 4), c.root_rows)
-        self.assertEqual(c.word(c.page + 8), 4)
+        self.assertEqual(c.word(c.page + 8), 5)
         self.assertEqual(c.word(c.root + 24), 1)
 
     def test_left_wrap_builds_five_rows_and_hits_touch_switch(self):
@@ -880,13 +878,12 @@ class MenuTouchArm(unittest.TestCase):
                 r.cam.redraw()
                 self.assertEqual(r.cam.page_indicator(), "1/12")
                 r.u.mem_write(OBJECT + 0x1d8, bytes([focus]))
-                r.cam.left()
-                self.assertEqual(r.cam.page_indicator(), "3/3")
-                r.cam.left()
-                self.assertEqual(r.cam.page_indicator(), "2/3")
+                for pg in ("5/5", "4/5", "3/5", "2/5"):
+                    r.cam.left()
+                    self.assertEqual(r.cam.page_indicator(), pg)
                 self.assertEqual(r.cam.word(r.cam.root + 24), 7)
                 self.assertEqual(r.cam.word(r.cam.tab + 8), 1)
-                self.assertEqual((r.cam.word(OBJECT + 0x1f4), r.cam.word(OBJECT + 0x1e8)), (2, 3))
+                self.assertEqual((r.cam.word(OBJECT + 0x1f4), r.cam.word(OBJECT + 0x1e8)), (2, 5))
                 self.assertEqual(r.cam.labels(), ["屏幕校色", "自定义校色", "应用预设", "重置校色", "菜单触控"])
                 self.assertEqual([r.cam.texts[OBJECT+0x9350+i*0x1118+0xb60]
                                   for i in (1, 2, 3)], [""] * 3)
@@ -897,10 +894,9 @@ class MenuTouchArm(unittest.TestCase):
                 r.tap(110, 440)
                 self.assertEqual(r.cam.word(STATE + 24), 2)
                 self.assertEqual(r.keys[-1][0], 0x15010072)
-                r.cam.right()
-                self.assertEqual(r.cam.page_indicator(), "3/3")
-                r.cam.right()
-                self.assertEqual(r.cam.page_indicator(), "1/12")
+                for pg in ("3/5", "4/5", "5/5", "1/12"):
+                    r.cam.right()
+                    self.assertEqual(r.cam.page_indicator(), pg)
 
     def test_fn_grid_edges_and_cancel(self):
         r = self.r

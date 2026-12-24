@@ -108,6 +108,8 @@ class Camera(Boot):
         self.u.mem_map(VIEW, 0xE00000)
         self.u.mem_write(LCD_MODEL_QUERY, ORIGINAL[0x6C90F2:0x6C90F6])
         self.u.mem_map(LIBOBJ, 0x620000)
+        self.u.mem_map(LIBOBJ + 0x6fb000, 0x1000)
+        self.u.mem_map(LIBOBJ + 0x8a1000, 0x1000)
         # LkmLanguageIF::GetMode stub: movs r0,#7 (Simplified Chinese); bx lr.
         self.u.mem_write(LIBOBJ + 0x15ED0C, struct.pack("<I", 0x47702007))
         for off, size in ((0xA6EA30, 12000), (0x86292C, 8), (0x88D99C, 4), (0x3038EE, 4),
@@ -198,7 +200,7 @@ class Camera(Boot):
         self.page = self.child(self.tab, 0)
         self.root_rows = self.word(self.page + 4)
         self.stock_row = self.child(self.page, 0)
-        assert self.word(self.page + 8) == 4
+        assert self.word(self.page + 8) == 5
         self.manage = self.child(self.page, 1)
         self.row = self.child(self.page, 2)
         self.shortcut_row = self.child(self.page, 3)
@@ -1311,7 +1313,7 @@ class SdUpdateTest(unittest.TestCase):
         cam.menu_key()
         check("2/2", (2, 3))
         cam.menu_key()
-        check("1/3", (3, 2))
+        check("1/5", (3, 2))
 
         cam.enter()
         check("1/2", (3, 2))
@@ -1324,15 +1326,23 @@ class SdUpdateTest(unittest.TestCase):
         cam.menu_key()
         check("1/2", (3, 2))
         cam.menu_key()
-        check("1/3", (3, 2))
+        check("1/5", (3, 2))
         cam.right()
-        check("2/3", (2, 2))
+        check("2/5", (2, 2))
         cam.right()
-        check("3/3", (2, 3))
+        check("3/5", (2, 2))
+        cam.right()
+        check("4/5", (2, 2))
+        cam.right()
+        check("5/5", (2, 3))
         cam.left()
-        check("2/3", (2, 2))
+        check("4/5", (2, 2))
         cam.left()
-        check("1/3", (3, 2))
+        check("3/5", (2, 2))
+        cam.left()
+        check("2/5", (2, 2))
+        cam.left()
+        check("1/5", (3, 2))
 
         for tab in range(1, 7):
             put32(cam.u, cam.root + 0x18, tab)
@@ -1365,7 +1375,7 @@ class SdUpdateTest(unittest.TestCase):
                     self.assertEqual(cam.value(row), "●")
                     cam.menu_key()
                     self.assertEqual(cam.cursor(), 1)
-                    self.assertEqual(cam.page_indicator(), "1/3")
+                    self.assertEqual(cam.page_indicator(), "1/5")
 
     def test_lcd_menu_presets_all_levels_and_reset(self):
         config = "/setting/zvc/lcd_cal.bin"
@@ -1421,7 +1431,7 @@ class SdUpdateTest(unittest.TestCase):
         cam.redraw()
         cam.set_cursor(1)
         cam.right()
-        self.assertEqual(cam.page_indicator(), "2/3")
+        self.assertEqual(cam.page_indicator(), "2/5")
         self.assertEqual(cam.word(cam.tab + 8), 1)
         self.assertEqual(cam.labels(), ["屏幕校色", "自定义校色", "应用预设", "重置校色", "菜单触控"])
         log = "/setting/zvc/lcd_write.log" if write_trace else "/setting/zvc/lcd_diag.log"
@@ -1441,7 +1451,7 @@ class SdUpdateTest(unittest.TestCase):
             cam.draw(0x0204E070)
             self.assertEqual(cam.texts[LABEL], "确认")
             cam.confirm_popup(int(confirm))
-            self.assertEqual(cam.page_indicator(), "2/3")
+            self.assertEqual(cam.page_indicator(), "2/5")
             self.assertEqual(cam.cursor(), 3)
             cam.native_radio = False
 
@@ -1462,7 +1472,7 @@ class SdUpdateTest(unittest.TestCase):
         cam.call(ACTION, SETTING_VIEW, 6)
         self.assertFalse(cam.is_open)
         self.assertEqual(cam.word(SETTING_VIEW + 0x164), 1)
-        self.assertEqual(cam.page_indicator(), "2/3")
+        self.assertEqual(cam.page_indicator(), "2/5")
         self.assertNotIn(config, cam.files)
         self.assertNotIn(log, cam.files)
 
@@ -1472,7 +1482,7 @@ class SdUpdateTest(unittest.TestCase):
         cam.confirm_popup(1)
         self.assertNotEqual(on, off)
         self.assertEqual(cam.texts[value_label], on)
-        self.assertEqual(cam.page_indicator(), "2/3")
+        self.assertEqual(cam.page_indicator(), "2/5")
         if readonly or write_trace:
             self.assertIn(b"enabled/level 00000001", cam.files[log])
             if readonly:
@@ -1570,7 +1580,7 @@ class SdUpdateTest(unittest.TestCase):
         reset_popup(True)
         self.assertEqual(cam.files[config][8:56], bytes(48))
         cam.left()
-        self.assertEqual(cam.page_indicator(), "1/3")
+        self.assertEqual(cam.page_indicator(), "1/5")
         self.assertEqual(cam.cursor(), 1)
         self.assertEqual(cam.word(cam.page + 4), cam.root_rows)
 
@@ -1600,7 +1610,7 @@ class SdUpdateTest(unittest.TestCase):
             put32(cam.u, cam.tab + 24, stale)
             cam.redraw()
             self.assertEqual(cam.word(cam.tab + 24), 1)
-            self.assertEqual(cam.page_indicator(), "1/3")
+            self.assertEqual(cam.page_indicator(), "1/5")
             cam.right()
             cam.set_cursor(4)
             put32(cam.u, cam.tab + 24, stale)
@@ -1621,13 +1631,13 @@ class SdUpdateTest(unittest.TestCase):
         cam.vcall(cam.root, 48, 7)
         cam.redraw()
         self.assertFalse(cam.full_screen)
-        self.assertEqual(cam.page_indicator(), "1/3")
+        self.assertEqual(cam.page_indicator(), "1/5")
 
     def test_lcd_page_resumes_after_menu_and_shutter_exit(self):
         cam = Camera(pack_bundle(self.recipes[:1]), None)
         cam.set_cursor(1)
         cam.right()
-        self.assertEqual(cam.page_indicator(), "2/3")
+        self.assertEqual(cam.page_indicator(), "2/5")
         cam.set_cursor(3)
         cam.menu_key()
         self.assertEqual(cam.events[-1], ("stock-menu",))
@@ -1636,7 +1646,7 @@ class SdUpdateTest(unittest.TestCase):
         self.assertFalse(cam.full_screen)
         cam.reopen_view()
         cam.redraw()
-        self.assertEqual(cam.page_indicator(), "2/3")
+        self.assertEqual(cam.page_indicator(), "2/5")
         self.assertEqual(cam.cursor(), 3)
 
         # S1 exits before any key binds the newly recreated overlay to its view.
@@ -1645,14 +1655,14 @@ class SdUpdateTest(unittest.TestCase):
         self.assertFalse(cam.full_screen)
         cam.reopen_view()
         cam.redraw()
-        self.assertEqual(cam.page_indicator(), "2/3")
+        self.assertEqual(cam.page_indicator(), "2/5")
         self.assertEqual(cam.cursor(), 3)
         cam.left()
-        self.assertEqual(cam.page_indicator(), "1/3")
+        self.assertEqual(cam.page_indicator(), "1/5")
         cam.menu_key()
         cam.reopen_view()
         cam.redraw()
-        self.assertEqual(cam.page_indicator(), "1/3")
+        self.assertEqual(cam.page_indicator(), "1/5")
 
     def test_raw_ok_reproduces_stock_gate_rejection_on_leaf(self):
         first = pack_bundle(self.recipes[:1])
@@ -1859,14 +1869,21 @@ class SdUpdateTest(unittest.TestCase):
     def test_zoom_lever_page3_picker_and_restore(self):
         cam = Camera(pack_bundle(self.recipes[:1]), None)
         cam.redraw()
-        self.assertEqual(cam.page_indicator(), "1/3")
+        self.assertEqual(cam.page_indicator(), "1/5")
+        self.assertEqual(cam.texts[FIRST_LABEL + 4 * LABEL_STRIDE], "LUT 写入照片 EXIF")
         cam.right()
-        self.assertEqual(cam.page_indicator(), "2/3")
+        self.assertEqual(cam.page_indicator(), "2/5")
         cam.right()
-        self.assertEqual(cam.page_indicator(), "3/3")
+        self.assertEqual(cam.page_indicator(), "3/5")
+        self.assertEqual(cam.labels(), ["开始双重曝光", "混合模式", "连续拍摄"])
+        cam.right()
+        self.assertEqual(cam.page_indicator(), "4/5")
+        self.assertEqual(cam.labels(), ["包围模式", "开始对焦包围", "设定对焦区间", "步进宽度", "高级设置"])
+        cam.right()
+        self.assertEqual(cam.page_indicator(), "5/5")
         self.assertEqual(cam.labels(), ["变焦拨杆 W", "变焦拨杆 T"])
-        # Virtual 3/3 page resets cached page index (0x1F4=3 -> 1) before Up/Down so Down never jumps to tab bar.
-        put32(cam.u, OBJECT + 0x1F4, 3)
+        # Virtual 5/5 page resets cached page index (0x1F4=5 -> 1) before Up/Down so Down never jumps to tab bar.
+        put32(cam.u, OBJECT + 0x1F4, 5)
         cam.press(1, 2)
         self.assertEqual(cam.word(OBJECT + 0x1D8), 0)
         self.assertEqual(cam.cursor(), 1)
@@ -1893,20 +1910,24 @@ class SdUpdateTest(unittest.TestCase):
             self.assertEqual(cam.page_indicator(), f"{pg}/10")
         self.assertEqual(len(cam.labels()), 6)
         cam.menu_key()
-        self.assertEqual(cam.page_indicator(), "3/3")
+        self.assertEqual(cam.page_indicator(), "5/5")
         self.assertEqual(row_width(), 390)
-        # Menu exit and reopen remembers Page 3 and cursor 1 (T row).
+        # Menu exit and reopen remembers Page 5 and cursor 1 (T row).
         cam.set_cursor(1)
         cam.menu_key()
         cam.reopen_view()
         cam.redraw()
-        self.assertEqual(cam.page_indicator(), "3/3")
+        self.assertEqual(cam.page_indicator(), "5/5")
         self.assertEqual(cam.cursor(), 1)
-        # Left returns to Page 2, Left again to Page 1.
+        # Left walks back 4/5 -> 3/5 -> 2/5 -> 1/5.
         cam.left()
-        self.assertEqual(cam.page_indicator(), "2/3")
+        self.assertEqual(cam.page_indicator(), "4/5")
         cam.left()
-        self.assertEqual(cam.page_indicator(), "1/3")
+        self.assertEqual(cam.page_indicator(), "3/5")
+        cam.left()
+        self.assertEqual(cam.page_indicator(), "2/5")
+        cam.left()
+        self.assertEqual(cam.page_indicator(), "1/5")
 
 
 if __name__ == "__main__":

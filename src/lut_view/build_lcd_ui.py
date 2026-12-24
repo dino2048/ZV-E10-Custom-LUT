@@ -30,7 +30,7 @@ def build_lcd_ui(output):
             'ASSERT(SIZEOF(.other) == 0, "renderer state must belong to the host")\n',
             encoding="ascii",
         )
-        run("gcc", "-march=armv7-a", "-marm", "-mfpu=vfpv3", "-mfloat-abi=softfp",
+        run("gcc", "-march=armv7-a", "-marm", "-mfpu=vfpv3-d16", "-mfloat-abi=softfp",
             "-Os", "-fPIC", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
             "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fvisibility=hidden",
             "-nostdlib", "-Wl,--no-undefined", "-Wl,--build-id=none", f"-Wl,-T,{linker}",
