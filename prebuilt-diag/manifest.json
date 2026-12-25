@@ -3,11 +3,11 @@
   "files": {
     "zvc_boot.elf": {
       "bytes": 35876,
-      "sha256": "9486f485d04e00f602a4cbf48f57b4dcbfb30973270b6e25c1c433904c73d7e7"
+      "sha256": "2baa7a165f4b7accd1e05a847f8bce6b35e06dc876083c4d762befc048f9c2ba"
     },
     "libzvc_preload.so": {
-      "bytes": 112136,
-      "sha256": "3bd4753a66df8710a971ec535f9e8fc008bae84e047537b9270b04cb5f25af9f"
+      "bytes": 112912,
+      "sha256": "ae978ef03258d1b5e1e76379a7dc54b9db00df77ef8c71d6ba7b9141c602ae4a"
     },
     "zvc_menu_touch.bin": {
       "bytes": 6562,

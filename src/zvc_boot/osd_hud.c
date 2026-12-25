@@ -137,9 +137,12 @@ static int osd_any_overlay_open(uint32_t vb)
         osd_diag_log("osd_ovl", m, g_osd_active, g_osd_de24_watch);
     }
 #endif
-    /* Bit 4 (getWBExistenceStatus +0x591525) is 1 in normal LiveView on ZV-E10;
-     * bits 0,1,2,3,5,6,7,8,9 (Menu/PB/Fn/QNavi/Caution/ShootSet/DedFn/DedQn/Dedicated) are 0. */
-    return (m & 0x3efu) != 0u;
+    /* Bit 4 (getWBExistenceStatus +0x591525) is always 1 in LiveView, and
+     * Bit 6 (getSettingMenuExistenceForCommonShootingSetting +0x591add) can
+     * remain sticky 1 in LiveView after menu/setting transitions (confirmed via
+     * live fb.log: osd_ovl=00000050). Keep bits 0,1,2,3,5,7,8,9 (Menu/PB/Fn/
+     * QNavi/Caution/DedFn/DedQn/Dedicated) plus in_lv foreground view gating. */
+    return (m & 0x3afu) != 0u;
 }
 
 static inline int osd_valid_ptr(uint32_t p)
