@@ -32,6 +32,8 @@
 #define MT_OFFSET_POPUP_PREV  0x00861b4fu /* PAS_MenuListTab::setPopupPrev */
 #define MT_OFFSET_POPUP_NEXT  0x00861b79u /* PAS_MenuListTab::setPopupNext */
 #define MT_OFFSET_REFRESH     0x008629f9u /* PAS_MenuListTab::refresh */
+#define MT_OFFSET_SYNC_CURSOR 0x002f4b5bu /* ViewSettingMenu::syncCursorCache */
+#define MT_OFFSET_UPDATE_PAGE 0x002ffd75u /* ViewSettingMenu::updatePageItems(page, tab) */
 #define MT_OFFSET_VTV_SETTING_MENU 0x00baabb0u /* ViewSettingMenu primary vtable addr pt (viewUnified2.so) */
 #define MT_OFFSET_VTV_SINGLE_PB    0x00ba68a8u /* ViewSinglePb primary vtable addr pt (viewUnified2.so) */
 #define MT_OFFSET_VTV_ZOOM_PB      0x00c18cf0u /* ViewZoomPb primary vtable addr pt (viewUnified2.so) */
@@ -256,6 +258,24 @@ static void record_event(volatile struct mt_full_state *s, uint32_t action, uint
 static void sync_refresh(volatile struct mt_full_state *s, uint32_t menu) {
     void (*refresh)(uint32_t, uint32_t) = (void *)(s->view_base + MT_OFFSET_REFRESH);
     refresh(menu, 0u);
+}
+
+static void sync_page_and_refresh(volatile struct mt_full_state *s, uint32_t owner,
+                                  uint32_t menu, uint32_t root, uint32_t tab, uint32_t page) {
+    /* Refresh live setting values and caution grey-out states for stock tabs
+     * (1..6) via Sony's native page-item updater, then sync ViewSettingMenu's
+     * cached tab/page/row indices before redrawing PAS_MenuListTab. */
+    if (rd32(owner, 0x1b8u) == root) {
+        if (tab >= 1u && tab <= 6u && page >= 1u) {
+            void (*update_page)(uint32_t, uint32_t, uint32_t) =
+                (void *)(s->view_base + MT_OFFSET_UPDATE_PAGE);
+            update_page(owner, page, tab);
+        }
+        void (*sync_cursor)(uint32_t) = (void *)(s->view_base + MT_OFFSET_SYNC_CURSOR);
+        sync_cursor(owner);
+    }
+    void (*refresh)(uint32_t, uint32_t) = (void *)(s->view_base + MT_OFFSET_REFRESH);
+    refresh(menu, 1u);
 }
 
 static void push_async_event(volatile struct mt_full_state *s, uint32_t event_id, uint8_t ev_type) {
@@ -555,7 +575,16 @@ static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) 
             if (is_hit(menu + 0x0b9cu + i * 0x220u, &pt)) {
                 if (i + 1u != tab_sel) {
                     if (set_selected_index(root, i + 1u) == 1) {
-                        sync_refresh(s, menu);
+                        unsigned dest_page = 1u;
+                        uint32_t dest_tab = 0u;
+                        if (indexed_child(root, i + 1u, &dest_tab) == 1 && dest_tab) {
+                            unsigned dest_pages = rd32(dest_tab, 8u);
+                            unsigned saved = 0u;
+                            if (selected_index(dest_tab, &saved) == 1 && saved >= 1u &&
+                                (!dest_pages || saved <= dest_pages))
+                                dest_page = saved;
+                        }
+                        sync_page_and_refresh(s, owner, menu, root, i + 1u, dest_page);
                     } else {
                         s->last_err = 1u;
                     }
@@ -635,7 +664,7 @@ static void handle_menu_touch(volatile struct mt_full_state *s, uint32_t mouse) 
         if (is_hit(menu + 0x166b4u + p * 0x220u, &pt)) {
             if (p + 1u != page_sel) {
                 if (set_selected_index(tab_node, p + 1u) == 1) {
-                    sync_refresh(s, menu);
+                    sync_page_and_refresh(s, owner, menu, root, tab_sel, p + 1u);
                 } else {
                     s->last_err = 2u;
                 }

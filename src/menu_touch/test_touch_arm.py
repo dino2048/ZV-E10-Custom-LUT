@@ -70,6 +70,7 @@ class TouchReplay:
         self.cam = Camera(pack_bundle(fixture_recipes()[:1]), None, node_setup=self.setup_selection)
         self.u = self.cam.u
         self.calls, self.stock = [], []
+        self.page_updates = []
         self.lookup_error = 0
         self.cache_reads = 0
         self.fn = False
@@ -134,6 +135,7 @@ class TouchReplay:
         put32(self.u, STATE + 0x800, WIDGET_SYSTEM)
         for address in (UNIT, CACHE, LIBOBJ + PRESS + 12, LIBOBJ + RELEASE + 12,
                         LIBOBJ + CREATE_EVENT + 10, LIBOBJ + SPINAL_ZOOM + 10,
+                        VIEW + 0x2f5f64, VIEW + 0x2ffd74, VIEW + 0x2f77f4,
                         VIEW + 0x590bb4, VIEW + 0x591370, VIEW + 0x59140c, LIBOBJ + 0x5f05ae, LIBOBJ + 0x613bd0,
                         self.caution + 0xb8e126, self.caution + 0xb8e0ca,
                         self.caution + 0xb8e5ea, LIBOBJ + 0x12c650, V4 + 0x23249e):
@@ -233,6 +235,15 @@ class TouchReplay:
             result = int(self.fn)
         elif address == VIEW + 0x591370:
             result = int(self.pb)
+        elif address == VIEW + 0x2f5f64:
+            root = self.cam.word(r0 + 0x1b8)
+            tab_idx = self.cam.word(root + 24)
+            tab_node = self.cam.child(root, tab_idx - 1) if tab_idx >= 1 else 0
+            result = self.cam.word(tab_node + 24) if tab_node else 0xffffffff
+        elif address == VIEW + 0x2ffd74:
+            self.page_updates.append((r0, r1, r2))
+        elif address == VIEW + 0x2f77f4:
+            pass
         elif address == VIEW + 0x590bb4:
             result = int(self.menu_open)
         elif address == LIBOBJ + 0x5f05ae:
@@ -370,6 +381,21 @@ class MenuTouchArm(unittest.TestCase):
                 r.cam.redraw()
                 self.assertEqual(r.cam.page_indicator(), "1/5")
         self.assertEqual(r.calls, [(1, r.cam.root, i) for i in (2, 3, 4, 5, 6, 7, 1)])
+        # Every stock tab tap (1..6) must invoke ViewSettingMenu::updatePageItems
+        # so live setting values and caution grey-outs are queried; Tab 7 is skipped.
+        self.assertEqual(r.page_updates, [
+            (SETTING_VIEW, 1, 2), (SETTING_VIEW, 1, 3), (SETTING_VIEW, 1, 4),
+            (SETTING_VIEW, 1, 5), (SETTING_VIEW, 1, 6), (SETTING_VIEW, 12, 1),
+        ])
+        self.assertEqual((r.cam.word(SETTING_VIEW + 0x168), r.cam.word(SETTING_VIEW + 0x16c)), (1, 12))
+        # Tapping Page 1 dot on Tab 1 must also refresh live items for (page=1, tab=1).
+        r.tap(110, 438)
+        self.assertEqual(r.cam.word(r.exposure_tab + 24), 1)
+        self.assertEqual(r.page_updates[-1], (SETTING_VIEW, 1, 1))
+        self.assertEqual((r.cam.word(SETTING_VIEW + 0x168), r.cam.word(SETTING_VIEW + 0x16c)), (1, 1))
+        r.tap(100 + 30 * 11 + 10, 438)
+        self.assertEqual(r.cam.word(r.exposure_tab + 24), 12)
+        self.assertEqual(r.page_updates[-1], (SETTING_VIEW, 12, 1))
         r.tap(120, 158)
         self.assertEqual(r.calls[-1], (2, r.exposure_page, 2))
         self.assertEqual(r.cam.word(r.exposure_tab + 8), 12)
