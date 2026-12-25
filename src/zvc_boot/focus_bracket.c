@@ -304,10 +304,6 @@ static uint32_t fb_on_ev_push(void *self, void *ev, int flag)
     if (ev && g_fb_view_base) {
         uint32_t *eid = (uint32_t *)((uint8_t *)ev + 4u);
         uint32_t id = *eid;
-        if (id == 0x15010052u /* UP / DISP key */ &&
-            ((int (*)(void))(uintptr_t)(g_fb_view_base + FB_VIEW_PB_EXIST))() != 0) {
-            zvc_lut_exif_on_pb_disp_key();
-        }
         if (__atomic_load_n(&g_fb_ok_hijack, __ATOMIC_ACQUIRE)) {
             if (id == FB_EVT_KEY_S1_DOWN || id == 0x15010232u) {
                 /* Half-press S1: native return-to-LiveView & focus -> wake A/B picker! */
@@ -370,54 +366,156 @@ static int fb_ev_hook_install(uint32_t lo)
     return 0;
 }
 
-static int fb_model_int(uint32_t view_base, int model, unsigned info, uint32_t key)
+static uint32_t fb_norm_fd(int mm, int is_inf)
 {
-    if (!view_base) return -1;
+    /* Match Sony ACT_FocusDistance (viewUnified2.so + 0x79ab42):
+     * key 0x1a1 (ParamBool, type 5) is the native lens Infinity flag, and
+     * 999999 mm (0x000f423f) is Sony's numeric Infinity threshold. */
+    if (is_inf != 0) return ZVC_FB_FD_INF;
+    if (mm <= 0) return 0u;
+    if ((uint32_t)mm > 999999u || (uint32_t)mm >= ZVC_FB_FD_INF) return ZVC_FB_FD_INF;
+    return (uint32_t)mm;
+}
+
+static uint32_t fb_model_focus_info(uint32_t vb, int check_ready,
+                                    int *out_mm, int *out_inf, int *out_b10b, int *out_unready)
+{
+    int mm = -1, is_inf = 0, b10b = 0, unready = 0;
+    if (!vb) {
+        if (out_mm) *out_mm = -1;
+        if (out_inf) *out_inf = 0;
+        if (out_b10b) *out_b10b = 0;
+        if (out_unready) *out_unready = 1;
+        return 0u;
+    }
+    void (*pl_ctor)(uint32_t *, uint32_t) = (void *)fb_plt(vb, FB_VIEW_PARAMLIST_CTOR);
+    void (*pl_dtor)(uint32_t *) = (void *)fb_plt(vb, FB_VIEW_PARAMLIST_DTOR);
+    int (*get_mi)(int, unsigned, uint32_t *, uint32_t) = (void *)fb_plt(vb, FB_VIEW_GET_MODEL_INFO);
+    const void *(*pl_get)(uint32_t *, uint32_t, uint32_t) = (void *)fb_plt(vb, FB_VIEW_PARAMLIST_GET);
+
+    if (check_ready) {
+        uint32_t rlist[8];
+        for (unsigned i = 0; i < 8; i++) ((volatile uint32_t *)rlist)[i] = 0u;
+        pl_ctor(rlist, 0u);
+        if (get_mi(11, 0x73u, rlist, 0u)) {
+            const int *pr = (const int *)pl_get(rlist, 0x30cu, 1u /* ParamInt */);
+            if (pr && pr[4] == 1) unready = 1;
+        }
+        pl_dtor(rlist);
+    }
+
     uint32_t list[8];
     for (unsigned i = 0; i < 8; i++) ((volatile uint32_t *)list)[i] = 0u;
-    ((void (*)(uint32_t *, uint32_t))fb_plt(view_base, FB_VIEW_PARAMLIST_CTOR))(list, 0u);
-    int val = -1;
-    int rc = ((int (*)(int, unsigned, uint32_t *, uint32_t))fb_plt(view_base, FB_VIEW_GET_MODEL_INFO))(model, info, list, 0u);
-    if (rc) {
-        const int *p = ((const int *(*)(uint32_t *, uint32_t, uint32_t))fb_plt(view_base, FB_VIEW_PARAMLIST_GET))(list, key, 1u);
-        if (p) val = p[4];
+    pl_ctor(list, 0u);
+    if (get_mi(11, 4u, list, 0u)) {
+        const int *p_mm = (const int *)pl_get(list, 0x10au, 1u /* ParamInt */);
+        if (p_mm) mm = p_mm[4];
+        const uint8_t *p_inf = (const uint8_t *)pl_get(list, 0x1a1u, 5u /* ParamBool */);
+        if (p_inf) is_inf = p_inf[16] ? 1 : 0;
+        const uint8_t *p_10b = (const uint8_t *)pl_get(list, 0x10bu, 5u /* ParamBool */);
+        if (p_10b) b10b = p_10b[16] ? 1 : 0;
     }
-    ((void (*)(uint32_t *))fb_plt(view_base, FB_VIEW_PARAMLIST_DTOR))(list);
-    return val;
+    pl_dtor(list);
+
+    if (out_mm) *out_mm = mm;
+    if (out_inf) *out_inf = is_inf;
+    if (out_b10b) *out_b10b = b10b;
+    if (out_unready) *out_unready = unready;
+    return unready ? 0u : fb_norm_fd(mm, is_inf);
 }
 
 static uint32_t fb_read_fd_raw(uint32_t vb)
 {
-    int fd = fb_model_int(vb, 11, 4u, 0x10au);
-    if (fd <= 0) return 0u;
-    if ((uint32_t)fd >= ZVC_FB_FD_INF) return ZVC_FB_FD_INF;
-    return (uint32_t)fd;
+    return fb_model_focus_info(vb, 0, (int *)0, (int *)0, (int *)0, (int *)0);
 }
 
-/* Read true physical FocusDist even in AF-C / AF-S:
- * Sony only populates Model 11 info 4 key 0x10a when in MF mode.
- * When restore_af != 0 (Stage 0 picking A), restore the user's original AF mode
- * immediately so they can AF onto point B.
- * When restore_af == 0 (Stage 1 picking B), stay in MF directly so we NEVER
- * issue a back-to-back MF -> AF-C -> MF race that Sony drops! */
+static uint32_t fb_fd_to_md(uint32_t fd)
+{
+    if (fd == 0u || fd >= ZVC_FB_FD_INF) return 0u;
+    return fb_udiv(1000000u, fd);
+}
+
+/* Read true physical FocusDist even in AF-C / AF-S across both fast prime lenses
+ * and slower E-mount power/telephoto zooms (e.g. Sony E 18-135mm):
+ *   - While in AF, Model 11 info 4 retains the stale value from the last MF session.
+ *   - On zoom lenses, the fresh lens->body MF distance packet can arrive 250-380ms
+ *     after getFocusMode() becomes 1, and info 0x73 key 0x30c == 1 flags unready state.
+ *   - Snapshot pre_fd before setFocusMode(1), wait for key 0x30c == 0, refuse stale
+ *     pre_fd during the initial 405ms window until the fresh lens packet arrives,
+ *     and confirm 2 consecutive settled readings before locking A or B. */
 static uint32_t fb_read_fd_true(uint32_t lo, uint32_t vb, int restore_af, int *out_orig_fmode)
 {
     int (*uslp)(uint32_t) = (void *)fb_plt(lo, FB_LIBOBJ_USLEEP);
     int fmode = ((int (*)(void))(uintptr_t)(vb + FB_VIEW_GET_FOCUS_MODE))();
     if (out_orig_fmode) *out_orig_fmode = fmode;
+
+    int pre_mm = -1, pre_inf = 0, pre_10b = 0, pre_unr = 0;
+    uint32_t pre_fd = fb_model_focus_info(vb, 1, &pre_mm, &pre_inf, &pre_10b, &pre_unr);
+
     if (fmode == 1) {
-        return fb_read_fd_raw(vb);
+        uint32_t fd = pre_fd;
+        for (int w = 0; w < 4 && (fd == 0u || pre_unr); w++) {
+            uslp(45000u);
+            fd = fb_model_focus_info(vb, 1, &pre_mm, &pre_inf, &pre_10b, &pre_unr);
+        }
+        fb_diag_log("fb_mf_already", (uint32_t)((pre_unr << 16) | (pre_inf << 8) | pre_10b),
+                    fd, pre_mm);
+        return fd;
     }
-    for (int tries = 0; tries < 6; tries++) {
-        ((void (*)(int))(uintptr_t)(vb + FB_VIEW_SET_FOCUS_MODE))(1);
-        uslp(140000u);
+
+    uint32_t mf_tries = 0u;
+    for (uint32_t t = 0u; t < 15u; t++) {
+        if ((t & 3u) == 0u) {
+            ((void (*)(int))(uintptr_t)(vb + FB_VIEW_SET_FOCUS_MODE))(1);
+            mf_tries++;
+        }
+        uslp(40000u);
         if (((int (*)(void))(uintptr_t)(vb + FB_VIEW_GET_FOCUS_MODE))() == 1) break;
     }
-    uint32_t fd = fb_read_fd_raw(vb);
+    fb_diag_log("fb_mf_pre", ((uint32_t)fmode << 16) | ((uint32_t)restore_af << 8) | mf_tries,
+                pre_fd, (pre_unr << 16) | (pre_inf << 8) | pre_10b);
+
+    uint32_t fd = 0u, prev_valid = 0u, last_logged = 0xffffffffu;
+    uint32_t settled_poll = 0u;
+    int mm = -1, is_inf = 0, b10b = 0, unready = 0;
+
+    for (uint32_t poll = 1u; poll <= 14u; poll++) {
+        uslp(45000u);
+        uint32_t cur = fb_model_focus_info(vb, 1, &mm, &is_inf, &b10b, &unready);
+        uint32_t sig = (cur & 0x0fffffffu) ^ ((uint32_t)unready << 31) ^ ((uint32_t)is_inf << 30);
+        if (sig != last_logged) {
+            last_logged = sig;
+            fb_diag_log("fb_mf_smp", (poll << 16) | ((uint32_t)unready << 8) | ((uint32_t)is_inf << 4) | (uint32_t)b10b,
+                        (uint32_t)mm, (int32_t)cur);
+        }
+        if (cur == 0u || unready) {
+            prev_valid = 0u;
+            continue;
+        }
+        fd = cur;
+        int changed = (cur != pre_fd);
+        /* Wait at least 135ms for MF clutch/reporting; keep waiting up to 405ms if still equal to stale pre_fd */
+        if (poll < 3u || (!changed && poll < 9u)) {
+            prev_valid = cur;
+            continue;
+        }
+        if (prev_valid > 0u) {
+            uint32_t md1 = fb_fd_to_md(prev_valid);
+            uint32_t md2 = fb_fd_to_md(cur);
+            uint32_t dmd = (md1 > md2) ? (md1 - md2) : (md2 - md1);
+            if (cur == prev_valid || dmd <= 8u) {
+                settled_poll = poll;
+                break;
+            }
+        }
+        prev_valid = cur;
+    }
+
     if (restore_af) {
         ((void (*)(int))(uintptr_t)(vb + FB_VIEW_SET_FOCUS_MODE))(fmode);
     }
-    fb_diag_log("fb_mf_pulse", (uint32_t)fmode | ((uint32_t)restore_af << 8), fd, 0);
+    fb_diag_log("fb_mf_pulse", ((uint32_t)fmode << 16) | ((uint32_t)restore_af << 8) | settled_poll,
+                fd, (unready << 16) | (is_inf << 8) | b10b);
     return fd;
 }
 
@@ -708,65 +806,173 @@ static void fb_sleep_ms(uint32_t lo, uint32_t ms)
     }
 }
 
-/* Closed-loop 3-stage adaptive diopter-residual focus controller.
- * Computes real-time diopter error delta_md = |1e6/cur - 1e6/tgt| and scales
- * step cadence + readout polling smoothly:
- *   > 180 mD : fast cruise   ( 2ms/step, poll every 6 steps)
- *   50..180  : medium brake  ( 6ms/step, poll every 2 steps)
- *   <= 50 mD : fine settle   (14ms/step, poll every 1 step -> zero overshoot!) */
-static uint32_t fb_drive_to_fd(uint32_t lo, uint32_t vb, uint32_t tgt_fd, int go_near, int32_t *net_steps)
+/* Wait for the E-mount lens -> body Model 11 focus distance pipeline (~90-140ms
+ * dead-time on zoom lenses) to settle after a burst or single micro-step.
+ * Returns the true steady-state focus distance (mm) once unready == 0 and 2
+ * consecutive samples agree (or change from pre_fd has settled). */
+static uint32_t fb_read_fd_settled(uint32_t lo, uint32_t vb, uint32_t pre_fd, uint32_t min_ms)
 {
     int (*uslp)(uint32_t) = (void *)fb_plt(lo, FB_LIBOBJ_USLEEP);
-    uint32_t cur = fb_read_fd_raw(vb);
+    if (min_ms > 0u) uslp(min_ms * 1000u);
+
+    int mm = -1, is_inf = 0, b10b = 0, unready = 0;
+    uint32_t cur = fb_model_focus_info(vb, 1, &mm, &is_inf, &b10b, &unready);
+    uint32_t prev = unready ? 0u : cur;
+
+    for (uint32_t p = 0u; p < 5u && g_fb_armed; p++) {
+        uslp(35000u);
+        cur = fb_model_focus_info(vb, 1, &mm, &is_inf, &b10b, &unready);
+        if (unready || cur == 0u) {
+            prev = 0u;
+            continue;
+        }
+        /* Wait extra poll if reading still equals pre_fd right after stepping */
+        if (pre_fd > 0u && cur == pre_fd && p < 2u) {
+            prev = cur;
+            continue;
+        }
+        if (prev > 0u) {
+            uint32_t md1 = fb_fd_to_md(prev);
+            uint32_t md2 = fb_fd_to_md(cur);
+            uint32_t dmd = (md1 > md2) ? (md1 - md2) : (md2 - md1);
+            if (cur == prev || dmd <= 3u) return cur;
+        }
+        prev = cur;
+    }
+    return cur ? cur : prev;
+}
+
+/* Update online estimate of lens micro-step diopter gain K (in uD/step = 1e-6 D/step,
+ * i.e. mD * 1000 / steps). E.g. 30mm prime ~4200 uD/step, 18-135mm@70mm ~5100 uD/step. */
+static void fb_update_k(uint32_t *io_k_ud, uint32_t fd_from, uint32_t fd_to, uint32_t steps)
+{
+    if (!io_k_ud || steps < 3u || fd_from == 0u || fd_to == 0u) return;
+    if (fd_from >= ZVC_FB_FD_INF || fd_to >= ZVC_FB_FD_INF) return;
+    uint32_t md1 = fb_fd_to_md(fd_from);
+    uint32_t md2 = fb_fd_to_md(fd_to);
+    uint32_t dmd = (md1 > md2) ? (md1 - md2) : (md2 - md1);
+    if (dmd < 12u) return;
+    uint32_t meas = fb_udiv(dmd * 1000u, steps);
+    if (meas < 400u) meas = 400u;
+    if (meas > 30000u) meas = 30000u;
+    uint32_t old_k = *io_k_ud;
+    *io_k_ud = (old_k == 0u) ? meas : fb_udiv(old_k * 2u + meas, 3u);
+}
+
+/* Dead-time-compensated adaptive focus controller (Diopter Linearization +
+ * Online Step-Gain Identification + 82% Smith-Predictor Feedforward + Deadbeat Trim):
+ *   1) Operates strictly in linearized diopter space (mD = 1e6 / fd_mm).
+ *   2) Uses learned io_k_ud (uD/step) to burst ~82% of predicted steps at 3ms/step
+ *      when >5 steps away, then flushes the ~110ms lens->body Model 11 serial lag
+ *      ONCE via fb_read_fd_settled() so zero in-flight pulses remain!
+ *   3) Closes the remaining 1..4 micro-steps with dead-time-aware bursts/single-steps
+ *      and automatically trims back 1..3 reverse steps if discrete quantization or
+ *      fast burst overshot tgt_fd (guaranteeing zero overshoot on Point B!). */
+static uint32_t fb_drive_to_fd(uint32_t lo, uint32_t vb, uint32_t tgt_fd, int go_near,
+                               int32_t *net_steps, uint32_t *io_k_ud)
+{
+    int (*uslp)(uint32_t) = (void *)fb_plt(lo, FB_LIBOBJ_USLEEP);
+    uint32_t cur = fb_read_fd_settled(lo, vb, 0u, 0u);
     if (cur == 0u || tgt_fd == 0u) return cur;
 
-    uint32_t inv_tgt = (tgt_fd >= ZVC_FB_FD_INF) ? 0u : fb_udiv(1000000u, tgt_fd);
-    uint32_t prev = cur;
-    uint32_t stall_steps = 0u;
-    uint32_t since_poll = 0u;
-    uint32_t moved = 0u;
+    uint32_t inv_tgt = fb_fd_to_md(tgt_fd);
+    uint32_t k_ud = (io_k_ud && *io_k_ud >= 400u) ? *io_k_ud : 5000u;
+    uint32_t total_fwd = 0u, total_rev = 0u;
+    uint32_t stall_rounds = 0u;
     int dir = go_near ? 0 : 1;
 
-    for (uint32_t g = 0u; g < 3000u && !fb_should_abort(vb); g++) {
+    /* Phase 1 & 2: Iterative 82% predictive feedforward + dead-time flush */
+    for (uint32_t iter = 0u; iter < 32u && !fb_should_abort(vb); iter++) {
         if (go_near) {
             if (cur <= tgt_fd) break;
         } else {
             if (cur >= tgt_fd || cur >= ZVC_FB_FD_INF) break;
         }
-        uint32_t inv_cur = (cur >= ZVC_FB_FD_INF) ? 0u : fb_udiv(1000000u, cur);
-        uint32_t delta_md = (inv_cur > inv_tgt) ? (inv_cur - inv_tgt) : (inv_tgt - inv_cur);
-        uint32_t step_us, poll_every;
-        if (delta_md > 220u) {
-            step_us = 2000u; poll_every = 6u;
-        } else if (delta_md > 80u) {
-            step_us = 12000u; poll_every = 2u;
+        uint32_t inv_cur = fb_fd_to_md(cur);
+        uint32_t rem_md = go_near ? ((inv_tgt > inv_cur) ? (inv_tgt - inv_cur) : 0u)
+                                  : ((inv_cur > inv_tgt) ? (inv_cur - inv_tgt) : 0u);
+        if (rem_md == 0u) break;
+
+        uint32_t est_steps = fb_udiv(rem_md * 1000u + (k_ud >> 1), k_ud);
+        if (est_steps == 0u) est_steps = 1u;
+
+        uint32_t burst;
+        if (io_k_ud && *io_k_ud > 0u) {
+            if (est_steps > 6u) {
+                burst = fb_udiv(est_steps * 82u, 100u);
+                if (burst > 120u) burst = 120u;
+            } else if (est_steps > 2u) {
+                burst = est_steps - 1u;
+            } else {
+                burst = 1u;
+            }
         } else {
-            /* Match lens Model 11 ~60ms readout latency to prevent far-end B overshoot */
-            step_us = 35000u; poll_every = 1u;
+            /* Cold start before K is learned: safe probing burst */
+            burst = (rem_md > 240u) ? 16u : (rem_md > 90u) ? 6u : (rem_md > 30u) ? 2u : 1u;
         }
 
-        if (fb_step_once(lo, dir) != 0) break;
-        moved++;
-        since_poll++;
-        if (net_steps) *net_steps += go_near ? -1 : 1;
-        uslp(step_us);
+        uint32_t fd_pre = cur;
+        uint32_t sent = 0u;
+        for (uint32_t s = 0u; s < burst && !fb_should_abort(vb); s++) {
+            if (fb_step_once(lo, dir) != 0) break;
+            sent++;
+            total_fwd++;
+            if (net_steps) *net_steps += go_near ? -1 : 1;
+            uslp(3000u);
+        }
+        if (sent == 0u) break;
 
-        if (since_poll >= poll_every) {
-            cur = fb_read_fd_raw(vb);
-            int progressed = go_near ? (cur > 0u && cur < prev) : (cur > prev);
-            if (progressed) {
-                stall_steps = 0u;
-                prev = cur;
-            } else {
-                stall_steps += since_poll;
-                if (stall_steps >= 240u) break;
-            }
-            since_poll = 0u;
+        /* Flush lens->body dead-time completely so cur reflects all sent steps! */
+        cur = fb_read_fd_settled(lo, vb, fd_pre, (sent > 2u) ? 85u : 65u);
+        fb_update_k(&k_ud, fd_pre, cur, sent);
+        if (io_k_ud && k_ud != 5000u) *io_k_ud = k_ud;
+
+        int progressed = go_near ? (cur > 0u && cur < fd_pre) : (cur > fd_pre);
+        if (progressed) {
+            stall_rounds = 0u;
+        } else if (++stall_rounds >= 5u) {
+            break;
         }
     }
-    uslp(40000u);
-    cur = fb_read_fd_raw(vb);
-    fb_diag_log("fb_drive", (uint32_t)go_near | (moved << 8), cur, (int32_t)tgt_fd);
+
+    /* Phase 3: Deadbeat overshoot trim (if discrete step crossed tgt_fd by > 1 step,
+     * step back 1 micro-step at a time with full dead-time flush so Point B is razor-sharp!) */
+    uint32_t step_md = fb_udiv(k_ud + 500u, 1000u);
+    if (step_md < 3u) step_md = 3u;
+    uint32_t tol_md = (step_md > 6u) ? ((step_md * 3u) >> 2) : 5u;
+
+    for (uint32_t trim = 0u; trim < 6u && !fb_should_abort(vb); trim++) {
+        uint32_t inv_cur = fb_fd_to_md(cur);
+        int overshot = 0;
+        uint32_t over_md = 0u;
+        if (go_near) {
+            if (cur > 0u && cur < tgt_fd && inv_cur > inv_tgt + tol_md) {
+                overshot = 1;
+                over_md = inv_cur - inv_tgt;
+            }
+        } else if (tgt_fd < ZVC_FB_FD_INF) {
+            if (cur >= ZVC_FB_FD_INF) {
+                overshot = 1;
+                over_md = inv_tgt;
+            } else if (cur > tgt_fd && inv_tgt > inv_cur + tol_md) {
+                overshot = 1;
+                over_md = inv_tgt - inv_cur;
+            }
+        }
+        if (!overshot) break;
+
+        uint32_t fd_pre = cur;
+        int rev_dir = go_near ? 1 : 0;
+        if (fb_step_once(lo, rev_dir) != 0) break;
+        total_rev++;
+        if (net_steps) *net_steps += go_near ? 1 : -1;
+        cur = fb_read_fd_settled(lo, vb, fd_pre, 70u);
+        (void)over_md;
+    }
+
+    fb_diag_log("fb_drive", (uint32_t)go_near | (total_fwd << 8) | (total_rev << 24),
+                cur, (int32_t)tgt_fd);
+    if (io_k_ud) fb_diag_log("fb_k_ud", *io_k_ud, fb_fd_to_md(cur), (int32_t)inv_tgt);
     return cur;
 }
 
@@ -802,6 +1008,7 @@ static void *fb_worker(void *arg)
     int standby_mf_held = 0;
     int standby_orig_fmode = 0;
     int locked_ael = 0;
+    uint32_t learned_k_ud = 0u; /* Online-identified lens micro-step gain (uD/step) */
 
     /* ---- Mode A: Dedicated A->B Range Setup Wizard ---- */
     if (picker_only) {
@@ -895,36 +1102,43 @@ static void *fb_worker(void *arg)
         /* Actively verify MF mode (with retry) before driving lens back to A */
         if (fb_ensure_mf(lo, vb, &standby_mf_held, &standby_orig_fmode)) {
             uint32_t now_fd = fb_read_fd_raw(vb);
-            if (now_fd > fd_a + (fd_a >> 4)) {
-                /* Stage 1: fast native FocusDrive(near, speed=3) at 15ms cadence (~3x faster) */
-                uint32_t prev_fast = now_fd;
-                uint32_t fast_stall = 0u;
-                uint32_t fast_pulses = 0u;
-                uint32_t fast_stop_fd = fd_a + (fd_a >> 3);
-                for (uint32_t k = 0u; k < 240u && !fb_should_abort(vb); k++) {
-                    uint32_t cur = fb_read_fd_raw(vb);
-                    if (cur > 0u && cur <= fast_stop_fd) break;
-                    fb_focus_drive(vb, 0, 3);
-                    fast_pulses++;
-                    uslp(15000u);
-                    cur = fb_read_fd_raw(vb);
-                    if (cur > 0u && cur < prev_fast) {
-                        prev_fast = cur;
-                        fast_stall = 0u;
-                    } else if (++fast_stall >= 20u) {
-                        break;
+            uint32_t inv_a   = fb_fd_to_md(fd_a);
+            uint32_t inv_now = fb_fd_to_md(now_fd);
+            if (now_fd > fd_a && inv_a > inv_now + 15u) {
+                uint32_t mid_fd = now_fd;
+                /* Stage 1: fast FocusDrive(near, speed=3) ONLY when > 260 mD away from A,
+                 * stopping with a 220 mD diopter cushion so far-end A (e.g. 5-7m) never overshoots */
+                if (inv_a > inv_now + 260u) {
+                    uint32_t prev_fast = now_fd;
+                    uint32_t fast_stall = 0u;
+                    uint32_t fast_pulses = 0u;
+                    for (uint32_t k = 0u; k < 240u && !fb_should_abort(vb); k++) {
+                        uint32_t cur = fb_read_fd_raw(vb);
+                        uint32_t inv_c = fb_fd_to_md(cur);
+                        if (cur > 0u && (cur <= fd_a || inv_c + 220u >= inv_a)) break;
+                        fb_focus_drive(vb, 0, 3);
+                        fast_pulses++;
+                        uslp(15000u);
+                        cur = fb_read_fd_raw(vb);
+                        if (cur > 0u && cur < prev_fast) {
+                            prev_fast = cur;
+                            fast_stall = 0u;
+                        } else if (++fast_stall >= 20u) {
+                            break;
+                        }
                     }
+                    uslp(90000u);
+                    mid_fd = fb_read_fd_raw(vb);
+                    fb_diag_log("fb_fast_a", fast_pulses, mid_fd, (int32_t)fd_a);
                 }
-                uslp(80000u);
-                uint32_t mid_fd = fb_read_fd_raw(vb);
-                fb_diag_log("fb_fast_a", fast_pulses, mid_fd, (int32_t)fd_a);
 
-                /* Stage 2: precise closed-loop micro-step fine tune onto A */
+                /* Stage 2: precise closed-loop micro-step fine tune onto A (also pre-learns K!) */
                 uint32_t landed = mid_fd;
-                if (mid_fd > fd_a + (fd_a >> 5)) {
-                    landed = fb_drive_to_fd(lo, vb, fd_a, 1, (int32_t *)0);
-                } else if (mid_fd > 0u && mid_fd + (fd_a >> 4) < fd_a) {
-                    landed = fb_drive_to_fd(lo, vb, fd_a, 0, (int32_t *)0);
+                uint32_t inv_mid = fb_fd_to_md(mid_fd);
+                if (mid_fd > fd_a && inv_a > inv_mid + 8u) {
+                    landed = fb_drive_to_fd(lo, vb, fd_a, 1, (int32_t *)0, &learned_k_ud);
+                } else if (mid_fd > 0u && mid_fd < fd_a && inv_mid > inv_a + 10u) {
+                    landed = fb_drive_to_fd(lo, vb, fd_a, 0, (int32_t *)0, &learned_k_ud);
                 }
                 fb_diag_log("fb_park_a", now_fd, landed, (int32_t)fd_a);
             }
@@ -984,22 +1198,34 @@ static void *fb_worker(void *arg)
         if (fb_should_abort(vb)) break;
 
         uint32_t fd_before = fb_read_fd_raw(vb);
+        uint32_t fd_after_known = 0u;
+        int have_fd_after = 0;
         int hit_end = 0;
 
         if (mode == ZVC_FB_MODE_AB_FIXED) {
-            /* Always stay in closed-loop A->B interpolation; never fall through to blind fixed steps */
+            /* Adaptive dead-time-compensated A->B interpolation with zero B overshoot */
             if (inv_start <= inv_b || max_shots <= 1u) {
                 fb_diag_log("fb_ab_done_early", start_fd, fd_b, 0);
                 break;
             }
-            uint32_t inv_tgt = inv_start - fb_udiv((inv_start - inv_b) * i, max_shots - 1u);
-            uint32_t tgt_fd = (inv_tgt > 0u) ? fb_udiv(1000000u, inv_tgt) : ZVC_FB_FD_INF;
-            if (tgt_fd > fd_b) tgt_fd = fd_b;
-            uint32_t cur_fd = fb_drive_to_fd(lo, vb, tgt_fd, 0, &net_steps);
-            if (cur_fd >= fd_b || cur_fd >= ZVC_FB_FD_INF) hit_end = 1;
+            uint32_t tgt_fd;
+            if (i == max_shots - 1u) {
+                tgt_fd = fd_b; /* Final frame targets exact Point B without integer division rounding */
+            } else {
+                uint32_t inv_tgt = inv_start - fb_udiv((inv_start - inv_b) * i, max_shots - 1u);
+                tgt_fd = (inv_tgt > 0u) ? fb_udiv(1000000u, inv_tgt) : ZVC_FB_FD_INF;
+                if (tgt_fd > fd_b) tgt_fd = fd_b;
+            }
+            uint32_t cur_fd = fb_drive_to_fd(lo, vb, tgt_fd, 0, &net_steps, &learned_k_ud);
+            /* Only stop early before final frame if lens genuinely hit Infinity;
+             * otherwise always finish all max_shots ending razor-sharp on Point B! */
+            if (i == max_shots - 1u || cur_fd >= ZVC_FB_FD_INF) hit_end = 1;
+            fd_after_known = cur_fd;
+            have_fd_after = 1;
         } else {
             int far = (mode == ZVC_FB_MODE_MANUAL && order != 0u) ? ((i & 1u) ? 0 : 1) : 1;
             uint32_t n_steps = (mode == ZVC_FB_MODE_MANUAL && order != 0u) ? (i * pulses) : pulses;
+            uint32_t stepped = 0u;
             for (uint32_t s = 0; s < n_steps && !fb_should_abort(vb); s++) {
                 int rc = fb_step_once(lo, far);
                 if (rc != 0) {
@@ -1007,13 +1233,24 @@ static void *fb_worker(void *arg)
                     hit_end = 1;
                     break;
                 }
+                stepped++;
                 net_steps += far ? 1 : -1;
-                uslp(35000u);
+                uslp(20000u);
+            }
+            /* Flush dead-time before reading fd_after; in A->B Step mode, trim back onto exact Point B
+             * if the final pulse packet stepped past fd_b! */
+            fd_after_known = fb_read_fd_settled(lo, vb, fd_before, 75u);
+            have_fd_after = 1;
+            if (far) fb_update_k(&learned_k_ud, fd_before, fd_after_known, stepped);
+            if (mode == ZVC_FB_MODE_AB_STEP && fd_after_known >= fd_b) {
+                hit_end = 1;
+                if (fd_b < ZVC_FB_FD_INF && fd_after_known > fd_b) {
+                    fd_after_known = fb_drive_to_fd(lo, vb, fd_b, 1, &net_steps, &learned_k_ud);
+                }
             }
         }
 
-        uslp(60000u);
-        uint32_t fd_after = fb_read_fd_raw(vb);
+        uint32_t fd_after = have_fd_after ? fd_after_known : fb_read_fd_settled(lo, vb, fd_before, 60u);
         fb_diag_log("fb_fd_step", fd_before, fd_after, (int32_t)net_steps);
 
         if (mode == ZVC_FB_MODE_AB_STEP && fd_after >= fd_b) {

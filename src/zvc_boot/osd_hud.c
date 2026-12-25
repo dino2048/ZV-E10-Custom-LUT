@@ -19,6 +19,12 @@
 #define OSD_OFF_BMP_ROWBYTES     0x0069ce05u /* Thumb */
 #define OSD_OFF_BMP_FORMAT       0x0069ce65u /* Thumb */
 #define OSD_OFF_BMP_LOGICAL_VA   0x0069cef5u /* Thumb */
+#define OSD_OFF_VIEW_MGR_PTR     0x0149221cu /* pViewManager in libObj.so .bss (2.03) */
+#define OSD_OFF_VIEW_MGR_GOT     0x013dc7b4u /* GOT entry for pViewManager (2.03) */
+#define OSD_OFF_VIEW_MGR_PTR_ALT 0x014921d4u /* pViewManager in libObj.so .bss (2.02) */
+#define OSD_OFF_VIEW_MGR_GOT_ALT 0x013dc76cu /* GOT entry for pViewManager (2.02) */
+#define OSD_OFF_PASSIVE_50       0x00139121u /* Thumb: ViewBase::transformByTriggerTable */
+#define OSD_OFF_PASSIVE_5C       0x001390e9u /* Thumb */
 
 #define OSD_VIEW_MENU_EXIST      0x00590bb5u /* Thumb */
 #define OSD_VIEW_PB_EXIST        0x00591371u /* Thumb */
@@ -29,7 +35,11 @@
 #define OSD_VIEW_SHOOTSET_EXIST  0x00591addu /* Thumb */
 #define OSD_VIEW_FN_DEDIC_EXIST  0x00592115u /* Thumb */
 #define OSD_VIEW_QN_DEDIC_EXIST  0x00592145u /* Thumb */
+#define OSD_VIEW_INFO_OFF_DRAG   0x0059218du /* Thumb: getDispModeInfoOffByDrag */
 #define OSD_VIEW_DEDICATED_EXIST 0x00592aa1u /* Thumb: getDedicatedOpenedStatus (C1/PASM/ISO/etc.) */
+#define OSD_VIEW_USER_GET_LAYOUT 0x0059ce19u /* Thumb: ViewBaseProduct::UserGetLayoutMode(this, grp) */
+#define OSD_VIEW_SINGLE_PB_ERR   0x0024de3du /* Thumb: ViewSinglePb::isErrorContent(this) */
+#define OSD_VIEW_VTV_SINGLE_PB   0x00ba68a8u /* ViewSinglePb primary vtable (2.02 & 2.03) */
 
 #define OSD_HUD_MAX_CHARS        40u
 #define OSD_HUD_Y                32u
@@ -130,6 +140,75 @@ static int osd_any_overlay_open(uint32_t vb)
     /* Bit 4 (getWBExistenceStatus +0x591525) is 1 in normal LiveView on ZV-E10;
      * bits 0,1,2,3,5,6,7,8,9 (Menu/PB/Fn/QNavi/Caution/ShootSet/DedFn/DedQn/Dedicated) are 0. */
     return (m & 0x3efu) != 0u;
+}
+
+static inline int osd_valid_ptr(uint32_t p)
+{
+    return p >= 0x00010000u && p < 0xc0000000u && (p & 3u) == 0u;
+}
+
+static inline uint32_t osd_rd32(uint32_t p, uint32_t off)
+{
+    return *(const volatile uint32_t *)(uintptr_t)(p + off);
+}
+
+/* Exact Sony 3-state Playback DISP query on foreground ViewSinglePb:
+ *   -1 = not in active foreground ViewSinglePb (e.g. LiveView, Menu, ZoomPb, Index, Caution)
+ *    0 = WITH_INFO (Standard Info screen: LayoutSTILLPB_MASTER_WITH_INFO)
+ *    1 = WITHOUT_INFO (Full-screen clean photo: LayoutSTILLPB_MASTER_WITHOUT_INFO)
+ *    2 = HISTOGRAM (Detailed Histogram screen: LayoutSTILLPB_MASTER_HISTOGRAM)
+ *    3 = Error / unplayable / info dragged off */
+int zvc_osd_hud_pb_layout_mode(void)
+{
+    uint32_t lo = g_osd_libobj;
+    uint32_t vb = g_osd_view;
+    if (!lo || !vb) return -1;
+    if (((int (*)(void))(uintptr_t)(vb + OSD_VIEW_PB_EXIST))() == 0 ||
+        ((int (*)(void))(uintptr_t)(vb + OSD_VIEW_MENU_EXIST))() != 0 ||
+        ((int (*)(void))(uintptr_t)(vb + OSD_VIEW_CAUTION_EXIST))() != 0) {
+        return -1;
+    }
+
+    static const uint32_t ptr_offs[2] = { OSD_OFF_VIEW_MGR_PTR, OSD_OFF_VIEW_MGR_PTR_ALT };
+    static const uint32_t got_offs[2] = { OSD_OFF_VIEW_MGR_GOT, OSD_OFF_VIEW_MGR_GOT_ALT };
+    uint32_t vm = 0u;
+    for (int i = 0; i < 2; i++) {
+        uint32_t slot = osd_rd32(lo + got_offs[i], 0u);
+        if (slot == lo + ptr_offs[i]) {
+            vm = osd_rd32(slot, 0u);
+            break;
+        }
+    }
+    if (!osd_valid_ptr(vm)) return -1;
+
+    uint32_t count = osd_rd32(vm, 0u);
+    uint32_t entries = osd_rd32(vm, 0x20u);
+    if (count == 0u || count > 128u || !osd_valid_ptr(entries)) return -1;
+
+    uint32_t spb = 0u;
+    while (count) {
+        uint32_t top = osd_rd32(entries + (--count) * 16u, 4u);
+        if (!top) continue;
+        if (!osd_valid_ptr(top)) return -1;
+        uint32_t vt = osd_rd32(top, 0u);
+        if (!osd_valid_ptr(vt)) return -1;
+        if (vt == vb + OSD_VIEW_VTV_SINGLE_PB) {
+            if (!osd_rd32(top, 4u)) return -1;
+            spb = top;
+            break;
+        }
+        int passive = !osd_rd32(top, 0x20u) &&
+                      osd_rd32(vt, 0x50u) == lo + OSD_OFF_PASSIVE_50 &&
+                      osd_rd32(vt, 0x5cu) == lo + OSD_OFF_PASSIVE_5C;
+        if (!osd_rd32(top, 4u) || passive) continue;
+        return -1; /* ViewZoomPb, Index, Menu, Caution, or child view owns foreground */
+    }
+    if (!spb) return -1;
+
+    if (((int (*)(void))(uintptr_t)(vb + OSD_VIEW_INFO_OFF_DRAG))() != 0) return 3;
+    if (((int (*)(uint32_t))(uintptr_t)(vb + OSD_VIEW_SINGLE_PB_ERR))(spb) != 0) return 3;
+    int mode = ((int (*)(uint32_t, int))(uintptr_t)(vb + OSD_VIEW_USER_GET_LAYOUT))(spb, 2);
+    return (mode >= 0 && mode <= 2) ? mode : 3;
 }
 
 static const uint8_t *osd_glyph_5x7(char ch)
@@ -410,12 +489,16 @@ static void osd_draw_to_va(uint8_t *va, uint32_t stride, int fmt,
     if (is_badge && bar_w < content_w + 12u) bar_w = content_w + 12u;
     uint32_t x0, y0;
     if (is_lut) {
-        /* Playback Histogram screen: bottom-right empty footer under the 4 histograms,
-         * shifted slightly left (40px right margin) with fixed 64px width matching LUT icons. */
+        /* Playback Histogram screen: center directly under the 4 histograms
+         * (Sony GraphView X=495, W=132 -> center X=561 on 640x480; 64px badge -> X=529, right margin=47px). */
         uint32_t max_w = (dst_w > 296u) ? (dst_w - 296u) : (dst_w - 32u);
         if (bar_w > max_w) bar_w = max_w;
-        uint32_t rmargin = is_badge ? 40u : 16u;
-        x0 = (dst_w > bar_w + rmargin) ? (dst_w - bar_w - rmargin) : ((dst_w - bar_w) / 2u);
+        if (is_badge && dst_w == 640u) {
+            x0 = 561u - bar_w / 2u;
+        } else {
+            uint32_t rmargin = is_badge ? ((dst_w * 47u + 320u) / 640u) : 16u;
+            x0 = (dst_w > bar_w + rmargin) ? (dst_w - bar_w - rmargin) : ((dst_w - bar_w) / 2u);
+        }
         y0 = (dst_h > OSD_HUD_H + 14u) ? (dst_h - OSD_HUD_H - 14u) : OSD_HUD_Y;
     } else {
         /* Shooting screen: upper-left open pocket (x=88, y=42..66 on 640x480),
@@ -618,19 +701,27 @@ static uint32_t zvc_osd_on_vdf_update(const uint8_t *recs, int count)
         int in_lv = __atomic_load_n(&g_osd_in_liveview, __ATOMIC_ACQUIRE) != 0u;
         if (want_draw) {
             if (is_pb_mode) {
-                if (!g_osd_view ||
-                    ((int (*)(void))(uintptr_t)(g_osd_view + OSD_VIEW_PB_EXIST))() == 0 ||
-                    ((int (*)(void))(uintptr_t)(g_osd_view + OSD_VIEW_MENU_EXIST))() != 0) {
+                int pb_mode = zvc_osd_hud_pb_layout_mode();
+                if (pb_mode < 0) {
+                    /* Left ViewSinglePb (e.g. Menu, ZoomPb, Index, Caution, or LiveView):
+                     * do NOT touch the incoming view's OSD buffer! */
                     want_draw = 0;
                     blocked_by_overlay = 1;
+                } else if (pb_mode != 2) {
+                    /* Still inside ViewSinglePb, switched to Mode 0 (With Info) or Mode 1 (Fullscreen):
+                     * allow osd_draw_to_va(!want_draw) to erase our 64x24 bottom-right pill cleanly! */
+                    want_draw = 0;
                 }
             } else if (!in_lv || osd_any_overlay_open(g_osd_view)) {
                 want_draw = 0;
                 blocked_by_overlay = 1;
             }
         } else if (!in_lv || (g_osd_view && osd_any_overlay_open(g_osd_view))) {
-            /* Rule 1: NEVER write 0x0000 over Menu/PB/Fn/CreativeStyle/Mode overlays! */
-            blocked_by_overlay = 1;
+            /* In Playback ViewSinglePb (non-Histogram), allow pending clear frames to erase our pill */
+            if (!(clr > 0u && zvc_osd_hud_pb_layout_mode() >= 0)) {
+                /* Rule 1: NEVER write 0x0000 over Menu/Fn/CreativeStyle/Mode/ZoomPb overlays! */
+                blocked_by_overlay = 1;
+            }
         }
 
         if (!blocked_by_overlay) {

@@ -1878,7 +1878,7 @@ class SdUpdateTest(unittest.TestCase):
         self.assertEqual(cam.labels(), ["开始双重曝光", "混合模式", "连续拍摄"])
         cam.right()
         self.assertEqual(cam.page_indicator(), "4/5")
-        self.assertEqual(cam.labels(), ["包围模式", "开始对焦包围", "设定对焦区间", "步进宽度", "高级设置"])
+        self.assertEqual(cam.labels(), ["包围模式", "设定对焦区间", "步进宽度", "高级设置"])
         cam.right()
         self.assertEqual(cam.page_indicator(), "5/5")
         self.assertEqual(cam.labels(), ["变焦拨杆 W", "变焦拨杆 T"])

@@ -1829,14 +1829,18 @@ static void make_lcd_list(PageFrame *current)
     case FB: {
         u32 m = zvc_fb_config()->mode;
         append_row(FB_OPEN_MODE, 0, ZVC_TXT_FB_MODE);
-        append_row(FB_TOGGLE, 0, zvc_fb_is_armed() ? ZVC_TXT_FB_CANCEL : ZVC_TXT_FB_START);
         if (m == ZVC_FB_MODE_AB_STEP) {
+            if (zvc_fb_is_armed())
+                append_row(FB_TOGGLE, 0, ZVC_TXT_FB_CANCEL);
             append_row(FB_PICK_RANGE, 0, ZVC_TXT_FB_SET_RANGE);
             append_row(FB_OPEN_STEP, 0, ZVC_TXT_FB_STEP);
         } else if (m == ZVC_FB_MODE_AB_FIXED) {
+            if (zvc_fb_is_armed())
+                append_row(FB_TOGGLE, 0, ZVC_TXT_FB_CANCEL);
             append_row(FB_PICK_RANGE, 0, ZVC_TXT_FB_SET_RANGE);
             append_row(FB_OPEN_SHOTS, 0, ZVC_TXT_FB_SHOTS);
         } else {
+            append_row(FB_TOGGLE, 0, zvc_fb_is_armed() ? ZVC_TXT_FB_CANCEL : ZVC_TXT_FB_START);
             append_row(FB_OPEN_STEP, 0, ZVC_TXT_FB_STEP);
             append_row(FB_OPEN_SHOTS, 0, ZVC_TXT_FB_SHOTS);
             append_row(FB_OPEN_ORDER, 0, ZVC_TXT_FB_ORDER);

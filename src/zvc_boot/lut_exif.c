@@ -27,15 +27,8 @@
 /* Verified identical on FW 2.02 & 2.03 viewUnified2.so */
 #define EXIF_VIEW_PB_EXIST       0x00591371u /* Thumb */
 #define EXIF_VIEW_MENU_EXIST     0x00590bb5u /* Thumb */
-#define EXIF_VIEW_PB_DISP_TYPE   0x006e2109u /* Thumb: CmnViewPbContGroup::getDisplayTypeOfSinglePb */
-#define EXIF_VIEW_PARAMLIST_CTOR 0x0018c020u /* PLT */
-#define EXIF_VIEW_PARAMLIST_DTOR 0x0018b880u /* PLT */
-#define EXIF_VIEW_GET_MODEL_INFO 0x0018afd4u /* PLT: viewManagerIf::getModelInfo */
-#define EXIF_VIEW_PARAMLIST_GET  0x0018eab4u /* PLT */
 #define EXIF_VIEW_CS_PB_UPDATE   0x0081f8f8u /* ACT_IconCreativeStylePb::WidgetUpdateSync */
 #define EXIF_VIEW_CS_PB_RESUME   0x0081f901u /* Thumb */
-#define EXIF_VIEW_PAS_HIST_UPD   0x008542dcu /* PAS_Histogram small-playback-histogram update */
-#define EXIF_VIEW_PAS_HIST_RES   0x008542e5u /* Thumb */
 
 #define EXIF_PATH_MAX            96u
 #define EXIF_WRITE_SLOTS         4u
@@ -369,14 +362,12 @@ static int lut_exif_fsys_open(const char *path, int *out_fh, int mode)
 
 static int exif_read_pb_lut_tag(const char *path, char out[40]);
 
-static void exif_sync_pb_tag_now(int hist_visible)
+/* Ensure g_pb_cached_tag matches the currently opened Playback photo (g_pb_seq),
+ * arming g_osd_pb_text whenever the photo carries an EXIF LUT tag.
+ * Per-frame visibility across the 3 Playback DISP states (0=WithInfo, 1=Fullscreen,
+ * 2=Histogram) is gated synchronously on every VDF flip by zvc_osd_hud_pb_layout_mode()! */
+static void exif_sync_pb_tag_now(void)
 {
-    if (!hist_visible) {
-        __atomic_store_n(&g_pb_hist_active, 0u, __ATOMIC_RELEASE);
-        zvc_osd_hud_set_pb_text((const char *)0);
-        return;
-    }
-    __atomic_store_n(&g_pb_hist_active, 1u, __ATOMIC_RELEASE);
     uint32_t cur_seq = __atomic_load_n(&g_pb_seq, __ATOMIC_ACQUIRE);
     if (cur_seq != __atomic_load_n(&g_pb_sync_seq, __ATOMIC_ACQUIRE)) {
         char local_path[EXIF_PATH_MAX];
@@ -393,74 +384,24 @@ static void exif_sync_pb_tag_now(int hist_visible)
         }
     }
     if (g_pb_cached_tag[0]) {
+        __atomic_store_n(&g_pb_hist_active, 1u, __ATOMIC_RELEASE);
         zvc_osd_hud_set_pb_text(g_pb_cached_tag);
     } else {
+        __atomic_store_n(&g_pb_hist_active, 0u, __ATOMIC_RELEASE);
         zvc_osd_hud_set_pb_text((const char *)0);
     }
-}
-
-/* Direct query of Sony's single-playback DISP mode (Model 0xe9, info 0xd01, key 0x11fffe25):
- * 6 = Histogram Detailed Info screen; other values = Fullscreen / Basic Info. */
-static int exif_pb_disp_mode(uint32_t vb)
-{
-    if (!vb) return -1;
-    uint32_t list[8];
-    for (unsigned i = 0; i < 8; i++) ((volatile uint32_t *)list)[i] = 0u;
-    ((void (*)(uint32_t *, uint32_t))exif_plt(vb, EXIF_VIEW_PARAMLIST_CTOR))(list, 0u);
-    int val = -1;
-    int rc = ((int (*)(int, int, uint32_t *, uint32_t))exif_plt(vb, EXIF_VIEW_GET_MODEL_INFO))(0xe9, 0xd01, list, 0u);
-    if (rc) {
-        const int *p = ((const int *(*)(uint32_t *, uint32_t, uint32_t))exif_plt(vb, EXIF_VIEW_PARAMLIST_GET))(list, 0x11fffe25u, 1u);
-        if (p) val = p[4];
-    }
-    ((void (*)(uint32_t *))exif_plt(vb, EXIF_VIEW_PARAMLIST_DTOR))(list);
-    return val;
 }
 
 /* ---- ACT_IconCreativeStylePb::WidgetUpdateSync Hook (+0x81f8f8) ---- */
 __attribute__((used))
 static uint32_t exif_on_cs_pb_update(void)
 {
-    int disp_mode = exif_pb_disp_mode(g_exif_vb);
 #ifdef ZVC_FLIGHT_DIAG
-    if (g_exif_pb_log < 16u) exif_diag_log("exif_cspb_hit", (uint32_t)disp_mode, g_pb_seq, 0);
+    int disp_mode = zvc_osd_hud_pb_layout_mode();
+    if (g_exif_pb_log < 24u) exif_diag_log("exif_cspb_hit", (uint32_t)disp_mode, g_pb_seq, 0);
 #endif
-    /* Show LUT badge ONLY when Playback is actually on the Histogram Detailed Info screen (mode == 5,
-     * verified on live ZV-E10), preventing false trigger during initial fullscreen PB construction! */
-    if (disp_mode == 5) {
-        exif_sync_pb_tag_now(1);
-    } else {
-        exif_sync_pb_tag_now(0);
-    }
+    exif_sync_pb_tag_now();
     return g_exif_vb + EXIF_VIEW_CS_PB_RESUME;
-}
-
-/* ---- PAS_Histogram Small Playback Histogram Update Hook (+0x8542dc) ---- */
-__attribute__((used))
-static uint32_t exif_on_pas_hist_update(void *self, int visible)
-{
-    (void)self;
-    if (g_exif_vb && ((int (*)(void))(uintptr_t)(g_exif_vb + EXIF_VIEW_PB_EXIST))() != 0) {
-#ifdef ZVC_FLIGHT_DIAG
-        if (g_exif_pb_log < 16u) exif_diag_log("exif_hist_hit", (uint32_t)visible, g_pb_seq, 0);
-#endif
-        exif_sync_pb_tag_now(visible != 0 && exif_pb_disp_mode(g_exif_vb) == 5);
-    }
-    return g_exif_vb + EXIF_VIEW_PAS_HIST_RES;
-}
-
-__attribute__((naked, target("thumb")))
-static void exif_pas_hist_trampoline(void)
-{
-    __asm__ volatile(
-        "push {r0, r1, r2, r3, lr}\n"
-        "bl   exif_on_pas_hist_update\n"
-        "mov  r12, r0\n"
-        "pop  {r0, r1, r2, r3, lr}\n"
-        "stmdb sp!, {r4, r5, r6, r7, r8, lr}\n"
-        "add.w r5, r0, #1152\n"
-        "bx   r12\n"
-    );
 }
 
 __attribute__((naked, target("thumb")))
@@ -497,22 +438,6 @@ static void exif_hook_cs_pb(uint32_t vb)
     exif_sys3(0xf0002, (long)target, (long)(target + 8u), 0);
     exif_sys3(125, (long)page, 4096, 5);
     exif_diag_log("exif_cspb_ok", target, patch[1], 0);
-
-    /* Also hook PAS_Histogram small-playback-histogram update (+0x8542dc: e92d 41f0 f500 6590) */
-    uint32_t htarget = vb + EXIF_VIEW_PAS_HIST_UPD;
-    const uint32_t *horig = (const uint32_t *)(uintptr_t)htarget;
-    if (horig[0] == 0x41f0e92du && horig[1] == 0x6590f500u) {
-        uint32_t hpage = htarget & ~0xfffu;
-        if (exif_sys3(125, (long)hpage, 4096, 7) == 0) {
-            volatile uint32_t *hp = (volatile uint32_t *)(uintptr_t)htarget;
-            hp[0] = 0xf000f8dfu;
-            hp[1] = ((uint32_t)(uintptr_t)&exif_pas_hist_trampoline) | 1u;
-            __asm__ volatile("dsb" ::: "memory");
-            exif_sys3(0xf0002, (long)htarget, (long)(htarget + 8u), 0);
-            exif_sys3(125, (long)hpage, 4096, 5);
-            exif_diag_log("exif_hist_ok", htarget, hp[1], 0);
-        }
-    }
 }
 
 /* ---- Portable ELF PT_DYNAMIC GOT Hook for Fsys_Open (0 hardcoded GOT offsets) ---- */
@@ -886,7 +811,7 @@ static void *exif_worker(void *arg)
             }
         }
 
-        /* 2. Playback exit cleanup (sync load happens inside exif_on_cs_pb_update) */
+        /* 2. Playback tag preload & exit cleanup */
         int in_pb = g_exif_vb &&
                     ((int (*)(void))(uintptr_t)(g_exif_vb + EXIF_VIEW_PB_EXIST))() != 0;
         if (!in_pb) {
@@ -896,12 +821,26 @@ static void *exif_worker(void *arg)
                 pb_hud_shown = 0;
             }
             g_pb_cached_tag[0] = '\0';
-        } else if (__atomic_load_n(&g_pb_hist_active, __ATOMIC_ACQUIRE)) {
-            pb_hud_shown = 1;
+#ifdef ZVC_FLIGHT_DIAG
+            last_pb_seq = 0xffffffffu;
+#endif
+        } else {
             if (__atomic_load_n(&g_pb_seq, __ATOMIC_ACQUIRE) !=
                 __atomic_load_n(&g_pb_sync_seq, __ATOMIC_ACQUIRE)) {
-                exif_sync_pb_tag_now(1);
+                exif_sync_pb_tag_now();
             }
+            if (__atomic_load_n(&g_pb_hist_active, __ATOMIC_ACQUIRE)) {
+                pb_hud_shown = 1;
+            }
+#ifdef ZVC_FLIGHT_DIAG
+            int cur_mode = zvc_osd_hud_pb_layout_mode();
+            if ((uint32_t)cur_mode != last_pb_seq && g_exif_pb_log < 32u) {
+                last_pb_seq = (uint32_t)cur_mode;
+                g_exif_pb_log++;
+                exif_diag_log("exif_pb_mode", (uint32_t)cur_mode, g_pb_seq,
+                              (int32_t)__atomic_load_n(&g_pb_hist_active, __ATOMIC_RELAXED));
+            }
+#endif
         }
         (void)last_pb_seq;
         (void)cached_pb_tag;
@@ -941,12 +880,6 @@ int zvc_lut_exif_set_enabled(int enabled)
     long n = exif_sys3(4, fd, (long)&c, 1);
     exif_sys3(6, fd, 0, 0);
     return n == 1 ? 0 : -1;
-}
-
-void zvc_lut_exif_on_pb_disp_key(void)
-{
-    __atomic_store_n(&g_pb_hist_active, 0u, __ATOMIC_RELEASE);
-    zvc_osd_hud_set_pb_text((const char *)0);
 }
 
 uint32_t zvc_lut_exif_photo_seq(void)

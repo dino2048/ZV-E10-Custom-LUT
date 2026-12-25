@@ -18,6 +18,7 @@ void zvc_osd_hud_set_text(const char *text);
 void zvc_osd_hud_set_text_ex(const char *text, int blink_dim);
 void zvc_osd_hud_set_de24_watch(int enable);
 void zvc_osd_hud_set_pb_text(const char *text);
+int  zvc_osd_hud_pb_layout_mode(void);
 void zvc_osd_hud_clear(void);
 
 #endif
