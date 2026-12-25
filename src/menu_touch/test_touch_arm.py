@@ -70,7 +70,7 @@ class TouchReplay:
         self.cam = Camera(pack_bundle(fixture_recipes()[:1]), None, node_setup=self.setup_selection)
         self.u = self.cam.u
         self.calls, self.stock = [], []
-        self.page_updates = []
+        self.page_updates = self.cam.page_updates
         self.lookup_error = 0
         self.cache_reads = 0
         self.fn = False
@@ -135,7 +135,7 @@ class TouchReplay:
         put32(self.u, STATE + 0x800, WIDGET_SYSTEM)
         for address in (UNIT, CACHE, LIBOBJ + PRESS + 12, LIBOBJ + RELEASE + 12,
                         LIBOBJ + CREATE_EVENT + 10, LIBOBJ + SPINAL_ZOOM + 10,
-                        VIEW + 0x2f5f64, VIEW + 0x2ffd74, VIEW + 0x2f77f4,
+                        VIEW + 0x2f5f64, VIEW + 0x2f77f4,
                         VIEW + 0x590bb4, VIEW + 0x591370, VIEW + 0x59140c, LIBOBJ + 0x5f05ae, LIBOBJ + 0x613bd0,
                         self.caution + 0xb8e126, self.caution + 0xb8e0ca,
                         self.caution + 0xb8e5ea, LIBOBJ + 0x12c650, V4 + 0x23249e):
@@ -240,8 +240,6 @@ class TouchReplay:
             tab_idx = self.cam.word(root + 24)
             tab_node = self.cam.child(root, tab_idx - 1) if tab_idx >= 1 else 0
             result = self.cam.word(tab_node + 24) if tab_node else 0xffffffff
-        elif address == VIEW + 0x2ffd74:
-            self.page_updates.append((r0, r1, r2))
         elif address == VIEW + 0x2f77f4:
             pass
         elif address == VIEW + 0x590bb4:
@@ -471,6 +469,8 @@ class MenuTouchArm(unittest.TestCase):
             self.assertEqual(c.page_indicator(), pg)
         swipe_right()
         self.assertEqual(c.page_indicator(), "1/12")
+        self.assertEqual(r.page_updates[-1], (SETTING_VIEW, 1, 1))
+        self.assertEqual((c.word(SETTING_VIEW + 0x168), c.word(SETTING_VIEW + 0x16c)), (1, 1))
         self.assertEqual(c.word(c.page + 4), c.root_rows)
         self.assertEqual(c.word(c.tab + 8), 1)
         self.assertEqual(c.word(c.tab + 24), 1)

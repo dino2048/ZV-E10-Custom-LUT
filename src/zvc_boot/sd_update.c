@@ -2430,6 +2430,8 @@ int zvc_sd_menu_action(u32 view, u32 action)
                 root->children[0]->selected == 1 && select_menu_index(root, 7)) {
                 *(unsigned char *)(m + MENU_TAB_FOCUS) = 0;
                 enter_pages(view, m, page, ZOOM);
+                if (zvc_ui_binding.view_base)
+                    ((void (*)(u32))(zvc_ui_binding.view_base + 0x2F4B5Bu))(view);
                 display_page(m);
                 return 1;
             }
@@ -2492,6 +2494,10 @@ int zvc_sd_menu_action(u32 view, u32 action)
                 if (mounted_root(root, page) && select_menu_index(root->children[0], 1) &&
                     select_menu_index(root, 1)) {
                     *(unsigned char *)(menu + MENU_TAB_FOCUS) = 0;
+                    if (zvc_ui_binding.view_base && root == *(MenuNode **)(view + VIEW_SETTING_ROOT)) {
+                        ((void (*)(u32, u32, u32))(zvc_ui_binding.view_base + 0x2FFD75u))(view, 1u, 1u);
+                        ((void (*)(u32))(zvc_ui_binding.view_base + 0x2F4B5Bu))(view);
+                    }
                     display_page(menu);
                     return 1;
                 }

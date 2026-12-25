@@ -60,11 +60,11 @@
 
 ## 🆕 Recent updates
 
+- **`v0.6.4`**: Fixed wrapping right from Tab 7 Page 5 (`Zoom Lever`) back to Tab 1 Page 1 skipping Sony's native page-item refresh and showing unqueried defaults/grey-outs.
 - **`v0.6.3`**: Fixed touch tab/page-dot jumps skipping Sony's native page-item refresh and showing unqueried default values/grey-outs.
 - **`v0.6.2`**: Added native **AWB Lock Toggle** to Zoom Lever shortcuts, pairing with [ZV-E10-Mods](https://github.com/dino2048/ZV-E10-Mods) `v0.3.5+` ([#21](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/21)).
-- **`v0.6.1`**: Improved Focus Bracketing zoom-lens stepping accuracy and `A->B` workflow; fixed Histogram playback LUT badge `DISP` tracking and centering.
 
-> Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments). See the **[full changelog (v0.2.0 – v0.6.3)](docs/changelog.en.md)**.
+> Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments). See the **[full changelog (v0.2.0 – v0.6.4)](docs/changelog.en.md)**.
 
 ## 🚀 Getting started
 
@@ -91,7 +91,7 @@ The installer scripts handle verification and backups automatically; users unfam
 | [Preset look bundles](looks/README.en.md) | Look lists, standalone downloads, and fit sources for all 11 preset bundles |
 | [Warm Boot Image (WBI) guide](docs/wbi.en.md) | Standalone WBI check & invalidation if the 7th tab does not appear after reboot |
 | [Disable, uninstall, and recover](docs/recovery.en.md) | Disable while keeping user data, remove preload, and `boot.guard` behavior |
-| [Full changelog](docs/changelog.en.md) | Complete release history from `v0.2.0` to `v0.6.3` |
+| [Full changelog](docs/changelog.en.md) | Complete release history from `v0.2.0` to `v0.6.4` |
 
 ### For color-science enthusiasts and developers
 

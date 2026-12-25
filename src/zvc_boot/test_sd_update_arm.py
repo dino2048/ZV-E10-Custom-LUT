@@ -72,6 +72,7 @@ class Camera(Boot):
         self.raw_offsets = []
         self.events = []
         self.open_requests = []
+        self.page_updates = []
         self.texts = {}
         self.arrow_modes = {}
         self.page_resources = {}
@@ -163,6 +164,7 @@ class Camera(Boot):
                         VIEW + 0x862320, VIEW + 0x862868, VIEW + 0x2FF98C,
                         LIBOBJ + 0x1161F0, VIEW + 0x18BB1C, VIEW + 0x190C24,
                         VIEW + 0x2F67D2, VIEW + 0x2FB3E8, VIEW + 0x18BED4,
+                        VIEW + 0x2FFD74,
                         NATIVE_MENU, NATIVE_OK, NATIVE_LEFT, NATIVE_RIGHT):
             self.u.hook_add(UC_HOOK_CODE, self.native, begin=address, end=address)
 
@@ -301,6 +303,8 @@ class Camera(Boot):
             self.events.append(("page-number", stock, a, self.texts[a]))
         elif addr == VIEW + 0x1867AC:
             del self.numbers[a]
+        elif addr == VIEW + 0x2FFD74:
+            self.page_updates.append((a, b, u.reg_read(UC_ARM_REG_R2)))
         elif addr in (NATIVE_MENU, NATIVE_OK, NATIVE_LEFT, NATIVE_RIGHT):
             assert a == SETTING_VIEW
             if addr == NATIVE_RIGHT and self.native_right:
