@@ -49,7 +49,7 @@ static const uint16_t zoom_ev_lo[ZVC_ZOOM_OPT_COUNT] = {
     /* P5: Drive, Shutter & SteadyShot */
     0x00c2u, 0x1352u, 0x14b2u, 0x0e02u, 0x16c2u, 0x1ec2u,
     /* P6: Color & Skin */
-    0x1562u, 0x0512u, 0x0e42u, 0x0162u, 0x10e2u, 0x0182u,
+    0x1562u, 0x0512u, 0x1e12u, 0x0162u, 0x10e2u, 0x0182u,
     /* P7: Peaking, Zebra & Grid */
     0x18b2u, 0x0e52u, 0x0e62u, 0x18a2u, 0x0e22u, 0x0e32u,
     /* P8: Monitor & Display Assist */
@@ -75,7 +75,7 @@ static const uint32_t zoom_res_id[ZVC_ZOOM_OPT_COUNT] = {
     /* P5: Drive, Shutter & SteadyShot */
     0x0204e441u, 0x021bbb5eu, 0x021bb1f3u, 0x0204e0f9u, 0x0204e07cu, 0x021bab20u,
     /* P6: Color & Skin */
-    0x021bae6eu, 0x0204e362u, 0x021ba1a8u, 0x0204e443u, 0x021bae09u, 0x0204e38cu,
+    0x021bae6eu, 0x0204e362u, 0x021ba1fau, 0x0204e443u, 0x021bae09u, 0x0204e38cu,
     /* P7: Peaking, Zebra & Grid */
     0x021badf2u, 0x0204e355u, 0x0204e356u, 0x021bb471u, 0x021bb482u, 0x0204e0f3u,
     /* P8: Monitor & Display Assist */
