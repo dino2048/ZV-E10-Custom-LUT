@@ -11,6 +11,7 @@
  */
 #include "lut_exif.h"
 #include "osd_hud.h"
+#include "pack_store.h"
 #include "sd_update.h"
 
 #define EXIF_CFG_PATH            "/setting/zvc/exif.cfg"
@@ -852,7 +853,7 @@ static void *exif_worker(void *arg)
 static void exif_load_cfg(void)
 {
     if (__atomic_load_n(&g_exif_cfg_loaded, __ATOMIC_ACQUIRE)) return;
-    int fd = (int)exif_sys3(5, (long)EXIF_CFG_PATH, 0, 0);
+    int fd = (int)exif_sys3(5, (long)EXIF_CFG_PATH, O_NOFOLLOW | O_NONBLOCK, 0);
     if (fd >= 0) {
         char c = '1';
         if (exif_sys3(3, fd, (long)&c, 1) == 1) {
@@ -872,14 +873,13 @@ int zvc_lut_exif_enabled(void)
 int zvc_lut_exif_set_enabled(int enabled)
 {
     uint32_t v = enabled ? 1u : 0u;
+    char c = v ? '1' : '0';
+    if (zvc_replace_file(EXIF_CFG_PATH, EXIF_CFG_PATH ".tmp", &c, 1u) != 0)
+        return -1;
+    int sync_rc = zvc_sync_directory(ZVC_SETTINGS);
     __atomic_store_n(&g_exif_enabled, v, __ATOMIC_RELEASE);
     __atomic_store_n(&g_exif_cfg_loaded, 1u, __ATOMIC_RELEASE);
-    char c = v ? '1' : '0';
-    int fd = (int)exif_sys3(5, (long)EXIF_CFG_PATH, 0x241 /* O_WRONLY|O_CREAT|O_TRUNC */, 0644);
-    if (fd < 0) return -1;
-    long n = exif_sys3(4, fd, (long)&c, 1);
-    exif_sys3(6, fd, 0, 0);
-    return n == 1 ? 0 : -1;
+    return sync_rc ? -1 : 0;
 }
 
 uint32_t zvc_lut_exif_photo_seq(void)

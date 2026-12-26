@@ -89,10 +89,31 @@ class Camera(Boot):
         self.temporary_mount = temporary_mount
         self.mounted = False
         self.stale_mount_dir = temporary_mount
+        self.de24_armed = 0
+        self.de24_mode = 1  # DE24_MODE_MEAN
+        self.de24_cont = 0
         self.kernel = KernelReplay(self, dynamic_chroma=dynamic_chroma)
         kernel_dispatch = self.dispatch
 
         def record(call, a, b, c, e):
+            if call == 4 and a == 0x7E61:
+                if c == 0:
+                    return (self.de24_armed & 1) | ((self.de24_mode & 0xF) << 4) | (0x100 if self.de24_cont else 0)
+                if c == 1:
+                    self.de24_armed = 1
+                    return 0
+                if c == 2:
+                    self.de24_armed = 0
+                    return 0
+                if c == 3:
+                    if b >= 7:
+                        return -22
+                    self.de24_mode = b
+                    return 0
+                if c == 4:
+                    self.de24_cont = 1 if b else 0
+                    return 0
+                return -22
             if call == 4 and a in (0x7E5C, 0x7E5E):
                 self.events.append(("bridge", a, c))
                 if a == 0x7E5E and 0x240 <= c <= 0x240 + 18:
@@ -596,6 +617,16 @@ class Camera(Boot):
         result = self.call(VIEW + 0x3038EF, view, row, self.child(row, index),
                            stop=VIEW + 0x3038F2)
         assert result == 0 and not self.is_open and self.word(view + 0x164) == 1
+
+    def select_radio(self, row_index, option_index):
+        self.set_cursor(row_index)
+        self.popup_row = self.child(self.page, row_index)
+        self.native_radio = True
+        try:
+            self.press(5, 1)
+            self.confirm_popup(option_index)
+        finally:
+            self.native_radio = False
 
     def cancel(self):
         if self.full_screen:
@@ -1932,6 +1963,103 @@ class SdUpdateTest(unittest.TestCase):
         self.assertEqual(cam.page_indicator(), "2/5")
         cam.left()
         self.assertEqual(cam.page_indicator(), "1/5")
+
+    def test_dexp_persistence_reboot_and_corrupt_fallback(self):
+        cam = Camera(pack_bundle(self.recipes[:1]), None)
+        cam.redraw()
+        cam.right()  # 2/5 LCD
+        cam.right()  # 3/5 DEXP
+        self.assertEqual(cam.page_indicator(), "3/5")
+        self.assertEqual(cam.value(1), "平均")
+        self.assertEqual(cam.value(2), "关")
+        # Change blend mode to Screen (index 4 in dexp_mode_order -> DE24_MODE_SCREEN = 4).
+        cam.events.clear()
+        cam.select(1)
+        self.assertEqual(cam.labels()[4], "滤色")
+        cam.select(4)
+        self.assertEqual(cam.page_indicator(), "3/5")
+        self.assertEqual(cam.de24_mode, 4)
+        self.assertEqual(cam.value(1), "滤色")
+        self.assertEqual(cam.files.get(DATA + "dexp.cfg"), b"m=4\nc=0\n")
+        self.assertIn(("rename", DATA + "dexp.cfg.tmp", DATA + "dexp.cfg"), cam.events)
+        # Toggle Continuous Shooting ON via native radio popup.
+        cam.events.clear()
+        cam.select_radio(2, 1)
+        self.assertEqual(cam.de24_cont, 1)
+        self.assertEqual(cam.value(2), "开")
+        self.assertEqual(cam.files.get(DATA + "dexp.cfg"), b"m=4\nc=1\n")
+        self.assertIn(("rename", DATA + "dexp.cfg.tmp", DATA + "dexp.cfg"), cam.events)
+
+        # Simulated cold reboot: fresh kernel defaults (mode=Mean, cont=Off), saved dexp.cfg on disk before boot.
+        saved_cfg = cam.files[DATA + "dexp.cfg"]
+        cam2 = Camera(pack_bundle(self.recipes[:1]), None, storage={DATA + "dexp.cfg": saved_cfg})
+        self.assertEqual((cam2.de24_mode, cam2.de24_cont), (1, 0))
+        cam2.redraw()
+        cam2.right()  # 2/5
+        cam2.right()  # 3/5 DEXP -> auto-syncs dexp.cfg to zvc_fl4.ko
+        self.assertEqual((cam2.de24_mode, cam2.de24_cont), (4, 1))
+        self.assertEqual(cam2.value(1), "滤色")
+        self.assertEqual(cam2.value(2), "开")
+
+        # Corrupt / out-of-range dexp.cfg falls back safely to defaults (Mean / Off).
+        for bad in (b"m=9\nc=7\n", b"corrupt", b""):
+            cam3 = Camera(pack_bundle(self.recipes[:1]), None, storage={DATA + "dexp.cfg": bad})
+            cam3.redraw()
+            cam3.right()
+            cam3.right()
+            self.assertEqual((cam3.de24_mode, cam3.de24_cont), (1, 0))
+            self.assertEqual(cam3.value(1), "平均")
+            self.assertEqual(cam3.value(2), "关")
+
+    def test_fb_and_exif_atomic_persistence_and_reboot(self):
+        exif_val = OBJECT + 0x9350 + 4 * 0x1118 + 0xB60
+        cam = Camera(pack_bundle(self.recipes[:1]), None)
+        cam.redraw()
+        self.assertEqual(cam.texts[exif_val], "开")
+        # Toggle EXIF OFF on Page 1 -> atomic write to exif.cfg.
+        cam.events.clear()
+        cam.select_radio(4, 0)
+        self.assertEqual(cam.files.get(DATA + "exif.cfg"), b"0")
+        self.assertIn(("rename", DATA + "exif.cfg.tmp", DATA + "exif.cfg"), cam.events)
+        self.assertEqual(cam.texts[exif_val], "关")
+
+        # Navigate to Page 4 (FB) and change mode, step width, AEL, Return-to-Origin.
+        cam.right()  # 2/5
+        cam.right()  # 3/5
+        cam.right()  # 4/5 FB
+        self.assertEqual(cam.page_indicator(), "4/5")
+        cam.events.clear()
+        cam.select(0)  # FB_OPEN_MODE
+        cam.select(2)  # ZVC_FB_MODE_MANUAL
+        self.assertIn(("rename", DATA + "fb.cfg.tmp", DATA + "fb.cfg"), cam.events)
+        self.assertEqual(cam.value(0), "标准包围 (拍至 ∞)")
+        # Step width -> 7 (slice 1, row 0).
+        cam.select(2)  # FB_OPEN_STEP (row 2 in Manual mode: Mode, Start, Step, Shots, Order, Adv)
+        cam.right()
+        cam.select(0)  # step 7
+        self.assertEqual(cam.value(2), "7")
+        # Advanced settings: AEL -> Off, Return -> On.
+        cam.select(5)  # FB_OPEN_ADV
+        cam.select_radio(0, 0)  # FB_AEL = Off
+        cam.select_radio(2, 1)  # FB_RETURN = On
+        self.assertEqual(cam.value(0), "关")
+        self.assertEqual(cam.value(2), "开")
+        saved_fb = cam.files[DATA + "fb.cfg"]
+        saved_exif = cam.files[DATA + "exif.cfg"]
+
+        # Simulated cold reboot: verify both exif.cfg and fb.cfg restore cleanly from pre-boot storage.
+        cam2 = Camera(pack_bundle(self.recipes[:1]), None,
+                      storage={DATA + "exif.cfg": saved_exif, DATA + "fb.cfg": saved_fb})
+        cam2.redraw()
+        self.assertEqual(cam2.texts[exif_val], "关")
+        cam2.right()  # 2/5
+        cam2.right()  # 3/5
+        cam2.right()  # 4/5 FB
+        self.assertEqual(cam2.value(0), "标准包围 (拍至 ∞)")
+        self.assertEqual(cam2.value(2), "7")
+        cam2.select(5)  # FB_OPEN_ADV
+        self.assertEqual(cam2.value(0), "关")
+        self.assertEqual(cam2.value(2), "开")
 
 
 if __name__ == "__main__":

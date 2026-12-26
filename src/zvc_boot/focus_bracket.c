@@ -18,6 +18,7 @@
 #include "focus_bracket.h"
 #include "osd_hud.h"
 #include "lut_exif.h"
+#include "pack_store.h"
 #include "../fl4_kmod/de24_abi.h"
 
 static inline long fb_sys3(long n, long a, long b, long c)
@@ -136,22 +137,19 @@ static uint32_t fb_cfg_csum(const FbDiskCfg *d)
 static void fb_load_cfg(void)
 {
     if (__atomic_load_n(&g_fb_cfg_loaded, __ATOMIC_ACQUIRE)) return;
-    int fd = (int)fb_sys3(5, (long)FB_CFG_PATH, 0, 0);
-    if (fd >= 0) {
-        FbDiskCfg d;
-        if (fb_sys3(3, fd, (long)&d, (long)sizeof(d)) == (long)sizeof(d) &&
-            d.magic == FB_CFG_MAGIC && d.csum == fb_cfg_csum(&d)) {
-            if (d.mode < ZVC_FB_MODE_COUNT) g_fb_cfg.mode = d.mode;
-            if (d.ab_step_width >= 1u && d.ab_step_width <= 10u) g_fb_cfg.ab_step_width = d.ab_step_width;
-            if (d.ab_shots_idx < ZVC_FB_SHOTS_OPT_COUNT) g_fb_cfg.ab_shots_idx = d.ab_shots_idx;
-            if (d.man_step_width >= 1u && d.man_step_width <= 10u) g_fb_cfg.man_step_width = d.man_step_width;
-            if (d.man_shots_idx < ZVC_FB_SHOTS_OPT_COUNT) g_fb_cfg.man_shots_idx = d.man_shots_idx;
-            g_fb_cfg.order         = d.order ? 1u : 0u;
-            if (d.interval_idx < ZVC_FB_INTV_OPT_COUNT) g_fb_cfg.interval_idx = d.interval_idx;
-            g_fb_cfg.ael_lock      = d.ael_lock ? 1u : 0u;
-            g_fb_cfg.return_origin = d.return_origin ? 1u : 0u;
-        }
-        fb_sys3(6, fd, 0, 0);
+    FbDiskCfg d;
+    if (zvc_read_all(fb_sys3(5, (long)FB_CFG_PATH, O_NOFOLLOW | O_NONBLOCK, 0),
+                     (uint8_t *)&d, (u32)sizeof(d)) == (int)sizeof(d) &&
+        d.magic == FB_CFG_MAGIC && d.csum == fb_cfg_csum(&d)) {
+        if (d.mode < ZVC_FB_MODE_COUNT) g_fb_cfg.mode = d.mode;
+        if (d.ab_step_width >= 1u && d.ab_step_width <= 10u) g_fb_cfg.ab_step_width = d.ab_step_width;
+        if (d.ab_shots_idx < ZVC_FB_SHOTS_OPT_COUNT) g_fb_cfg.ab_shots_idx = d.ab_shots_idx;
+        if (d.man_step_width >= 1u && d.man_step_width <= 10u) g_fb_cfg.man_step_width = d.man_step_width;
+        if (d.man_shots_idx < ZVC_FB_SHOTS_OPT_COUNT) g_fb_cfg.man_shots_idx = d.man_shots_idx;
+        g_fb_cfg.order         = d.order ? 1u : 0u;
+        if (d.interval_idx < ZVC_FB_INTV_OPT_COUNT) g_fb_cfg.interval_idx = d.interval_idx;
+        g_fb_cfg.ael_lock      = d.ael_lock ? 1u : 0u;
+        g_fb_cfg.return_origin = d.return_origin ? 1u : 0u;
     }
     __atomic_store_n(&g_fb_cfg_loaded, 1u, __ATOMIC_RELEASE);
 }
@@ -170,10 +168,8 @@ void zvc_fb_save_cfg(void)
     d.ael_lock       = g_fb_cfg.ael_lock;
     d.return_origin  = g_fb_cfg.return_origin;
     d.csum           = fb_cfg_csum(&d);
-    int fd = (int)fb_sys3(5, (long)FB_CFG_PATH, 0x241 /* O_WRONLY|O_CREAT|O_TRUNC */, 0644);
-    if (fd >= 0) {
-        fb_sys3(4, fd, (long)&d, (long)sizeof(d));
-        fb_sys3(6, fd, 0, 0);
+    if (zvc_replace_file(FB_CFG_PATH, FB_CFG_PATH ".tmp", &d, (u32)sizeof(d)) == 0) {
+        zvc_sync_directory(ZVC_SETTINGS);
     }
     __atomic_store_n(&g_fb_cfg_loaded, 1u, __ATOMIC_RELEASE);
 }
@@ -288,8 +284,10 @@ static uint32_t fb_overlay_mask(uint32_t vb)
 
 static int fb_sub_overlay_open(uint32_t vb)
 {
-    /* Exclude bit 4 (WB +0x591525, always 1 in LiveView) and bits 0..1 (Menu/PB handled separately) */
-    return (fb_overlay_mask(vb) & 0x3ecu) != 0u;
+    /* Exclude bit 4 (WB +0x591525, always 1 in LiveView), bit 6 (CommonShootingSetting
+     * +0x591add, sticky 1 on 34 viewUnified2 exit paths — matches osd_hud.c 0x3afu),
+     * and bits 0..1 (Menu/PB handled separately). */
+    return (fb_overlay_mask(vb) & 0x3acu) != 0u;
 }
 
 /* ---- Auto-Pausing Center OK Hijack (ONLY active during A->B setup in pure LiveView) ----

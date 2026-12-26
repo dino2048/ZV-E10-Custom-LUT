@@ -614,16 +614,74 @@ static LcdRadio lcd_switch, lcd_reset, touch_switch, dexp_cont_switch, fb_ael_sw
 static MenuNode *page1_rows[5];
 
 /* ---- Hardware Double Exposure (zvc_fl4.ko de24_engine + in-process libmpr.so hook) ---- */
+#define DEXP_CFG_PATH "/setting/zvc/dexp.cfg"
 static u32 de24_hooked;
+static u32 dexp_cfg_loaded;
+static u32 dexp_cfg_synced;
+static u32 dexp_saved_mode = DE24_MODE_MEAN;
+static u32 dexp_saved_cont;
+
+static void dexp_load_cfg(void)
+{
+    if (dexp_cfg_loaded)
+        return;
+    dexp_saved_mode = DE24_MODE_MEAN;
+    dexp_saved_cont = 0u;
+    uint8_t buf[16];
+    int n = zvc_read_all(CALL(5, DEXP_CFG_PATH, O_NOFOLLOW | O_NONBLOCK, 0), buf, sizeof(buf));
+    if (n == 8 && buf[0] == 'm' && buf[1] == '=' && buf[3] == '\n' &&
+        buf[4] == 'c' && buf[5] == '=' && buf[7] == '\n' &&
+        buf[2] >= '0' && buf[2] <= '9' && buf[6] >= '0' && buf[6] <= '9') {
+        u32 m = (u32)(buf[2] - '0');
+        u32 c = (u32)(buf[6] - '0');
+        if (m < DE24_MODE_COUNT)
+            dexp_saved_mode = m;
+        if (c <= 1u)
+            dexp_saved_cont = c;
+    }
+    dexp_cfg_loaded = 1u;
+}
+
+static int dexp_save_cfg(u32 mode, u32 cont)
+{
+    if (mode >= DE24_MODE_COUNT)
+        return -22;
+    cont = cont ? 1u : 0u;
+    char cfg[8] = {
+        'm', '=', (char)('0' + mode), '\n',
+        'c', '=', (char)('0' + cont), '\n',
+    };
+    if (zvc_replace_file(DEXP_CFG_PATH, DEXP_CFG_PATH ".tmp", cfg, sizeof(cfg)))
+        return -1;
+    int sync_rc = zvc_sync_directory(ZVC_SETTINGS);
+    dexp_saved_mode = mode;
+    dexp_saved_cont = cont;
+    dexp_cfg_loaded = 1u;
+    return sync_rc ? -1 : 0;
+}
+
+static void dexp_sync_cfg(void)
+{
+    dexp_load_cfg();
+    if (dexp_cfg_synced)
+        return;
+    long r1 = CALL(4, ZVC_FD_DE24_CTRL, dexp_saved_mode, DE24_CMD_SET_MODE);
+    long r2 = CALL(4, ZVC_FD_DE24_CTRL, dexp_saved_cont, DE24_CMD_SET_CONT);
+    if (r1 >= 0 && r2 >= 0)
+        dexp_cfg_synced = 1u;
+}
 
 static u32 de24_state(void)
 {
+    dexp_sync_cfg();
     long rc = CALL(4, ZVC_FD_DE24_CTRL, 0, DE24_CMD_GET_STATE);
     return rc < 0 ? 0u : (u32)rc;
 }
 
 static int de24_ctrl(u32 cmd, u32 arg)
 {
+    if (cmd == DE24_CMD_START)
+        dexp_sync_cfg();
     long rc = CALL(4, ZVC_FD_DE24_CTRL, arg, cmd);
     return rc < 0 ? (int)rc : 0;
 }
@@ -1973,7 +2031,7 @@ static void lcd_radio_confirmed(u32 view, LcdRadio *radio, const MenuNode *item)
         if (item == &radio->items[0] || item == &radio->items[1]) {
             u32 second = item == &radio->items[1];
             zvc_lut_exif_set_enabled((int)second);
-            sync_switch_popup(&radio->row, second);
+            sync_switch_popup(&radio->row, (u32)zvc_lut_exif_enabled());
         }
         ((void (*)(u32))(zvc_ui_binding.view_base + 0x2F43F5u))(view);
         u32 m = menu_widget(view);
@@ -1995,7 +2053,12 @@ static void lcd_radio_confirmed(u32 view, LcdRadio *radio, const MenuNode *item)
             if ((u32)zvc_menu_touch_enabled() != second)
                 rc = zvc_menu_touch_set((int)second);
         } else if (radio == &dexp_cont_switch) {
+            dexp_load_cfg();
             rc = de24_ctrl(DE24_CMD_SET_CONT, second);
+            if (!rc) {
+                dexp_cfg_synced = 1u;
+                rc = dexp_save_cfg(dexp_saved_mode, second);
+            }
         } else if (radio == &fb_ael_switch) {
             zvc_fb_config()->ael_lock = second ? 1u : 0u;
             zvc_fb_save_cfg();
@@ -2172,10 +2235,14 @@ static void choose_row(u32 index)
         break;
     }
     case DEXP_SET_MODE:
-        if (de24_ctrl(DE24_CMD_SET_MODE, row.index))
+        dexp_load_cfg();
+        if (de24_ctrl(DE24_CMD_SET_MODE, row.index) ||
+            dexp_save_cfg(row.index, dexp_saved_cont)) {
             notice(ZVC_TXT_DEXP_FAILED, 0);
-        else
+        } else {
+            dexp_cfg_synced = 1u;
             go_back();
+        }
         break;
     case DEXP_TOGGLE:
     case FB_TOGGLE:
