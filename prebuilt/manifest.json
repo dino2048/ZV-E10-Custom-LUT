@@ -19,11 +19,11 @@
     },
     "zvc_boot.elf": {
       "bytes": 35880,
-      "sha256": "3d17a83a6ba9fe9b31d783a33715d727db03f2d84a29d54e981670c9599f77d1"
+      "sha256": "be835b655acb867bb9dc5cd20d9c4dab750c0d1525de8b3c61a38a8cf87debc3"
     },
     "libzvc_preload.so": {
-      "bytes": 106204,
-      "sha256": "ec4ebc20f28b6b21b69402d7c783993f205f157acc35610b36ba3a7861ab6343"
+      "bytes": 106276,
+      "sha256": "f62687bb346cee1d71cc1e6d824ca251504dcc96d72e8d9f68c083e3ac68a24c"
     },
     "zvc_lcd_ui.bin": {
       "bytes": 6564,

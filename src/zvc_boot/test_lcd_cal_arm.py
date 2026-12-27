@@ -326,6 +326,12 @@ class LcdCalibrationTest(unittest.TestCase):
         ctrl[mode] = 3
         self.phys[0x0441B000] = bytes(ctrl)
         self.assertEqual(self.call("zvc_lcd_commit", SETTINGS), 0)
+        self.assertEqual(self.phys[0x044B9000], bank)
+        self.assertEqual(self.phys[0x0441B000], ctrl)
+        self.assertIn(CONFIG, self.files)
+        ctrl[mode] = 0
+        self.phys[0x0441B000] = bytes(ctrl)
+        self.assertEqual(self.call("zvc_lcd_commit", SETTINGS), 0)
         expected = bytearray(bank)
         m, curves = self.render((-10, 12, 3, 4, 5, 6, 7, 8))
         factory = struct.unpack_from("<9H", bank, 0x575c)

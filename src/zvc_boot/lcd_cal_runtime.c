@@ -440,6 +440,20 @@ static int apply(const ZvcLcdSettings *config, long trace, enum ApplySource reas
         rc = -16;
         goto done;
     }
+    /* Slots 1..4 are stock Gamma Display Assist (S-Log/HLG monitor LUTs).
+     * Never kick them back to Slot 0 on ANY path (LEVEL, WAKE, WATCHDOG,
+     * BOOT_RESTORE, PAGE, etc.); COMMIT still returns 0 so user settings
+     * persist and take effect once Gamma Display Assist returns MODE to 0. */
+    if (active_slot != 0) {
+        if (reason == COMMIT) {
+            NOTE(trace, "defer: gamma display assist active on commit");
+            rc = 0;
+            goto done;
+        }
+        NOTE(trace, "skip: gamma display assist active");
+        rc = -16;
+        goto done;
+    }
     ZvcLcdTables work, template;
     if (!NOTE(trace, "read Slot0 and selected source template")) {
         rc = -5;

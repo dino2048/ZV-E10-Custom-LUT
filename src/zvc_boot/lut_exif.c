@@ -248,6 +248,8 @@ static int exif_build_current_lut_tag(char out[56])
 {
     u32 sel = g_lv.saved_sel;
     if (sel == 0u || sel >= g_lv.num_slots || sel >= NUM_SLOTS) return 0;
+    /* Skip tagging when zvc_fl4 is bypassing LUT due to active PP or PE. */
+    if (exif_sys3(4, 0x7E59L /* ZVC_FD_STAT */, 0, 1) > 0) return 0;
     const char *name = g_lv.look_names[sel];
     if (!name[0]) return 0;
 
@@ -458,14 +460,18 @@ static int exif_hook_got_fsys_open(uint32_t elf_base, int do_patch)
     uint16_t phent = *(const uint16_t *)(eh + 42u);
     uint16_t phnum = *(const uint16_t *)(eh + 44u);
     const uint32_t *dyn = (const uint32_t *)0;
+    uint32_t img_end = 0u;
     for (uint16_t i = 0; i < phnum; i++) {
         const uint32_t *ph = (const uint32_t *)(eh + phoff + (uint32_t)i * phent);
-        if (ph[0] == 2u /* PT_DYNAMIC */) {
+        if (ph[0] == 1u /* PT_LOAD */) {
+            uint32_t seg_end = ph[2] + ph[5]; /* p_vaddr + p_memsz */
+            if (seg_end > img_end) img_end = seg_end;
+        } else if (ph[0] == 2u /* PT_DYNAMIC */) {
             dyn = (const uint32_t *)(uintptr_t)(elf_base + ph[2]);
-            break;
         }
     }
     if (!dyn) return -3;
+    if (!img_end) img_end = 0x00200000u;
 
     uint32_t jmprel = 0u, pltrelsz = 0u, symtab = 0u, strtab = 0u;
     for (uint32_t i = 0; dyn[i] != 0u; i += 2u) {
@@ -495,7 +501,7 @@ static int exif_hook_got_fsys_open(uint32_t elf_base, int do_patch)
             /* Reject unresolved lazy-binding PLT[0] stubs that point inside elf_base itself! */
             int is_real = (orig != 0u) &&
                           (orig != (uint32_t)(uintptr_t)&lut_exif_fsys_open) &&
-                          (orig < elf_base || orig >= elf_base + 0x02000000u);
+                          (orig < elf_base || orig >= elf_base + img_end);
             if (!g_real_fsys_open && is_real) {
                 g_real_fsys_open = (fn_fsys_open_t)(uintptr_t)orig;
             }
@@ -906,6 +912,7 @@ void zvc_lut_exif_init(uint32_t libobj_base, uint32_t view_base)
     /* Pass 2: only patch GOT slots & spawn worker once g_real_fsys_open is verified valid */
     if (!g_real_fsys_open) {
         exif_diag_log("exif_got_skip", mpr_base, libobj_base, 0);
+        __atomic_store_n(&g_exif_inited, 0u, __ATOMIC_RELEASE);
         return;
     }
     if (mpr_base) exif_hook_got_fsys_open(mpr_base, 1);
