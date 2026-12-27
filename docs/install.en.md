@@ -13,7 +13,7 @@ The installer modifies the camera's startup preload configuration. Plugin errors
 ## 1. Prepare the environment and connect
 
 - Prepare Python 3.10+, a reliable USB data cable, and a well-charged battery. (**macOS tip**: some charging-only or Apple stock iPhone C-to-C cables may fail to enumerate or drop out—if connection/handshake fails repeatedly, try a standard high-speed USB-C data cable or a USB-A-to-C cable.)
-- Follow the latest [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) instructions to set up the toolkit and USB driver. The examples below use the `libusb` backend. Verify that the toolkit can open a matching session on your machine before proceeding (`terminal` for 2.02; `jiritsu` for 2.03).
+- Follow the latest [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) instructions to set up the toolkit and USB driver. **If you already have a local checkout, run `git pull` in `zv-e10-toolkit` to update to the latest `main` first** (required for 1 MiB fast `upload-file`; older builds fall back to slow shell chunking and add 10+ minutes). The examples below use the `libusb` backend. Verify that the toolkit can open a matching session on your machine before proceeding (`terminal` for 2.02; `jiritsu` for 2.03).
 - Set the camera's USB Connection mode to **Mass Storage**, connect it to the PC, and power it on.
 
 Run inside the toolkit's `linux/` directory, replacing `$session` with a fresh local folder.
@@ -75,7 +75,7 @@ python -B tools/install.py `
   --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
 ```
 
-The installer checks firmware, session state, and local SHA-256 hashes, backs up any on-camera files that will be replaced, stages and verifies each new file before atomic promotion, and re-verifies after promotion. When the session's `state.json` advertises the toolkit's `upload` action, files use a single transfer (FileControl on 2.02, SET_FILE2 on 2.03). Older toolkit builds use chunked upload with the same checks. Existing entries in `/etc/ld.so.preload` are preserved.
+The installer checks firmware, session state, and local SHA-256 hashes, backs up any on-camera files that will be replaced, stages and verifies each new file before atomic promotion, and re-verifies after promotion. When the session's `state.json` advertises the latest toolkit's `upload-file` action (up to 1 MiB), all payloads use fast binary transfer (FileControl on 2.02, SET_FILE2 on 2.03). Older toolkit builds (64 KiB limit or no `upload-file`) fall back to slow shell chunking and print a warning—update `zv-e10-toolkit` first to avoid long transfers. Existing entries in `/etc/ld.so.preload` are preserved.
 
 After installation, run in the toolkit client prompt:
 

@@ -13,7 +13,7 @@
 ## 1. 准备环境并连接
 
 - 准备 Python 3.10 或更新版本、可靠的 USB 数据线和电量充足的相机。（**macOS 提示**：部分纯充电或 iPhone 原装 C-to-C 线可能无法正常识别或频繁断连，如多次连接/握手失败，请优先更换标准高速 USB-C 数据线或通过 USB-A 转接线直连。）
-- 按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 的最新版说明准备工具和 USB 驱动。下例使用 `libusb` 后端。开始安装前，确认当前 toolkit 能在你的电脑上建立对应固件的会话（2.02 使用 `terminal`，2.03 使用 `jiritsu`）。
+- 按 [zv-e10-toolkit](https://github.com/dino2048/zv-e10-toolkit) 的最新版说明准备工具和 USB 驱动；**已有本地副本的升级用户请先执行 `git pull` 更新 `zv-e10-toolkit` 到最新 `main`**（确保支持 1 MiB 快速上传 `upload-file`，否则大文件会退回慢速逐段传输，耗时会增加十余分钟）。下例使用 `libusb` 后端。开始安装前，确认当前 toolkit 能在你的电脑上建立对应固件的会话（2.02 使用 `terminal`，2.03 使用 `jiritsu`）。
 - 在相机上将 USB 连接模式设为「大容量存储」，连接电脑并开机。
 
 在 toolkit 的 `linux/` 目录中运行，把会话目录换成新的本机目录。
@@ -75,7 +75,7 @@ python -B tools/install.py `
   --python 'C:\zve10\zv-e10-toolkit\linux\.venv\Scripts\python.exe'
 ```
 
-脚本先检查固件、会话和整套文件的 SHA-256，再备份将被替换的文件，通过暂存回读后才替换正式文件，并再次回读。如果 `state.json` 声明了 toolkit 的 `upload` 动作，文件会使用单次传输（2.02 FileControl、2.03 SET_FILE2）。旧版 toolkit 使用分块上传，采用同样的校验。安装会保留已有的预加载项。安装后，在 toolkit 客户端的相机提示符执行：
+脚本先检查固件、会话和整套文件的 SHA-256，再备份将被替换的文件，通过暂存回读后才替换正式文件，并再次回读。当 `state.json` 宣告了新版 toolkit 的 `upload-file`（上限 1 MiB）时，所有文件都会走快速二进制传输（2.02 FileControl、2.03 SET_FILE2）；旧版 toolkit（64 KiB 上限或不支持快速上传）会退回慢速 shell 分段写入并打印警告，建议先更新 `zv-e10-toolkit`。安装会保留已有的预加载项。安装后，在 toolkit 客户端的相机提示符执行：
 
 ```sh
 cd /setting/zvc && busybox md5sum zvc_fl4.ko style_menu.bin lut_view.bin zve10_looks.bin zvc_boot.elf libzvc_preload.so

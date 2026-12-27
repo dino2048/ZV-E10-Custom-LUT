@@ -242,10 +242,19 @@ class Camera:
             raise UnknownResult("upload was not confirmed on the camera")
 
     def write_stage(self, data, path):
-        if path.startswith(DEVICE_DIR + "/") and self.upload_available(len(data)):
-            self.upload_file(data, path)
-            self.verify(path, md5(data))
-            return
+        if path.startswith(DEVICE_DIR + "/"):
+            max_bytes = self.upload_max_bytes()
+            if 0 < len(data) <= max_bytes:
+                self.upload_file(data, path)
+                self.verify(path, md5(data))
+                return
+            if len(data) > 0:
+                print(
+                    f"Warning: falling back to slow shell upload for {path} "
+                    f"({len(data)} bytes; session fast-upload max_bytes={max_bytes}). "
+                    "Run `git pull` in zv-e10-toolkit to enable 1 MiB fast upload.",
+                    file=sys.stderr,
+                )
         temporary = path + ".b64"
         encoded = base64.b64encode(gzip.compress(data, mtime=0)).decode("ascii")
         self.shell(f": > {quote(temporary)}")
