@@ -45,8 +45,8 @@ Detailed controls, mode prerequisites, compatibility notes, and color accuracy e
 
 A PC-side workflow calibrates the ZV-E10 forward color model and fits target styles into native ISP hardware parameters packaged as `.zvelook` / `.bin`. Please keep these expectations in mind:
 
-- **Gen-3 hardware limits**: BIONZ X uses a single static 3×3 color matrix, with fewer degrees of freedom than Gen-4 (BIONZ XR) hue-sector matrices.
-- **Model-fitting approximation**: Preset looks are forward-model approximations; due to sensor, metering, and white-balance differences across brands, SOOC output will naturally differ from real Fujifilm/Ricoh bodies or target LUTs.
+- **Native 4-pipeline ISP rendering**: Drives all four native BIONZ X hardware color stages (3×3 color matrix, 96-node EC Gamma, 24-term dynamic chroma, and 5×9×9 color grid) directly in-camera.
+- **Cross-brand fitting expectations**: Preset looks are fitted via the forward physical model; normal minor differences relative to original Fujifilm/Ricoh bodies or desktop LUTs can still occur due to sensor, metering, and white-balance pipeline differences across brands.
 - **Custom training & mix-and-match packs**: Train your own `.cube`, `.dcp`, or 16-bit sRGB TIFF styles into `.zvelook` packs with the [4-pipeline training CLI](../training/README.en.md), or combine your favorite looks into custom packs on an SD card (`ZVC/`). See [Color Science, 4-Pipeline ISP, and Architecture](technical.en.md) for ΔE00 metrics and [BIONZ X notes](bionz-x-dev-notes.en.md) for porting details.
 
 ## Compatibility, Upgrades & Cold Boot

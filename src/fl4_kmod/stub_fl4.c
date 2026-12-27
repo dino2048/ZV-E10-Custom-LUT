@@ -1,3 +1,15 @@
+/*
+ * stub_fl4.c - Low-level ARM/Thumb hook trampolines and parameter-injection stubs for zvc_fl4.ko.
+ *
+ * Covers:
+ *  - style_copy_entry : normalizes upstream Creative Style baseline to Standard while LUT is active
+ *                       and PP / Picture Effect are off.
+ *  - stub_coord_c     : applies Q10 3x3 color matrix (and fixed 8-term chroma fallback when needed).
+ *  - ec_gamma_entry   : unified single-point EC Gamma hook for Live View, Still JPEG, and Movie.
+ *  - zvc_fl24_*       : passes 24-term dynamic chroma directly into Sony's native chroma interpolator
+ *                       and clears stock BW/SE flags in the task descriptor.
+ *  - grid_adapter_*   : submits the scaled 5x9x9 3D color grid.
+ */
 #include <stdint.h>
 #include "fl4_data.h"
 #include "dyn_look.h"

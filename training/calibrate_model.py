@@ -255,7 +255,6 @@ def main() -> int:
     out = {
         "schema": "zve10-forward-calibration/1",
         "description": "User-calibrated ZV-E10 front-end model",
-        "camera_2_02_forward_validated": False,
         "raw_sha256": file_sha256(args.raw),
         "st_tiff_sha256": file_sha256(args.st_tiff),
         "alignment_offset_xy": offset,

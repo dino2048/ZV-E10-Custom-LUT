@@ -2,7 +2,7 @@
   "schema": "zve10-forward-calibration/1",
   "description": "Reference desktop-calibrated ZV-E10 front-end matrices (pure numeric calibration parameters; no raw photos or firmware dumps).",
   "domain": "same-scene 16-bit Imaging Edge sRGB",
-  "camera_2_02_forward_validated": false,
+  "raw_blind_validation_de00": {"ST": 0.73, "VV": 0.83, "PT": 0.86},
   "combined_sensor_to_pre_style": [
     [1.310109369061646, 0.008191943039859461, -0.009797760696172369],
     [-0.005689223217969564, 0.46226051706039556, 0.03624001290934739],

@@ -1,3 +1,19 @@
+/*
+ * zvc_fl4.ko - Sony ZV-E10 (firmware 2.02 / 2.03) 4-pipeline ISP kernel module.
+ *
+ * Hook architecture (av-cam.bin load base 0x635c6000):
+ *  - COORD_VA      (0x63de876e): 3x3 Q10 color matrix injection (stock ZV-E10 matrix is
+ *                                constant across CCTs) and fixed 8-term chroma fallback.
+ *  - FL24_VA       (0x63b0085e) / FL24_COORD_VA (0x63de8740): feeds 24-term dynamic chroma
+ *                                (8 base + 2 delta sets) directly into Sony's native
+ *                                interpolation path for cross-CCT adaptation.
+ *  - EC_GAMMA_VA   (0x63be0182): unified single-point EC Gamma hook covering Live View,
+ *                                Still JPEG, and Movie paths, adapting to sub0/sub1 axes.
+ *  - GRID_VA       (0x63dec4a8): 5x9x9 3D color grid (405 packed u32 words) submission.
+ *  - STYLE_COPY_VA (0x635d1990): normalizes upstream task Creative Style baseline to Standard
+ *                                while LUT is active; all four stages yield automatically to
+ *                                Picture Profile (PP) and Picture Effect.
+ */
 #include <stdint.h>
 #include "dyn_look.h"
 #include "de24_abi.h"
