@@ -14,13 +14,16 @@ Requires Python 3.10+, NumPy, and SciPy (no PyTorch required); Pillow is needed 
 The trainer accepts three target inputs. It runs **joint CIEDE2000 optimization of matrix, chroma, and 96-point Gamma → IRLS 5×9×9 grid fitting → L-BFGS-B perceptual ΔE00 refinement → optional joint polish**. It produces a validated `zve10-look/2` `.zvelook` and a `.fit.json` metrics report. Color looks store eight fitted base values in camera encoding and the two delta groups from the ZV-E10 factory Standard style. Monochrome looks use zero deltas. Fit scores use the base-chroma reference state.
 
 ```powershell
-# Option A: Train from a 3D .cube LUT (supports --cube-space srgb or display-p3)
+# Option A: Train from a 3D .cube LUT (supports --cube-space srgb / display-p3 / slog3, plus optional --base-cube)
 python -B training/fit_look.py --cube my_film.cube --id my-film --name "My Film" -o my_film.zvelook
 
-# Option B: Train from a standard Adobe / custom .dcp profile
+# Option B: Train from an Adobe Camera Raw / Lightroom Enhanced Look .xmp (optional --base-xmp)
+python -B training/fit_look.py --xmp my_profile.xmp --id my-xmp --name "My XMP" -o my_xmp.zvelook
+
+# Option C: Train from a standard Adobe / custom .dcp profile
 python -B training/fit_look.py --dcp profile.dcp --id my-dcp --name "My DCP" -o my_dcp.zvelook
 
-# Option C: Train from an aligned Standard (ST) + graded image pair (16-bit/8-bit sRGB TIFF or PNG)
+# Option D: Train from an aligned Standard (ST) + graded image pair (16-bit/8-bit sRGB TIFF or PNG)
 python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id my-grade --name "My Grade" -o my_grade.zvelook
 ```
 
@@ -31,6 +34,9 @@ python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id 
 > - **4. Log LUTs, Lightroom `.xmp` presets, or multi-node grades**: Always use **Option C (paired 16-bit sRGB TIFFs)**—export the Standard baseline and your final graded image from your editor for WYSIWYG fitting with zero color-space mismatch.
 
 Useful options:
+- `--smoothness balanced|high|legacy`: select 5×9×9 grid second-order curvature regularization (`balanced` by default for smooth gradients; `high` for extra smoothness).
+- `--base-cube base_standard.cube`: pair with `--cube` to extract relative style differences against a same-family Standard LUT and avoid double S-curves.
+- `--st-grid stock_st.zvelook`: optionally invert a stock Standard 5×9×9 grid as the baseline.
 - `--joint-polish 1` (or `2`): run alternating joint polish (re-optimize Stages 1–3 with the fitted grid fixed, then re-fit the grid) for high-contrast or heavy hue-shift looks.
 - `--warm-start existing.zvelook`: seed the fit with the matrix, Gamma, and eight effective chroma values at the reference state from a v1 or v2 recipe. The v2 dynamic deltas are outside this fit.
 - `--calibration my_calibration.json`: use your own calibration output from `calibrate_model.py`.
@@ -72,6 +78,7 @@ python -B training/refit_fuji_bundles.py --training-zip M4-LUT-training-assets.z
 | `calibrate_model.py` | **Calibration CLI**: aligns your ZV-E10 `.ARW` + ST 16-bit TIFF and fits the 3×3 front-end matrix |
 | `pipeline_model.py` | Full 4-stage ZV-E10 forward model (Matrix → 96-pt Gamma → 8-term Chroma → 5×9×9 Grid) and `grid_1620` codec |
 | `dcp_reader.py` | Self-contained standard `.dcp` parser and renderer (HueSatMap / LookTable / ProfileToneCurve) |
+| `xmp_reader.py` | Self-contained Adobe `.xmp` Enhanced Look (Base85+zlib `crs:RGBTable`) parser and renderer |
 | `cube_parser.py` | 3D `.cube` parser, sampler, and writer |
 | `evaluate_fit.py` | RGB MAE / P95, CIEDE2000 (ΔE00), shadow, and neutral-gray error metrics |
 | `data/reference_calibration.json` | Reference desktop-calibrated numeric front-end parameters (no photos or firmware dumps) |

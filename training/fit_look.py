@@ -35,7 +35,15 @@ import cube_parser as C
 import dcp_reader as D
 import evaluate_fit as E
 import pipeline_model as P
+import xmp_reader as X
 from zve10_look_schema import SCHEMA_V2, format_zvelook, static_coef24, validate_recipe
+
+# Rec.709 (D65) -> S-Gamut3.Cine (D65) linear gamut conversion matrix.
+REC709_TO_SGAMUT3_CINE = np.array([
+    [0.640693, 0.273828, 0.085479],
+    [0.068808, 0.875842, 0.055350],
+    [0.015678, 0.097727, 0.886595],
+], dtype=np.float64)
 
 # ZV-E10 factory Standard CC1, coefficient slot 4.
 ST_CHROMA_DELTAS = (
@@ -62,16 +70,61 @@ def balanced_weights(lab: np.ndarray) -> np.ndarray:
 
 
 def invert_st_to_base_linear(st_srgb: np.ndarray, st_matrix_q10,
-                             axis: np.ndarray = P.DEFAULT_GAMMA_AXIS) -> np.ndarray:
-    """Invert the Standard (ST) Gamma + Matrix so ST(base_linear) == st_srgb exactly."""
+                             axis: np.ndarray = P.DEFAULT_GAMMA_AXIS,
+                             st_grid_405x3: np.ndarray | None = None,
+                             grid_model: str = P.DEFAULT_GRID_MODEL) -> np.ndarray:
+    """Invert the Standard (ST) [optional 3D Grid +] Gamma + Matrix so ST(base_linear) == st_srgb."""
+    rgb = np.clip(st_srgb, 0.0, 1.0)
+    if st_grid_405x3 is not None and np.any(np.asarray(st_grid_405x3) != 0):
+        rgb = P.invert_grid(rgb, st_grid_405x3, grid_model=grid_model)
     y_norm = np.r_[0.0, P.STOCK_GAMMA / 1023.0]
     x_norm = np.r_[0.0, axis]
     # Keep strictly increasing prefix for exact inversion.
     uniq_y, idx = np.unique(y_norm, return_index=True)
     uniq_x = x_norm[idx]
-    linear_post_mat = np.interp(np.clip(st_srgb, 0.0, 1.0), uniq_y, uniq_x)
+    linear_post_mat = np.interp(rgb, uniq_y, uniq_x)
     inv_mat = np.linalg.inv(np.asarray(st_matrix_q10, dtype=np.float64).reshape(3, 3) / 1024.0)
     return linear_post_mat @ inv_mat.T
+
+
+def load_optional_st_grid(st_grid_path: Path | None, calib: dict) -> np.ndarray | None:
+    """Load an optional 405x3 stock Standard 3D grid from --st-grid or calibration JSON."""
+    if st_grid_path is not None:
+        obj = json.loads(st_grid_path.read_text(encoding="utf-8-sig"))
+        if isinstance(obj, dict):
+            if "grid_1620" in obj and obj["grid_1620"]:
+                return P.decode_grid_u32(obj["grid_1620"])
+            if "st_grid_405x3" in obj and obj["st_grid_405x3"]:
+                return np.asarray(obj["st_grid_405x3"], dtype=np.int32).reshape(405, 3)
+        raise ValueError(f"unsupported --st-grid file (expected grid_1620 or st_grid_405x3): {st_grid_path}")
+    if calib.get("st_grid_405x3"):
+        return np.asarray(calib["st_grid_405x3"], dtype=np.int32).reshape(405, 3)
+    return None
+
+
+def apply_slog3_cube(srgb: np.ndarray, cube: C.Cube, ev_shift: float = 0.0) -> np.ndarray:
+    """Apply an S-Log3/S-Gamut3.Cine technical/creative .cube to sRGB [0..1] samples."""
+    lin_709 = P.srgb_decode(srgb) * (2.0 ** ev_shift)
+    sg3c = np.clip(lin_709 @ REC709_TO_SGAMUT3_CINE.T, 0.0, None)
+    cut = 0.01125000
+    low = (sg3c * (171.2102946929 - 95.0) / cut + 95.0) / 1023.0
+    high = (420.0 + np.log10((np.maximum(sg3c, cut) + 0.01) / (0.18 + 0.01)) * 261.5) / 1023.0
+    slog3 = np.clip(np.where(sg3c >= cut, high, low), 0.0, 1.0)
+    return np.clip(cube.sample(slog3), 0.0, 1.0)
+
+
+def check_cube_grayscale_sanity(cube: C.Cube, cube_space: str) -> None:
+    """Warn if an sRGB-mode .cube looks like a Log-to-Rec.709 technical LUT."""
+    if cube_space != "srgb":
+        return
+    probes = np.array([[v, v, v] for v in (0.0, 0.18, 0.50, 0.80, 1.0)], dtype=np.float64)
+    out_luma = cube.sample(probes) @ P.REC709_LUMA
+    if out_luma[1] < 0.045 and (out_luma[2] - out_luma[1]) > 0.35:
+        print(
+            f"WARNING: input .cube maps 0.18 grey to {out_luma[1]:.3f} and 0.50 to {out_luma[2]:.3f}; "
+            "this looks like a Log-to-Rec.709 LUT. Consider --cube-space slog3 or paired 16-bit TIFFs.",
+            file=sys.stderr,
+        )
 
 
 def apply_p3_cube(srgb: np.ndarray, cube: C.Cube) -> np.ndarray:
@@ -173,9 +226,11 @@ def fit_native_stages(base: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarr
         color = ciede2000_error(pred, target_lab_tr) * weight_tr
         knots = x[17:]
         slope = np.diff(knots) / np.maximum(np.diff(stock[CONTROL_KNOTS]), 0.035)
+        row_sums = mat.sum(axis=1)
         soft = np.r_[
             7.0 * (mat - eye).ravel(),
-            9.0 * (mat.sum(axis=1).mean() - 1.0),
+            9.0 * (row_sums.mean() - 1.0),
+            18.0 * (row_sums - row_sums.mean()),
             8.0 * shear,
             5.0 * (gains - 1.0),
             110.0 * np.minimum(np.diff(knots), 0.0),
@@ -217,10 +272,21 @@ def fit_native_stages(base: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarr
 
 # --------------------------------------------------------------------------- Stage 4 grid fit + refine
 
+def _smoothness_profile(smoothness: str):
+    if smoothness == "high":
+        return (0.40, 0.65, 1.00, 1.40), (0.085, 0.18, 0.35), 0.050
+    if smoothness == "legacy":
+        return (0.12, 0.22, 0.34, 0.49), (0.014, 0.050), 0.0
+    if smoothness == "balanced":
+        return (0.22, 0.36, 0.55, 0.80), (0.035, 0.085, 0.16), 0.025
+    raise ValueError(f"unsupported smoothness profile: {smoothness!r}")
+
+
 def fit_grid_irls(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarray,
                   train: np.ndarray, tune: np.ndarray,
-                  grid_model: str = P.DEFAULT_GRID_MODEL):
-    """Multi-round IRLS 5x9x9 residual grid fit with 3D smoothness and dark/neutral protection."""
+                  grid_model: str = P.DEFAULT_GRID_MODEL,
+                  smoothness: str = "balanced"):
+    """Multi-round IRLS 5x9x9 residual grid fit with 3D curvature smoothness and dark/neutral protection."""
     a, b, c = pre_rgb[train], target_rgb[train], st_lab[train]
     a_ycc = a @ P.M_RGB2YCC.T
     b_ycc = b @ P.M_RGB2YCC.T
@@ -240,9 +306,10 @@ def fit_grid_irls(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarra
     limits[:81] = [20, 23, 23]
     limits[40] = [9, 12, 12]
 
+    irls_lams, _, d2_penalty = _smoothness_profile(smoothness)
     tune_lab = E.srgb_to_lab(target_rgb[tune])
     best = None
-    for lam in (0.12, 0.22, 0.34, 0.49):
+    for lam in irls_lams:
         robust = np.ones(len(a))
         for _ in range(3):
             weights = (base_weight ** 2) * robust
@@ -253,7 +320,8 @@ def fit_grid_irls(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarra
             d = ciede2000_error(P.apply_grid(a, grid, grid_model=grid_model), b_lab)
             robust = np.minimum(1.0, 3.0 / np.maximum(d, 1e-6))
         d_tu = ciede2000_error(P.apply_grid(pre_rgb[tune], grid, grid_model=grid_model), tune_lab)
-        score = float(d_tu.mean() + 0.12 * np.percentile(d_tu, 95))
+        d2_val = P.grid_smoothness_metrics(grid)["d2_mean"]
+        score = float(d_tu.mean() + 0.12 * np.percentile(d_tu, 95) + d2_penalty * d2_val)
         if best is None or score < best[0]:
             best = (score, lam, grid)
     return best[1], best[2]
@@ -261,7 +329,8 @@ def fit_grid_irls(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarra
 
 def refine_grid_de00(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.ndarray,
                      train: np.ndarray, tune: np.ndarray, initial_grid: np.ndarray,
-                     maxiter: int = 50, grid_model: str = P.DEFAULT_GRID_MODEL):
+                     maxiter: int = 50, grid_model: str = P.DEFAULT_GRID_MODEL,
+                     smoothness: str = "balanced"):
     """Refine quantized 5x9x9 grid against regularized Huber-CIEDE2000 via L-BFGS-B."""
     src, dst = pre_rgb[train], target_rgb[train]
     target_lab = E.srgb_to_lab(dst)
@@ -281,18 +350,21 @@ def refine_grid_de00(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.nda
     step = 1.0 / 1024.0
     tau = 3.0
 
+    _, refine_strengths, d2_penalty = _smoothness_profile(smoothness)
+
     def sample_loss(rgb):
         de = ciede2000_error(rgb, target_lab)
         return 2.0 * (tau ** 2) * (np.sqrt(1.0 + (de / tau) ** 2) - 1.0)
 
     def eval_tune(grid):
         d = ciede2000_error(P.apply_grid(pre_rgb[tune], grid, grid_model=grid_model), tune_lab)
-        return float(d.mean() + 0.12 * np.percentile(d, 95))
+        d2_val = P.grid_smoothness_metrics(grid)["d2_mean"]
+        return float(d.mean() + 0.12 * np.percentile(d, 95) + d2_penalty * d2_val)
 
     best_grid = initial_grid.copy()
     best_score = eval_tune(best_grid)
     trials = []
-    for strength in (0.014, 0.050):
+    for strength in refine_strengths:
         def objective(flat):
             values = flat.reshape(405, 3)
             shifted = z + (design @ values) / 256.0
@@ -325,10 +397,78 @@ def refine_grid_de00(pre_rgb: np.ndarray, target_rgb: np.ndarray, st_lab: np.nda
         )
         cand = np.rint(res.x.reshape(405, 3)).astype(int)
         score = eval_tune(cand)
-        trials.append({"smoothing": strength, "iterations": int(res.nit), "tune_score": score})
+        trials.append({
+            "smoothing": strength,
+            "iterations": int(res.nit),
+            "tune_score": score,
+            "d2_mean": P.grid_smoothness_metrics(cand)["d2_mean"],
+        })
         if score < best_score:
             best_score, best_grid = score, cand
     return best_grid, best_score, trials
+
+
+def polish_grid_quantized(pre_rgb: np.ndarray, target_rgb: np.ndarray,
+                          tune: np.ndarray, grid: np.ndarray, *,
+                          grid_model: str = P.DEFAULT_GRID_MODEL,
+                          max_nodes: int = 32) -> tuple[np.ndarray, int]:
+    """Post-quantization +/-1 integer coordinate polish on top-error active nodes without hurting d2."""
+    limits = np.tile([40, 45, 45], (405, 1))
+    limits[:81] = [20, 23, 23]
+    limits[40] = [9, 12, 12]
+
+    src_tu = pre_rgb[tune]
+    tune_lab = E.srgb_to_lab(target_rgb[tune])
+    ycc_tu = src_tu @ P.M_RGB2YCC.T
+    z_tu = P.compress_ycc(ycc_tu) if grid_model == "nonlinear" else ycc_tu
+    design_tu = P.build_grid_design(z_tu, grid_model=grid_model).tocsc()
+
+    cur_grid = grid.copy()
+    cur_pred = P.apply_grid(src_tu, cur_grid, grid_model=grid_model)
+    cur_de = ciede2000_error(cur_pred, tune_lab)
+    cur_d2 = P.grid_smoothness_metrics(cur_grid)["d2_mean"]
+
+    # Rank active nodes by weighted contribution to current tune errors.
+    node_impact = np.asarray(design_tu.T @ cur_de).ravel()
+    top_nodes = np.argsort(node_impact)[::-1][:max_nodes]
+
+    accepted = 0
+    for node in top_nodes:
+        if node_impact[node] <= 1e-6:
+            break
+        col = design_tu.getcol(int(node))
+        rows = col.indices
+        if len(rows) == 0:
+            continue
+        sub_src = src_tu[rows]
+        sub_lab = tune_lab[rows]
+        base_sub_sum = float(cur_de[rows].sum())
+        for ch in range(3):
+            orig_val = int(cur_grid[node, ch])
+            best_delta = 0
+            best_sub_sum = base_sub_sum
+            best_d2 = cur_d2
+            for step_v in (-1, 1):
+                nv = orig_val + step_v
+                if nv < -limits[node, ch] or nv > limits[node, ch]:
+                    continue
+                cur_grid[node, ch] = nv
+                cand_d2 = P.grid_smoothness_metrics(cur_grid)["d2_mean"]
+                if cand_d2 > cur_d2 + 1e-6:
+                    continue
+                sub_de = ciede2000_error(P.apply_grid(sub_src, cur_grid, grid_model=grid_model), sub_lab)
+                sub_sum = float(sub_de.sum())
+                if sub_sum + 1e-4 < best_sub_sum:
+                    best_sub_sum = sub_sum
+                    best_delta = step_v
+                    best_d2 = cand_d2
+            cur_grid[node, ch] = orig_val + best_delta
+            if best_delta != 0:
+                cur_de[rows] = ciede2000_error(P.apply_grid(sub_src, cur_grid, grid_model=grid_model), sub_lab)
+                base_sub_sum = best_sub_sum
+                cur_d2 = best_d2
+                accepted += 1
+    return cur_grid, accepted
 
 
 # --------------------------------------------------------------------------- End-to-end orchestrator
@@ -338,7 +478,8 @@ def fit_look(base_linear: np.ndarray, st_srgb: np.ndarray, target_srgb: np.ndarr
              look_id: str, name: str, calib: dict, warm_start: dict | None = None,
              max_nfev: int = 180, refine_maxiter: int = 50,
              joint_polish_rounds: int = 0, no_grid: bool = False,
-             grid_model: str = P.DEFAULT_GRID_MODEL):
+             grid_model: str = P.DEFAULT_GRID_MODEL,
+             smoothness: str = "balanced", quant_polish: bool = True):
     """Run the full 4-stage training pipeline and return (validated_recipe, report_dict)."""
     axis = P.build_gamma_axis(calib["gamma_axis_exponents"])
     luma = np.asarray(calib["chroma_luma_weights"], dtype=np.float64)
@@ -367,12 +508,16 @@ def fit_look(base_linear: np.ndarray, st_srgb: np.ndarray, target_srgb: np.ndarr
     grid = np.zeros((405, 3), dtype=int)
     grid_lam = None
     refine_trials = []
+    quant_polish_steps = 0
     if not no_grid:
-        grid_lam, grid = fit_grid_irls(pre_rgb, target_srgb, st_lab, train, tune, grid_model=grid_model)
+        grid_lam, grid = fit_grid_irls(
+            pre_rgb, target_srgb, st_lab, train, tune,
+            grid_model=grid_model, smoothness=smoothness,
+        )
         if refine_maxiter > 0:
             grid, _, refine_trials = refine_grid_de00(
                 pre_rgb, target_srgb, st_lab, train, tune, grid,
-                maxiter=refine_maxiter, grid_model=grid_model,
+                maxiter=refine_maxiter, grid_model=grid_model, smoothness=smoothness,
             )
         for _ in range(joint_polish_rounds):
             polish_seed = {"matrix": mat, "coef": coef, "gamma96": gamma96}
@@ -384,11 +529,14 @@ def fit_look(base_linear: np.ndarray, st_srgb: np.ndarray, target_srgb: np.ndarr
                 post_grid=P.interpolate_grid(grid, grid_model=grid_model),
             )
             pre_p = P.forward_four_stage(base_linear, mat_p, coef_p, gamma_p, axis=axis, luma=luma)
-            _, grid_p = fit_grid_irls(pre_p, target_srgb, st_lab, train, tune, grid_model=grid_model)
+            _, grid_p = fit_grid_irls(
+                pre_p, target_srgb, st_lab, train, tune,
+                grid_model=grid_model, smoothness=smoothness,
+            )
             if refine_maxiter > 0:
                 grid_p, _, _ = refine_grid_de00(
                     pre_p, target_srgb, st_lab, train, tune, grid_p,
-                    maxiter=refine_maxiter, grid_model=grid_model,
+                    maxiter=refine_maxiter, grid_model=grid_model, smoothness=smoothness,
                 )
             cur_tu = ciede2000_error(P.apply_grid(pre_rgb[tune], grid, grid_model=grid_model),
                                      E.srgb_to_lab(target_srgb[tune])).mean()
@@ -396,6 +544,10 @@ def fit_look(base_linear: np.ndarray, st_srgb: np.ndarray, target_srgb: np.ndarr
                                      E.srgb_to_lab(target_srgb[tune])).mean()
             if new_tu < cur_tu:
                 mat, coef, gamma96, pre_rgb, grid = mat_p, coef_p, gamma_p, pre_p, grid_p
+        if quant_polish and bool(np.any(grid != 0)):
+            grid, quant_polish_steps = polish_grid_quantized(
+                pre_rgb, target_srgb, tune, grid, grid_model=grid_model,
+            )
 
     final_pred = pre_rgb if no_grid else P.apply_grid(pre_rgb, grid, grid_model=grid_model)
     baseline_valid = E.score(st_srgb[valid], target_srgb[valid])
@@ -417,6 +569,8 @@ def fit_look(base_linear: np.ndarray, st_srgb: np.ndarray, target_srgb: np.ndarr
         "grid_1620": P.encode_grid_u32(grid) if grid_enabled else [],
         "defaults": {"contrast": 0, "highlights": 0, "shadows": 0, "fade": 0, "saturation": 0, "strength10": 10},
     })
+    mat_arr = np.asarray(mat, dtype=np.float64).reshape(3, 3) / 1024.0
+    row_sums = mat_arr.sum(axis=1)
     report = {
         "look_id": recipe["id"],
         "name": recipe["name"],
@@ -425,14 +579,17 @@ def fit_look(base_linear: np.ndarray, st_srgb: np.ndarray, target_srgb: np.ndarr
         "monochrome_target": mono,
         "grid_enabled": grid_enabled,
         "grid_model": grid_model,
+        "smoothness": smoothness,
         "grid_nonzero_nodes": int(np.any(grid != 0, axis=1).sum()),
         "grid_lambda": grid_lam,
+        "grid_metrics": P.grid_smoothness_metrics(grid),
+        "quant_polish_steps": int(quant_polish_steps),
+        "matrix_rowsum_spread": round(float(np.max(np.abs(row_sums - row_sums.mean()))), 4),
         "baseline_st_vs_target_valid": baseline_valid,
         "stages123_only_valid": native_valid_score,
         "final_4stage_valid": final_valid,
         "native_solver": native_diag,
         "grid_refine_trials": refine_trials,
-        "actual_camera_accuracy_verified": False,
     }
     return recipe, report
 
@@ -441,17 +598,25 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--cube", type=Path, help="Path to a 3D .cube LUT file")
+    src.add_argument("--xmp", type=Path, help="Path to an Adobe Camera Raw / Lightroom Enhanced Look .xmp file")
     src.add_argument("--dcp", type=Path, help="Path to a standard .dcp Camera Profile")
     src.add_argument("--target-tiff", type=Path, help="Graded 16-bit/8-bit sRGB TIFF/PNG (requires --base-tiff)")
     parser.add_argument("--base-tiff", type=Path, help="Matching ungraded Standard (ST) sRGB TIFF/PNG")
-    parser.add_argument("--cube-space", choices=("srgb", "display-p3"), default="srgb",
+    parser.add_argument("--base-cube", type=Path, default=None,
+                        help="Optional baseline Standard .cube LUT to extract relative style differences against --cube")
+    parser.add_argument("--base-xmp", type=Path, default=None,
+                        help="Optional baseline Standard .xmp look to pair against --xmp")
+    parser.add_argument("--cube-space", choices=("srgb", "display-p3", "slog3"), default="srgb",
                         help="Color space of the input .cube LUT (default: srgb)")
-    parser.add_argument("--ev", type=float, default=0.0, help="Pre-look exposure offset in EV for --dcp")
+    parser.add_argument("--ev", type=float, default=0.0,
+                        help="Pre-look exposure offset in EV for --dcp or --cube-space slog3")
     parser.add_argument("--kelvin", type=float, default=5200.0, help="Illuminant color temperature for dual-illuminant --dcp")
     parser.add_argument("--base-dcp", type=Path, default=None,
                         help="Optional baseline Camera Standard .dcp (e.g. Sony ZV-E10 Camera Standard.dcp) "
                              "to pair scene-referred ProPhoto samples against --dcp")
     parser.add_argument("--calibration", type=Path, default=None, help="Optional calibration JSON from calibrate_model.py")
+    parser.add_argument("--st-grid", type=Path, default=None,
+                        help="Optional stock Standard 5x9x9 3D grid (.zvelook or JSON with st_grid_405x3) to invert as baseline")
     parser.add_argument("--warm-start", type=Path, default=None,
                         help="Seed the fit with reference values from a v1 or v2 .zvelook recipe")
     parser.add_argument("--id", required=True, help="Stable look_id (1..31 UTF-8 bytes, e.g. my-film)")
@@ -459,6 +624,9 @@ def main() -> int:
     parser.add_argument("--fast", action="store_true", help="Faster preset (fewer samples/iterations)")
     parser.add_argument("--joint-polish", type=int, default=0, help="Alternating joint polish rounds (0..2)")
     parser.add_argument("--no-grid", action="store_true", help="Fit Stages 1-3 only (disable 5x9x9 residual grid)")
+    parser.add_argument("--no-quant-polish", action="store_true", help="Skip post-quantization integer coordinate polish")
+    parser.add_argument("--smoothness", choices=("balanced", "high", "legacy"), default="balanced",
+                        help="3D grid curvature regularization profile (default: balanced)")
     parser.add_argument("--grid-model", choices=("nonlinear", "linear"), default=P.DEFAULT_GRID_MODEL,
                         help="Stage-4 5x9x9 chroma grid model (default: nonlinear)")
     parser.add_argument("-o", "--output", type=Path, required=True, help="Output .zvelook path")
@@ -466,13 +634,38 @@ def main() -> int:
 
     calib = P.load_reference_calibration(args.calibration)
     axis = P.build_gamma_axis(calib["gamma_axis_exponents"])
+    st_grid = load_optional_st_grid(args.st_grid, calib)
     warm = json.loads(args.warm_start.read_text(encoding="utf-8-sig")) if args.warm_start else None
 
     if args.cube is not None:
         cube = C.parse_cube(args.cube)
-        st_srgb, train, tune, valid = build_synthetic_samples(fast=args.fast)
-        target_srgb = apply_p3_cube(st_srgb, cube) if args.cube_space == "display-p3" else np.clip(cube.sample(st_srgb), 0.0, 1.0)
-        base_linear = invert_st_to_base_linear(st_srgb, calib["st_seed_matrix_q10"], axis)
+        check_cube_grayscale_sanity(cube, args.cube_space)
+        raw_srgb, train, tune, valid = build_synthetic_samples(fast=args.fast)
+        def _eval_cube(c_obj):
+            if args.cube_space == "display-p3":
+                return apply_p3_cube(raw_srgb, c_obj)
+            if args.cube_space == "slog3":
+                return apply_slog3_cube(raw_srgb, c_obj, ev_shift=args.ev)
+            return np.clip(c_obj.sample(raw_srgb), 0.0, 1.0)
+        target_srgb = _eval_cube(cube)
+        st_srgb = _eval_cube(C.parse_cube(args.base_cube)) if args.base_cube is not None else raw_srgb
+        base_linear = invert_st_to_base_linear(
+            st_srgb, calib["st_seed_matrix_q10"], axis,
+            st_grid_405x3=st_grid, grid_model=args.grid_model,
+        )
+    elif args.xmp is not None:
+        xmp_table, _ = X.parse_xmp_rgb_table(args.xmp)
+        raw_srgb, train, tune, valid = build_synthetic_samples(fast=args.fast)
+        target_srgb = X.apply_xmp_to_srgb(raw_srgb, xmp_table)
+        if args.base_xmp is not None:
+            base_table, _ = X.parse_xmp_rgb_table(args.base_xmp)
+            st_srgb = X.apply_xmp_to_srgb(raw_srgb, base_table)
+        else:
+            st_srgb = raw_srgb
+        base_linear = invert_st_to_base_linear(
+            st_srgb, calib["st_seed_matrix_q10"], axis,
+            st_grid_405x3=st_grid, grid_model=args.grid_model,
+        )
     elif args.dcp is not None:
         dcp = D.DcpTarget(args.dcp, kelvin=args.kelvin)
         raw_samples, train, tune, valid = build_synthetic_samples(fast=args.fast)
@@ -483,12 +676,18 @@ def main() -> int:
             st_srgb = base_dcp.render(prophoto, ev=args.ev)
         else:
             st_srgb = raw_samples
-        base_linear = invert_st_to_base_linear(st_srgb, calib["st_seed_matrix_q10"], axis)
+        base_linear = invert_st_to_base_linear(
+            st_srgb, calib["st_seed_matrix_q10"], axis,
+            st_grid_405x3=st_grid, grid_model=args.grid_model,
+        )
     else:
         if args.base_tiff is None:
             parser.error("--target-tiff requires --base-tiff")
         st_srgb, target_srgb, train, tune, valid = load_paired_tiff_samples(args.base_tiff, args.target_tiff)
-        base_linear = invert_st_to_base_linear(st_srgb, calib["st_seed_matrix_q10"], axis)
+        base_linear = invert_st_to_base_linear(
+            st_srgb, calib["st_seed_matrix_q10"], axis,
+            st_grid_405x3=st_grid, grid_model=args.grid_model,
+        )
 
     recipe, report = fit_look(
         base_linear, st_srgb, target_srgb, train, tune, valid,
@@ -498,6 +697,8 @@ def main() -> int:
         joint_polish_rounds=args.joint_polish,
         no_grid=args.no_grid,
         grid_model=args.grid_model,
+        smoothness=args.smoothness,
+        quant_polish=not args.no_quant_polish,
     )
 
     out_path = args.output
@@ -509,9 +710,10 @@ def main() -> int:
     b = report["baseline_st_vs_target_valid"]
     s3 = report["stages123_only_valid"]
     f4 = report["final_4stage_valid"]
+    gm = report["grid_metrics"]
     print(f"Saved {out_path} (sha256 {recipe['payload_sha256'][:12]}...)")
     print(f"Valid dE00: baseline {b['de00_mean']:.2f} -> stages1-3 {s3['de00_mean']:.2f} "
-          f"-> 4-stage {f4['de00_mean']:.2f} (p95 {f4['de00_p95']:.2f})")
+          f"-> 4-stage {f4['de00_mean']:.2f} (p95 {f4['de00_p95']:.2f}, d2={gm['d2_mean']:.2f})")
     return 0
 
 

@@ -170,12 +170,99 @@ def test_cube_to_zvelook_to_bundle():
         expected_crc = zlib.crc32(raw_bin[:-4]) & 0xFFFFFFFF
         stored_crc, = struct.unpack_from("<I", raw_bin, len(raw_bin) - 4)
         assert expected_crc == stored_crc
-        print(f"PASS end-to-end .cube -> .zvelook -> ZVLOOK01 .bin (dE00 {base_de:.2f} -> {s3_de:.2f} -> {f4_de:.2f})")
+        assert "grid_metrics" in report and "d2_mean" in report["grid_metrics"]
+        assert "matrix_rowsum_spread" in report
+        print(f"PASS end-to-end .cube -> .zvelook -> ZVLOOK01 .bin (dE00 {base_de:.2f} -> {s3_de:.2f} -> {f4_de:.2f}, d2={report['grid_metrics']['d2_mean']:.2f})")
+
+        # Phase 3: --base-cube relative difference (same base & target -> near-identity fit)
+        rel_path = tmp_dir / "rel_id.zvelook"
+        subprocess.run([
+            sys.executable, "-B", str(HERE / "fit_look.py"),
+            "--cube", str(cube_path),
+            "--base-cube", str(cube_path),
+            "--id", "rel-id", "--name", "Rel ID",
+            "--fast", "-o", str(rel_path),
+        ], capture_output=True, text=True, check=True)
+        rel_rep = json.loads(rel_path.with_suffix(".fit.json").read_text(encoding="utf-8"))
+        assert rel_rep["baseline_st_vs_target_valid"]["de00_mean"] < 1e-6
+        assert rel_rep["final_4stage_valid"]["de00_mean"] < 0.40, rel_rep["final_4stage_valid"]
+        print("PASS --base-cube relative difference fit")
+
+        # Phase 3: S-Log3 .cube path
+        slog_path = tmp_dir / "slog_test.zvelook"
+        subprocess.run([
+            sys.executable, "-B", str(HERE / "fit_look.py"),
+            "--cube", str(cube_path),
+            "--cube-space", "slog3",
+            "--id", "slog-test", "--name", "SLog Test",
+            "--fast", "--no-grid", "-o", str(slog_path),
+        ], capture_output=True, text=True, check=True)
+        assert validate_recipe(json.loads(slog_path.read_text(encoding="utf-8")))["id"] == "slog-test"
+        print("PASS --cube-space slog3 path")
+
+
+def test_invert_grid_and_xmp_reader():
+    import xmp_reader as X
+
+    # Phase 1: invert_grid round-trip accuracy
+    rng = np.random.default_rng(42)
+    pts = rng.uniform(0.08, 0.92, size=(256, 3))
+    grid = np.zeros((405, 3), dtype=int)
+    grid[:, 0] = 3
+    grid[:, 1] = -4
+    grid[:, 2] = 5
+    fwd = P.apply_grid(pts, grid, grid_model="nonlinear")
+    rec = P.invert_grid(fwd, grid, grid_model="nonlinear", iterations=14)
+    err = float(np.max(np.abs(rec - pts)))
+    assert err < 2e-3, f"invert_grid round-trip error too large: {err}"
+    print(f"PASS invert_grid nonlinear round-trip (max err {err:.2e})")
+
+    # Phase 3: synthetic Adobe .xmp Base85+zlib RGBTable round-trip & CLI fit
+    size = 5
+    lin = np.linspace(0.0, 1.0, size)
+    rr, gg, bb = np.meshgrid(lin, lin, lin, indexing="ij")
+    tbl = np.stack([
+        np.clip(rr * 1.04, 0.0, 1.0),
+        np.clip(gg * 0.99, 0.0, 1.0),
+        np.clip(bb * 0.95, 0.0, 1.0),
+    ], axis=-1)
+    raw_u16 = np.rint(tbl * 65535.0).astype("<u2").tobytes()
+    payload = struct.pack("<4I", 1, 1, 3, size) + raw_u16
+    comp = struct.pack("<I", len(payload)) + zlib.compress(payload)
+    b85 = X.encode_acr_b85(comp)
+    assert X.decode_acr_b85(b85) == comp
+
+    xmp_xml = (
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" '
+        f'crs:RGBTable="TESTHASH" crs:Table_TESTHASH="{b85}"/>'
+        '</rdf:RDF></x:xmpmeta>'
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        xmp_path = Path(tmp) / "synthetic.xmp"
+        xmp_path.write_text(xmp_xml, encoding="utf-8")
+        parsed, title = X.parse_xmp_rgb_table(xmp_path)
+        assert title == "synthetic" and parsed.shape == (size, size, size, 3)
+        np.testing.assert_allclose(parsed, tbl, atol=1e-4)
+        out = X.apply_xmp_to_srgb(pts[:16], parsed)
+        assert out.shape == (16, 3) and np.all((out >= 0.0) & (out <= 1.0))
+
+        xmp_look = Path(tmp) / "xmp_look.zvelook"
+        subprocess.run([
+            sys.executable, "-B", str(HERE / "fit_look.py"),
+            "--xmp", str(xmp_path),
+            "--id", "test-xmp", "--name", "Test XMP",
+            "--fast", "--no-grid", "-o", str(xmp_look),
+        ], capture_output=True, text=True, check=True)
+        assert validate_recipe(json.loads(xmp_look.read_text(encoding="utf-8")))["id"] == "test-xmp"
+    print("PASS xmp_reader Base85+zlib parse, render & --xmp CLI fit")
 
 
 def main() -> int:
     test_primitives()
     test_dcp_reader()
+    test_invert_grid_and_xmp_reader()
     test_cube_to_zvelook_to_bundle()
     print("all 4-stage pipeline tests passed")
     return 0

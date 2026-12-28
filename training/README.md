@@ -14,13 +14,16 @@
 支持三种输入方式，自动执行：**前三段联合拟合（矩阵 + 色度 + 96 点 Gamma）→ 5×9×9 网格 IRLS 粗拟合 → L-BFGS-B CIEDE2000 感知精修 → 可选交替联合精修**，直接产出通过 `zve10-look/2` 校验的 `.zvelook` 和误差报告 `.fit.json`。彩色配方的 `coef24` 保存拟合后换算的基础 8 项，以及 ZV-E10 原厂 Standard 的两组动态差值。黑白配方的两组差值填零。训练误差按基础色度对应的参考状态计算。
 
 ```powershell
-# 方式 A：从 3D .cube LUT 训练（支持 --cube-space srgb 或 display-p3）
+# 方式 A：从 3D .cube LUT 训练（支持 --cube-space srgb / display-p3 / slog3，可配 --base-cube 提取相对风格差）
 python -B training/fit_look.py --cube my_film.cube --id my-film --name "My Film" -o my_film.zvelook
 
-# 方式 B：从 Adobe / 自定义 .dcp 配置文件训练
+# 方式 B：从 Adobe Camera Raw / Lightroom 增强配置文件 .xmp 训练（可配 --base-xmp）
+python -B training/fit_look.py --xmp my_profile.xmp --id my-xmp --name "My XMP" -o my_xmp.zvelook
+
+# 方式 C：从 Adobe / 自定义 .dcp 配置文件训练
 python -B training/fit_look.py --dcp profile.dcp --id my-dcp --name "My DCP" -o my_dcp.zvelook
 
-# 方式 C：从同一张图的标准原图 (ST) 与调色导出图训练（16-bit/8-bit sRGB TIFF 或 PNG）
+# 方式 D：从同一张图的标准原图 (ST) 与调色导出图训练（16-bit/8-bit sRGB TIFF 或 PNG）
 python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id my-grade --name "My Grade" -o my_grade.zvelook
 ```
 
@@ -31,6 +34,9 @@ python -B training/fit_look.py --base-tiff ST.tif --target-tiff Graded.tif --id 
 > - **4. Log LUT、Lightroom `.xmp` 预设或复杂多节点调色**：请统一使用**方式 C（配对 16-bit sRGB TIFF）**，在调色软件里所见即所得导出标准原图和目标图即可，最稳、零色彩空间错配。
 
 常用进阶参数：
+- `--smoothness balanced|high|legacy`：控制 5×9×9 网格二阶曲率平滑强度（默认 `balanced`，兼顾色差与渐变顺滑；`high` 进一步压低曲率）。
+- `--base-cube base_standard.cube`：与 `--cube` 配对，提取目标 LUT 相对于同家族 Standard LUT 的相对色彩变化，防止叠加双倍 S 曲线。
+- `--st-grid stock_st.zvelook`：可选传入原厂 Standard 5×9×9 网格作为逆向基准（扣除原厂高饱和默认网格增量）。
 - `--joint-polish 1`（或 `2`）：对反差/色相变化大的风格开启交替联合精修（固定网格回头再优化前三段，再重算网格）。
 - `--warm-start existing.zvelook`：接受 v1 或 v2 配方，以矩阵、Gamma 和参考状态的有效 8 项为拟合起点。v2 的两组动态差值不参与本次拟合。
 - `--calibration my_calibration.json`：使用自己用 `calibrate_model.py` 标定的前向模型。
@@ -73,6 +79,7 @@ python -B training/refit_fuji_bundles.py --training-zip M4-LUT-training-assets.z
 | `calibrate_model.py` | **自标定入口**：从用户自己的 ZV-E10 `.ARW` + ST 16-bit TIFF 对齐采样并拟合前段 3×3 底座矩阵 |
 | `pipeline_model.py` | ZV-E10 四管道前向色彩模型（矩阵 → 96 点 Gamma → 8 项色度 → 5×9×9 网格）与 `grid_1620` 编解码 |
 | `dcp_reader.py` | 自包含标准 `.dcp` 解析与渲染器（HueSatMap / LookTable / ProfileToneCurve） |
+| `xmp_reader.py` | 自包含 Adobe `.xmp` Enhanced Look（Base85+zlib `crs:RGBTable`）解析与渲染器 |
 | `cube_parser.py` | 3D `.cube` 文件解析、采样与写回 |
 | `evaluate_fit.py` | RGB MAE / P95、CIEDE2000（ΔE00）、暗部与中性灰误差统计 |
 | `data/reference_calibration.json` | 参考桌面标定前向参数（纯数值，不含照片或固件表） |

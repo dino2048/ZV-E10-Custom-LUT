@@ -315,6 +315,42 @@ def apply_grid(rgb: np.ndarray, grid_405x3: np.ndarray,
     return np.clip(out_ycc @ M_YCC2RGB.T, 0.0, 1.0)
 
 
+def invert_grid(rgb: np.ndarray, grid_405x3: np.ndarray,
+                grid_model: str = DEFAULT_GRID_MODEL, iterations: int = 12) -> np.ndarray:
+    """Invert a 405x3 residual grid via fixed-point iteration in the working YCbCr domain."""
+    _validate_grid_model(grid_model)
+    grid = np.asarray(grid_405x3, dtype=np.float64)
+    if not np.any(grid != 0):
+        return np.clip(np.asarray(rgb, dtype=np.float64), 0.0, 1.0)
+    ycc_out = np.clip(np.asarray(rgb, dtype=np.float64), 0.0, 1.0) @ M_RGB2YCC.T
+    z_out = compress_ycc(ycc_out) if grid_model == "nonlinear" else ycc_out
+    z_cur = z_out.copy()
+    for _ in range(iterations):
+        delta = (build_grid_design(z_cur, grid_model=grid_model) @ grid) / 256.0
+        z_cur = z_out - delta
+    ycc_in = expand_ycc(z_cur) if grid_model == "nonlinear" else z_cur
+    return np.clip(ycc_in @ M_YCC2RGB.T, 0.0, 1.0)
+
+
+def grid_smoothness_metrics(grid_405x3: np.ndarray) -> dict:
+    """Compute 3D smoothness, energy, and clipping diagnostics for a 405x3 grid."""
+    vol = np.asarray(grid_405x3, dtype=np.float64).reshape(5, 9, 9, 3)
+    d1 = float(np.mean([np.abs(np.diff(vol, axis=a)).mean() for a in (0, 1, 2)]))
+    d2 = float(np.mean([np.abs(np.diff(vol, n=2, axis=a)).mean() for a in (0, 1, 2)]))
+    rms = float(np.sqrt(np.mean(vol ** 2)))
+    max_abs = float(np.max(np.abs(vol)))
+    clip_nodes = int(np.sum((vol <= -63.5) | (vol >= 62.5)))
+    gray_chroma_max = float(np.max(np.abs(vol[:, 4, 4, 1:])))
+    return {
+        "d1_mean": round(d1, 3),
+        "d2_mean": round(d2, 3),
+        "rms": round(rms, 3),
+        "max_abs": round(max_abs, 1),
+        "clip_nodes": clip_nodes,
+        "gray_chroma_max": round(gray_chroma_max, 1),
+    }
+
+
 def interpolate_grid(grid_405x3: np.ndarray, grid_model: str = DEFAULT_GRID_MODEL):
     """Return a callable applying a fixed 405x3 grid via scipy.ndimage.map_coordinates."""
     _validate_grid_model(grid_model)
