@@ -443,12 +443,16 @@ static int lut_exif_fsys_open(const char *path, int *out_fh, int mode)
 
 static int exif_read_pb_lut_tag(const char *path, char out[40]);
 
+static volatile uint32_t g_pb_sync_busy = 0u;
+
 /* Ensure g_pb_cached_tag matches the currently opened Playback photo (g_pb_seq),
  * arming g_osd_pb_text whenever the photo carries an EXIF LUT tag.
- * Per-frame visibility across the 3 Playback DISP states (0=WithInfo, 1=Fullscreen,
- * 2=Histogram) is gated synchronously on every VDF flip by zvc_osd_hud_pb_layout_mode()! */
+ * MUST be called synchronously from Sony's Playback UI thread only (never from
+ * exif_worker) so Fsys_Open/Fsys_Close never races with rapid Playback Delete
+ * or Image Database (MDB) updates. */
 static void exif_sync_pb_tag_now(void)
 {
+    if (__sync_lock_test_and_set(&g_pb_sync_busy, 1u) != 0u) return;
     uint32_t cur_seq = __atomic_load_n(&g_pb_seq, __ATOMIC_ACQUIRE);
     if (cur_seq != __atomic_load_n(&g_pb_sync_seq, __ATOMIC_ACQUIRE)) {
         char local_path[EXIF_PATH_MAX];
@@ -471,17 +475,22 @@ static void exif_sync_pb_tag_now(void)
         __atomic_store_n(&g_pb_hist_active, 0u, __ATOMIC_RELEASE);
         zvc_osd_hud_set_pb_text((const char *)0);
     }
+    __sync_lock_release(&g_pb_sync_busy);
 }
 
 /* ---- ACT_IconCreativeStylePb::WidgetUpdateSync Hook (+0x81f8f8) ---- */
 __attribute__((used))
 static uint32_t exif_on_cs_pb_update(void)
 {
-#ifdef ZVC_FLIGHT_DIAG
     int disp_mode = zvc_osd_hud_pb_layout_mode();
+#ifdef ZVC_FLIGHT_DIAG
     if (g_exif_pb_log < 24u) exif_diag_log("exif_cspb_hit", (uint32_t)disp_mode, g_pb_seq, 0);
 #endif
-    exif_sync_pb_tag_now();
+    /* Only open/read DCIM photo EXIF on-demand when actually on Mode 2 (Histogram)
+     * so normal Playback (WithInfo / Fullscreen) performs zero extra Fsys_Open calls. */
+    if (disp_mode == 2) {
+        exif_sync_pb_tag_now();
+    }
     return g_exif_vb + EXIF_VIEW_CS_PB_RESUME;
 }
 
@@ -905,27 +914,26 @@ static void *exif_worker(void *arg)
 
     for (;;) {
         uint32_t tick = __atomic_add_fetch(&g_exif_worker_tick, 1u, __ATOMIC_RELAXED);
+        int in_pb = g_exif_vb &&
+                    ((int (*)(void))(uintptr_t)(g_exif_vb + EXIF_VIEW_PB_EXIST))() != 0;
         int pending = 0;
-        /* 1. Drain ready post-capture EXIF jobs without per-job 400ms serial sleeps:
-         *    process immediately once Fsys_Close fired or after a 100ms settle window,
-         *    retrying transiently-flushing files across ticks (>50 files/sec throughput). */
-        for (uint32_t i = 0; i < EXIF_WRITE_SLOTS; i++) {
-            if (__atomic_load_n(&g_jobs[i].ready, __ATOMIC_ACQUIRE) == 1u) {
-                pending = 1;
-                int is_closed = (__atomic_load_n(&g_jobs[i].closed, __ATOMIC_ACQUIRE) != 0u);
-                uint32_t age = tick - g_jobs[i].enq_tick;
-                if (is_closed || age >= 4u) {
-                    if (exif_process_write_job(&g_jobs[i]) || ++g_jobs[i].retries >= 24u) {
-                        __atomic_store_n(&g_jobs[i].ready, 0u, __ATOMIC_RELEASE);
+
+        /* 1. Drain ready post-capture EXIF write jobs ONLY when not in Playback:
+         *    never issue background Fsys_Open/Write while the user may be deleting
+         *    photos or updating Sony's Image Database (MDB) in Playback. */
+        if (!in_pb) {
+            for (uint32_t i = 0; i < EXIF_WRITE_SLOTS; i++) {
+                if (__atomic_load_n(&g_jobs[i].ready, __ATOMIC_ACQUIRE) == 1u) {
+                    pending = 1;
+                    int is_closed = (__atomic_load_n(&g_jobs[i].closed, __ATOMIC_ACQUIRE) != 0u);
+                    uint32_t age = tick - g_jobs[i].enq_tick;
+                    if (is_closed || age >= 4u) {
+                        if (exif_process_write_job(&g_jobs[i]) || ++g_jobs[i].retries >= 24u) {
+                            __atomic_store_n(&g_jobs[i].ready, 0u, __ATOMIC_RELEASE);
+                        }
                     }
                 }
             }
-        }
-
-        /* 2. Playback tag preload & exit cleanup */
-        int in_pb = g_exif_vb &&
-                    ((int (*)(void))(uintptr_t)(g_exif_vb + EXIF_VIEW_PB_EXIST))() != 0;
-        if (!in_pb) {
             if (__atomic_load_n(&g_pb_hist_active, __ATOMIC_ACQUIRE) || pb_hud_shown) {
                 __atomic_store_n(&g_pb_hist_active, 0u, __ATOMIC_RELEASE);
                 zvc_osd_hud_set_pb_text((const char *)0);
@@ -936,10 +944,9 @@ static void *exif_worker(void *arg)
             last_pb_seq = 0xffffffffu;
 #endif
         } else {
-            if (__atomic_load_n(&g_pb_seq, __ATOMIC_ACQUIRE) !=
-                __atomic_load_n(&g_pb_sync_seq, __ATOMIC_ACQUIRE)) {
-                exif_sync_pb_tag_now();
-            }
+            /* Never call exif_sync_pb_tag_now() / Fsys_Open from this background
+             * thread during Playback — Histogram LUT badges are synced strictly
+             * on Sony's UI thread in exif_on_cs_pb_update() (mode == 2 only). */
             if (__atomic_load_n(&g_pb_hist_active, __ATOMIC_ACQUIRE)) {
                 pb_hud_shown = 1;
             }

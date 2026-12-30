@@ -6,6 +6,10 @@
 
 ---
 
+- **`v0.7.1`**:
+  - **Fixed rapid photo deletion triggering "Recovering Database / Writing to the memory card was not completed correctly" and reboot**: Removed the 80 ms background `exif_worker()` polling of DCIM photos during playback in `lut_exif.c` and paused pending post-capture EXIF jobs while in playback; restricted playback tag reads strictly to Sony's synchronous UI callback with an atomic re-entrancy guard and Histogram-screen gating (`pb_layout_mode == 2`), eliminating `Fsys` handle contention with Sony's Delete / MDB transaction (verified on real FW 2.03 hardware).
+  - **Fixed low-strength (`1..9`) LUT blending interpolating toward raw identity/neutral instead of native Standard (`ST`)**: Updated `module_fl4.c` and `stub_fl4.c` so Stage 1 (3×3 matrix) and Stage 2 (24-term dynamic chroma) blend directly from Sony's live WB-calibrated native `ST` matrix (with a per-descriptor cache preventing multi-frame feedback drift) and native `ST` 24-term chroma table (`0x63b03fb9`), aligning all 4 ISP stages strictly from native `ST` at 0% to the full look at 100% (strength 10 output remains bit-identical to `v0.7.0`).
+  - Updated in-camera plugin version display to `v0.7.1`.
 - **`v0.7.0`**:
   - **Added native Level + Histogram Dual HUD (`dual_hud`, [#22](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/22))**: Available on Tab 7 Page 5 (renamed from `Zoom Lever` to `Extra Tools`) Row 3, simultaneously showing the electronic level and live histogram in Stills and Movie / S&Q modes with upper dial-hint collision avoidance; atomically persisted to `/setting/zvc/dual_hud.cfg` with zero hooks when disabled.
   - **Added in-camera Plugin Version display ([#17](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/17))**: Tab 7 Page 5 Row 4 shows the installed plugin version (`v0.7.0`) read-only.

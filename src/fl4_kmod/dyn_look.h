@@ -111,7 +111,8 @@ enum ZvcHook {
 typedef struct {
     uint32_t generation, sel, mask, chroma_mode;
     int16_t matrix[9], coef[8];
-    uint16_t pad;
+    uint8_t strength10;
+    int8_t saturation;
 } ZvcCoordSnapshot;
 
 #if ZVC_HAS_CHROMA_READER

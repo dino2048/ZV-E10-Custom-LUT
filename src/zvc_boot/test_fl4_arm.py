@@ -129,7 +129,7 @@ int test_main(unsigned run_patch)
 #if ZVC_ENABLE_DYNAMIC_CHROMA
     CHECK(one.chroma_mode == ZVC_CHROMA_FULL);
 #else
-    CHECK(one.coef[0] == -15);
+    CHECK(one.coef[0] == -31);
 #endif
     CHECK(one.gamma[0] >= 162 && one.gamma[95] == 1023);
     CHECK(one.grid[0] == 0x0060027f);
@@ -896,6 +896,28 @@ def test_live_view_off():
                 assert actual == expected, (channel, mode, index)
         assert live(dest_index, native_pointer=True, enabled=True, pp=pp, pe=pe)[-1] == native_grid
     print("PASS: strong LUT to Off/PP/PE restores LiveView matrix, 24-coefficient chroma, EC Gamma and 1620-byte grid on the first handoff")
+
+    # Verify low-strength blending interpolates from Sony's live stock ST matrix
+    # and 24-term chroma (not identity matrix / {0,0,0,0,128,128,128,128}) and
+    # produces no multi-frame feedback drift.
+    half = (5 << 24) | sum(9 << shift for shift in (0, 5, 10, 15))
+    assert patched.call("zvc_write_hook", 0x7E5D, half, 1) == 0
+    f1 = live()
+    f2 = live()
+    assert f1[0] == f2[0] and f1[2] == f2[2] and f1[3] == f2[3], "multi-frame blend drift"
+    stock_m = struct.unpack("<9h", baseline[0])
+    full_m = struct.unpack("<9h", styled[0])
+    half_m = struct.unpack("<9h", f1[0])
+    blend5 = (5 * 52429 + 256) >> 9
+    expected_m = tuple(s + (((t - s) * blend5 + 512) >> 10) for s, t in zip(stock_m, full_m))
+    assert half_m == expected_m, (half_m, expected_m)
+    stock_c24 = struct.unpack("<24h", baseline[2])
+    full_c24 = struct.unpack("<24h", styled[2])
+    half_c24 = struct.unpack("<24h", f1[2])
+    expected_c24 = tuple(s + (((t - s) * blend5 + 512) >> 10) for s, t in zip(stock_c24, full_c24))
+    assert half_c24 == expected_c24, (half_c24, expected_c24)
+    assert f1[3] == struct.pack("<8h", *expected_c24[:8]), "output chroma diverged from stock-ST blend"
+    print("PASS: low-strength blending interpolates cleanly from live stock ST matrix & 24-term chroma with zero drift")
 
 
 def test():

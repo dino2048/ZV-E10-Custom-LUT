@@ -237,10 +237,15 @@ static int read_coord_snapshot(ZvcCoordSnapshot *out, void *chroma_snapshot)
         (void)chroma_snapshot;
 #endif
         if (out->sel) {
+            out->strength10 = (uint8_t)src->strength10;
+            out->saturation = src->saturation;
             for (unsigned int i = 0; i < 9u; i++)
                 out->matrix[i] = src->matrix[i];
             for (unsigned int i = 0; i < 8u; i++)
                 out->coef[i] = src->coef[i];
+        } else {
+            out->strength10 = 10u;
+            out->saturation = 0;
         }
         data_barrier();
         if (observed == generation)
@@ -289,32 +294,15 @@ int zvc_read_grid_snapshot(ZvcGridSnapshot *out)
 static void build_color(volatile ZvcLiveSnapshot *out, const ZvcLookSlotPacket *look,
                         int blend, int saturation)
 {
-    static const int16_t eye[9] = {1024, 0, 0, 0, 1024, 0, 0, 0, 1024};
-    static const int weights[3] = {306, 601, 117};
-    int matrix[9];
+    (void)blend;
+    (void)saturation;
+    /* Store the unblended full-strength look target here; stub_fl4 blends
+     * against Sony's live WB-calibrated stock ST matrix and chroma at runtime. */
     for (unsigned int i = 0; i < 9; i++)
-        matrix[i] = eye[i] + (((look->matrix[i] - eye[i]) * blend + 512) >> 10);
-    int gain = 1024 + saturation * 64;
-    for (unsigned int row = 0; row < 3; row++)
-        for (unsigned int col = 0; col < 3; col++) {
-            int acc = 0;
-            for (unsigned int k = 0; k < 3; k++) {
-                int mix = ((1024 - gain) * weights[k]) >> 10;
-                if (row == k)
-                    mix += gain;
-                acc += mix * matrix[k * 3 + col];
-            }
-            out->matrix[row * 3 + col] = (int16_t)((acc + 512) >> 10);
-        }
-
+        out->matrix[i] = look->matrix[i];
 #if !ZVC_ENABLE_DYNAMIC_CHROMA
-    for (unsigned int i = 0; i < 8; i++) {
-        int neutral = i < 4 ? 0 : 128;
-        int value = neutral + (((look->coef[i] - neutral) * blend + 512) >> 10);
-        if (i >= 4)
-            value = (value * (1024 + saturation * 48) + 512) >> 10;
-        out->coef[i] = (int16_t)(value > 255 ? 255 : value);
-    }
+    for (unsigned int i = 0; i < 8; i++)
+        out->coef[i] = look->coef[i];
 #endif
 }
 

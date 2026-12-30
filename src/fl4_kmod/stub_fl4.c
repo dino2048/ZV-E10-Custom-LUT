@@ -51,15 +51,72 @@ void style_copy_entry(void) {
         "strb r0, [r4, #0x2d]\n"
         "lsrs r0, r1, #16\n"
         "ldr pc, =0x635d199d\n"
+        ".ltorg\n"
         :: "i"(ZVC_STYLE_STD_ACTIVE));
 }
+
+static inline int16_t ld16s(uint32_t a) { return *(volatile int16_t *)a; }
 
 static void copy_out(uint32_t dst, const int16_t *src, int n) {
     for (int i = 0; i < n; i++) st16(dst + (uint32_t)(2 * i), (uint16_t)src[i]);
 }
 
+/* Per-descriptor cache of Sony's live WB-calibrated stock ST 3x3 matrix
+ * (and fixed 8-term chroma when dynamic chroma is disabled). Prevents
+ * multi-frame feedback drift if Sony reuses b3 across frames without
+ * rewriting b3+0x50, while picking up fresh WB matrix updates immediately. */
+#define ZVC_MAT_CACHE_SLOTS 4u
+typedef struct {
+    uint32_t b3_va;
+    int16_t stock_mat[9];
+    int16_t last_out_mat[9];
+#if !ZVC_ENABLE_DYNAMIC_CHROMA
+    int16_t stock_coef[8];
+    int16_t last_out_coef[8];
+    uint8_t coef_valid;
+#endif
+    uint8_t mat_valid;
+} ZvcStockCoordCache;
+
+static ZvcStockCoordCache stock_coord_cache[ZVC_MAT_CACHE_SLOTS];
+static unsigned int stock_coord_next;
+
+static ZvcStockCoordCache *find_stock_coord_cache(uint32_t b3_va) {
+    for (unsigned int i = 0; i < ZVC_MAT_CACHE_SLOTS; i++) {
+        if (stock_coord_cache[i].b3_va == b3_va &&
+            stock_coord_cache[i].mat_valid)
+            return &stock_coord_cache[i];
+    }
+    for (unsigned int i = 0; i < ZVC_MAT_CACHE_SLOTS; i++) {
+        if (!stock_coord_cache[i].mat_valid) {
+            stock_coord_cache[i].b3_va = b3_va;
+#if !ZVC_ENABLE_DYNAMIC_CHROMA
+            stock_coord_cache[i].coef_valid = 0u;
+#endif
+            return &stock_coord_cache[i];
+        }
+    }
+    unsigned int slot = stock_coord_next;
+    stock_coord_next = (slot + 1u) & (ZVC_MAT_CACHE_SLOTS - 1u);
+    stock_coord_cache[slot].b3_va = b3_va;
+    stock_coord_cache[slot].mat_valid = 0u;
+#if !ZVC_ENABLE_DYNAMIC_CHROMA
+    stock_coord_cache[slot].coef_valid = 0u;
+#endif
+    return &stock_coord_cache[slot];
+}
+
+static void invalidate_stock_coord_cache(void) {
+    for (unsigned int i = 0; i < ZVC_MAT_CACHE_SLOTS; i++) {
+        stock_coord_cache[i].mat_valid = 0u;
+#if !ZVC_ENABLE_DYNAMIC_CHROMA
+        stock_coord_cache[i].coef_valid = 0u;
+#endif
+    }
+}
+
 /* ---- Hook 1: Matrix + Coef at 0x63de876e ---- */
-static inline __attribute__((always_inline))
+static __attribute__((noinline))
 void apply_coord_snapshot(uint32_t C, uint32_t B, const ZvcCoordSnapshot *live) {
     uint32_t mask = live->mask;
     if (!B || !live->sel)
@@ -67,14 +124,65 @@ void apply_coord_snapshot(uint32_t C, uint32_t B, const ZvcCoordSnapshot *live) 
     uint32_t b3 = *(volatile uint32_t *)(B + 0x0c);
     if (b3 == 0) return;
 
+    unsigned int strength = live->strength10 > 10u ? 10u : live->strength10;
+    int blend = (int)((strength * 52429u + 256u) >> 9);
+    ZvcStockCoordCache *mc = find_stock_coord_cache(b3);
+
     if (mask & 1u) {
-        copy_out(b3 + 0x50, live->matrix, 9);
+        int16_t cur[9];
+        int same = mc->mat_valid;
+        for (int i = 0; i < 9; i++) {
+            cur[i] = ld16s(b3 + 0x50u + (uint32_t)(2 * i));
+            if (same && cur[i] != mc->last_out_mat[i])
+                same = 0;
+        }
+        if (!same) {
+            for (int i = 0; i < 9; i++)
+                mc->stock_mat[i] = cur[i];
+        }
+
+        int blended[9];
+        if (strength >= 10u) {
+            for (int i = 0; i < 9; i++)
+                blended[i] = live->matrix[i];
+        } else {
+            for (int i = 0; i < 9; i++)
+                blended[i] = mc->stock_mat[i] +
+                             (((live->matrix[i] - mc->stock_mat[i]) * blend + 512) >> 10);
+        }
+
+        int16_t out_mat[9];
+        if (live->saturation == 0) {
+            for (int i = 0; i < 9; i++)
+                out_mat[i] = (int16_t)blended[i];
+        } else {
+            static const int weights[3] = {306, 601, 117};
+            int gain = 1024 + (int)live->saturation * 64;
+            for (unsigned int row = 0; row < 3; row++) {
+                for (unsigned int col = 0; col < 3; col++) {
+                    int acc = 0;
+                    for (unsigned int k = 0; k < 3; k++) {
+                        int mix = ((1024 - gain) * weights[k]) >> 10;
+                        if (row == k)
+                            mix += gain;
+                        acc += mix * blended[k * 3 + col];
+                    }
+                    out_mat[row * 3 + col] = (int16_t)((acc + 512) >> 10);
+                }
+            }
+        }
+
+        for (int i = 0; i < 9; i++)
+            mc->last_out_mat[i] = out_mat[i];
+        mc->mat_valid = 1u;
+
+        copy_out(b3 + 0x50, out_mat, 9);
         uint32_t b0 = *(volatile uint32_t *)B;
         uint32_t t = b0 ? *(volatile uint32_t *)b0 : 0;
         if (t != 0) {
             static const uint8_t tidx[9] = { 0, 3, 6, 1, 4, 7, 2, 5, 8 };
             for (int i = 0; i < 9; i++) {
-                st16(t + 0xae + (uint32_t)(2 * i), (uint16_t)live->matrix[tidx[i]]);
+                st16(t + 0xae + (uint32_t)(2 * i), (uint16_t)out_mat[tidx[i]]);
             }
         }
     }
@@ -83,10 +191,36 @@ void apply_coord_snapshot(uint32_t C, uint32_t B, const ZvcCoordSnapshot *live) 
     if ((mask & 2u) && live->chroma_mode != ZVC_CHROMA_FULL) {
         uint32_t S = (C != 0) ? *(volatile uint32_t *)C : 0;
         if (S != 0 && ld8(S + 0x4e) == 0 && ld8(S + 0xc4) == 0) {
-            copy_out(b3 + 0x36, live->coef, 8);
+            int16_t cur_c[8];
+            int same_c = mc->coef_valid;
+            for (int i = 0; i < 8; i++) {
+                cur_c[i] = ld16s(b3 + 0x36u + (uint32_t)(2 * i));
+                if (same_c && cur_c[i] != mc->last_out_coef[i])
+                    same_c = 0;
+            }
+            if (!same_c) {
+                for (int i = 0; i < 8; i++)
+                    mc->stock_coef[i] = cur_c[i];
+            }
+            int16_t out_c[8];
+            int gain = 1024 + (int)live->saturation * 48;
+            for (int i = 0; i < 8; i++) {
+                int v = strength >= 10u
+                      ? live->coef[i]
+                      : mc->stock_coef[i] +
+                        (((live->coef[i] - mc->stock_coef[i]) * blend + 512) >> 10);
+                if (i >= 4 && live->saturation != 0)
+                    v = (v * gain + 512) >> 10;
+                int low = i < 4 ? -256 : 0;
+                v = v < low ? low : v > 255 ? 255 : v;
+                out_c[i] = (int16_t)v;
+                mc->last_out_coef[i] = out_c[i];
+            }
+            mc->coef_valid = 1u;
+            copy_out(b3 + 0x36, out_c, 8);
             if (ld8(S + 3) != 0 && ld8(S + 1) != 0) {
                 uint32_t b2 = *(volatile uint32_t *)(B + 0x08);
-                if (b2 != 0) copy_out(b2 + 0x6a, live->coef, 8);
+                if (b2 != 0) copy_out(b2 + 0x6a, out_c, 8);
             }
         }
     }
@@ -94,13 +228,17 @@ void apply_coord_snapshot(uint32_t C, uint32_t B, const ZvcCoordSnapshot *live) 
 }
 
 void stub_coord_c(uint32_t C, uint32_t B) {
-    if (!B || zvc_should_bypass())
+    if (!B || zvc_should_bypass()) {
+        invalidate_stock_coord_cache();
         return;
+    }
     ZvcCoordSnapshot live;
     int ok = zvc_read_coord_snapshot(&live);
     zvc_last_sampled[ZVC_COORD] = live.generation;
-    if (ok)
+    if (ok && live.sel)
         apply_coord_snapshot(C, B, &live);
+    else
+        invalidate_stock_coord_cache();
 }
 
 __attribute__((naked, noinline)) void stub_entry(void) {
@@ -117,6 +255,7 @@ __attribute__((naked, noinline)) void stub_entry(void) {
         "ldmia sp!, {r4,r5,r6,lr}\n"
         "ldr  r12, =0x63b02269\n"
         "bx   r12\n"
+        ".ltorg\n"
     );
 }
 
@@ -577,22 +716,44 @@ static __attribute__((noinline)) void submit_chroma(uint32_t C, uint32_t B,
     uint32_t b3 = *(const uint32_t *)(B + 0x0c);
     if (!s || !b3 || ld8(s + 0x4e) || ld8(s + 0xc4))
         return;
-    if (live->applied && live->strength10 == 10 && !live->saturation)
+    /* When reader_detour ran (live->applied), Sony's native WB interpolator
+     * already produced the exact stock-ST -> LUT strength-blended chroma in
+     * b3+0x36. Only post-apply user saturation when nonzero. */
+    if (live->applied && !live->saturation)
         return;
 
-    int16_t correction[8];
-    if (!live->applied)
-        ((void (*)(int16_t *, uint32_t))0x63b024b5u)(correction, C);
     uint32_t b2 = ld8(s + 3) && ld8(s + 1) ? *(const uint32_t *)(B + 8) : 0;
-    int blend = (int)((live->strength10 * 52429u + 256u) >> 9);
     int gain = 1024 + live->saturation * 48;
+    if (live->applied) {
+        for (unsigned int i = 4; i < 8; i++) {
+            uint32_t at = 2u * i;
+            int value = *(volatile int16_t *)(b3 + 0x36 + at);
+            value = (value * gain + 512) >> 10;
+            uint16_t output = (uint16_t)limit_chroma(i, value);
+            st16(b3 + 0x36 + at, output);
+            if (b2)
+                st16(b2 + 0x6a + at, output);
+        }
+        return;
+    }
+
+    int16_t correction[8];
+    int16_t stock24[24];
+    unsigned int strength = live->strength10 > 10u ? 10u : live->strength10;
+    if (strength < 10u) {
+        uint32_t c1 = ((const uint32_t *)C)[1];
+        uint32_t std_slot = (c1 && ld8(c1 + 3u) != 0u) ? 0u : 4u;
+        ((void (*)(int16_t *, uint32_t, uint32_t))0x63b03fb9u)(stock24, std_slot, C);
+    }
+    ((void (*)(int16_t *, uint32_t))0x63b024b5u)(correction, C);
+    int blend = (int)((strength * 52429u + 256u) >> 9);
     for (unsigned int i = 0; i < 8; i++) {
-        int neutral = i < 4 ? 0 : 128;
         uint32_t at = 2u * i;
-        int value = live->applied ? *(volatile int16_t *)(b3 + 0x36 + at)
-                                  : limit_chroma(i, live->coef24[i] + correction[i]);
-        value = neutral + (((value - neutral) * blend + 512) >> 10);
-        if (i >= 4)
+        int target = limit_chroma(i, live->coef24[i] + correction[i]);
+        int value = strength >= 10u
+                  ? target
+                  : stock24[i] + (((target - stock24[i]) * blend + 512) >> 10);
+        if (i >= 4 && live->saturation != 0)
             value = (value * gain + 512) >> 10;
         uint16_t output = (uint16_t)limit_chroma(i, value);
         st16(b3 + 0x36 + at, output);
@@ -697,11 +858,13 @@ uint32_t zvc_fl24_coord_entry(uint32_t C, uint32_t B)
     ((Stage)0x63de8ec7u)(C, B);
     if (!bypass)
         zvc_last_sampled[ZVC_COORD] = live.coord.generation;
-    if (ok) {
+    if (ok && live.coord.sel) {
         apply_coord_snapshot(C, B, &live.coord);
 #if ZVC_ENABLE_DYNAMIC_CHROMA
         submit_chroma(C, B, &live);
 #endif
+    } else {
+        invalidate_stock_coord_cache();
     }
     return ((uint32_t (*)(uint32_t, uint32_t))0x63b02269u)(C, B);
 }
@@ -714,6 +877,38 @@ const int16_t zvc_fl24_table[24] = {
     -75,  38, -66,  67,  28, -24, 63,  -8
 };
 #endif
+
+static __attribute__((noinline, used)) void zvc_fl24_fill_table(
+    int16_t *out24, uint32_t slot_idx, uint32_t C, ZvcChromaSnapshot *live)
+{
+    int16_t corr[8];
+    unsigned int strength = live->strength10 > 10u ? 10u : live->strength10;
+    if (strength < 10u) {
+        /* Load Sony's native ST 24-term chroma table (already includes corr)
+         * as the 0% baseline before blending toward the active LUT table. */
+        ((void (*)(int16_t *, uint32_t, uint32_t))0x63b03fb9u)(out24, slot_idx, C);
+    }
+    ((void (*)(int16_t *, uint32_t))0x63b024b5u)(corr, C);
+    live->applied = 1u;
+    if (strength >= 10u) {
+        for (unsigned int i = 0; i < 8u; i++) {
+            int b = live->coef24[i] + corr[i];
+            out24[i] = (int16_t)b;
+            out24[i + 8u] = (int16_t)(b + live->coef24[i + 8u]);
+            out24[i + 16u] = (int16_t)(b + live->coef24[i + 16u]);
+        }
+        return;
+    }
+    int blend = (int)((strength * 52429u + 256u) >> 9);
+    for (unsigned int i = 0; i < 8u; i++) {
+        int b = live->coef24[i] + corr[i];
+        int t1 = b + live->coef24[i + 8u];
+        int t2 = b + live->coef24[i + 16u];
+        out24[i]       = (int16_t)(out24[i]       + (((b  - out24[i])       * blend + 512) >> 10));
+        out24[i + 8u]  = (int16_t)(out24[i + 8u]  + (((t1 - out24[i + 8u])  * blend + 512) >> 10));
+        out24[i + 16u] = (int16_t)(out24[i + 16u] + (((t2 - out24[i + 16u]) * blend + 512) >> 10));
+    }
+}
 
 __attribute__((naked, noinline)) void reader_detour(void)
 {
@@ -736,33 +931,8 @@ __attribute__((naked, noinline)) void reader_detour(void)
         "ldr  r3, [r5, #12]\n"
         "cmp  r3, #2\n"
         "bne  1f\n"
-        "mov  r4, r0\n"
-        "sub  sp, sp, #16\n"
-        "mov  r0, sp\n"
-        "mov  r1, r2\n"
-        "ldr  r12, =0x63b024b5\n"
-        "blx  r12\n"
-        "mov  r0, #1\n"
-        "str  r0, [r5, #100]\n"
-        "add  r5, r5, #52\n"
-        "mov  r6, #0\n"
-        "2:\n"
-        "ldrh r0, [r5, r6]\n"
-        "ldrh r1, [sp, r6]\n"
-        "add  r0, r0, r1\n"
-        "add  r3, r4, r6\n"
-        "strh r0, [r3]\n"
-        "add  r12, r5, r6\n"
-        "ldrh r1, [r12, #16]\n"
-        "add  r1, r0, r1\n"
-        "strh r1, [r3, #16]\n"
-        "ldrh r1, [r12, #32]\n"
-        "add  r1, r0, r1\n"
-        "strh r1, [r3, #32]\n"
-        "add  r6, r6, #2\n"
-        "cmp  r6, #16\n"
-        "bne  2b\n"
-        "add  sp, sp, #16\n"
+        "mov  r3, r5\n"
+        "bl   zvc_fl24_fill_table\n"
         "b    3f\n"
         "1:\n"
         "ldr  r12, =0x63b03fb9\n"
@@ -778,6 +948,7 @@ __attribute__((naked, noinline)) void reader_detour(void)
         "ldr  lr, =0x63b00863\n"
         "ldr  r12, =0x63b0086b\n"
         "bx   r12\n"
+        ".ltorg\n"
     );
 }
 #endif

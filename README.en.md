@@ -103,7 +103,7 @@ The installer scripts handle verification and backups automatically; users unfam
 | [Preset look bundles](looks/README.en.md) | Look lists, standalone downloads, and fit sources for all 14 preset bundles |
 | [Warm Boot Image (WBI) guide](docs/wbi.en.md) | Standalone WBI check & invalidation if the 7th tab does not appear after reboot |
 | [Disable, uninstall, and recover](docs/recovery.en.md) | Disable while keeping user data, remove preload, and `boot.guard` behavior |
-| [Full changelog](docs/changelog.en.md) | Complete release history from `v0.2.0` to `v0.7.0` |
+| [Full changelog](docs/changelog.en.md) | Complete release history from `v0.2.0` to `v0.7.1` |
 
 ### For color-science enthusiasts and developers
 

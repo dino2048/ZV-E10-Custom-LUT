@@ -5,7 +5,7 @@
  * Chinese labels, every other language falls back to plain ASCII English. */
 #define ZVC_LANG_ZH_CN 7
 #define ZVC_LANG_ZH_TW 8
-#define ZVC_PLUGIN_VERSION "v0.7.0"
+#define ZVC_PLUGIN_VERSION "v0.7.1"
 
 /* Unified UI string IDs served from libzvc_preload.so (zvc_sd_lang_text). */
 enum {
