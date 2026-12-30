@@ -20,6 +20,7 @@
   <a href="#-快速开始">快速开始</a> ·
   <a href="docs/install.md">安装指南</a> ·
   <a href="docs/usage.md">使用指南与须知</a> ·
+  <a href="https://dino2048.github.io/ZV-E10-Custom-LUT/">在线滤镜预览</a> ·
   <a href="looks/README.md">14 套预置滤镜包</a> ·
   <a href="docs/changelog.md">更新日志</a> ·
   <a href="docs/recovery.md">停用与恢复</a>
@@ -88,6 +89,7 @@
 | [机内操作指南与使用须知](docs/usage.md) | 第 7 标签全部功能的操作步骤、模式前提、触控范围、兼容共存与色彩预期 |
 | [安装指南](docs/install.md) | 2.02 / 2.03 环境准备、备份、安装与冷启动验收步骤 |
 | [SD 卡热更新与自由拼包](docs/sd-update.md) | 用 SD 卡多包热切换滤镜，以及用 `.zvelook` 打包自己的滤镜包 |
+| [在线滤镜预览与拼包](https://dino2048.github.io/ZV-E10-Custom-LUT/) | 纯本地浏览器四管道模拟：浏览全部 14 套预置包、拖入 ZV-E10 照片（自动识别 EXIF/创意风格/已套 LUT）、对比外部 `.cube` 并自选拼包导出 `.bin` |
 | [预置滤镜包](looks/README.md) | 查看 14 套预置滤镜包清单、单独下载及拟合来源 |
 | [暖启动镜像（WBI）处理](docs/wbi.md) | 装完重启未出现「自定义」标签时的独立 WBI 检查与失效步骤 |
 | [停用、卸载与恢复](docs/recovery.md) | 保留数据停用插件、移除预加载配置与 `boot.guard` 启动保护说明 |

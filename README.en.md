@@ -20,6 +20,7 @@
   <a href="#-getting-started">Getting started</a> ·
   <a href="docs/install.en.md">Installation</a> ·
   <a href="docs/usage.en.md">Usage guide</a> ·
+  <a href="https://dino2048.github.io/ZV-E10-Custom-LUT/">Online Look Previewer</a> ·
   <a href="looks/README.en.md">14 preset bundles</a> ·
   <a href="docs/changelog.en.md">Changelog</a> ·
   <a href="docs/recovery.en.md">Recovery</a>
@@ -88,6 +89,7 @@ The installer scripts handle verification and backups automatically; users unfam
 | [In-Camera Usage Guide & Notes](docs/usage.en.md) | Detailed controls, mode prerequisites, touch scope, coexistence, and color expectations |
 | [Installation guide](docs/install.en.md) | Step-by-step backup, installation, and cold-boot verification for 2.02 / 2.03 |
 | [SD card hot import and bundle packing](docs/sd-update.en.md) | Hot-swap bundles from an SD card and pack your own `.zvelook` recipes |
+| [Online Look Previewer & Pack Builder](https://dino2048.github.io/ZV-E10-Custom-LUT/) | 100% local browser 4-stage ISP simulator: browse all 14 preset packs, drop ZV-E10 photos (with EXIF / Creative Style / Custom LUT detection), compare against `.cube`, and export custom `.bin` packs |
 | [Preset look bundles](looks/README.en.md) | Look lists, standalone downloads, and fit sources for all 14 preset bundles |
 | [Warm Boot Image (WBI) guide](docs/wbi.en.md) | Standalone WBI check & invalidation if the 7th tab does not appear after reboot |
 | [Disable, uninstall, and recover](docs/recovery.en.md) | Disable while keeping user data, remove preload, and `boot.guard` behavior |

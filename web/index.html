@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ZV-E10 Custom LUT — 四管道机内滤镜预览器</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23171a21'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23f59e0b'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-title">ZV-E10 Custom LUT</span>
+      <div class="workspace-tabs" id="workspaceTabs">
+        <button type="button" class="ws-tab active" data-ws="preview" data-i18n="wsPreview">机内滤镜预览</button>
+        <button type="button" class="ws-tab" data-ws="compare" data-i18n="wsCompare">拟合对比 (.bin vs .cube)</button>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <label class="btn btn-primary" for="photoInput" data-i18n="uploadPhoto">导入 ST 照片</label>
+      <input id="photoInput" type="file" accept="image/*,.arw,.ARW" hidden />
+
+      <select id="sampleSelect" class="select-compact" title="Sample Scene"></select>
+
+      <div class="segmented" id="viewSwitch">
+        <button type="button" class="seg-btn active" data-view="split" data-i18n="viewSplit">分屏对比</button>
+        <button type="button" class="seg-btn" data-view="single" data-i18n="viewSingle">单图预览</button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <button type="button" class="btn" id="btnExportImg" data-i18n="exportImg">导出效果图</button>
+      <button type="button" class="btn btn-accent" id="btnToggleBuilder">
+        <span data-i18n="myPack">自选拼包</span>
+        <span class="pill" id="builderCount">0/18</span>
+      </button>
+      <button type="button" class="btn btn-ghost" id="btnLang">EN</button>
+    </div>
+  </header>
+
+  <div id="noticeBanner" class="notice-banner hidden"></div>
+
+  <main class="workspace">
+    <!-- Col 1: Camera 4-Stage .bin Packs (14 Official + User .bin/.zvelook) -->
+    <aside class="panel panel-packs">
+      <div class="panel-header">
+        <span class="panel-title" data-i18n="packsTitle">滤镜包 (14)</span>
+        <label class="btn btn-sm" for="binInput" data-i18n="importBin">+ .bin</label>
+        <input id="binInput" type="file" accept=".bin,.zvelook,.json" multiple hidden />
+      </div>
+
+      <div id="packList" class="pack-list"></div>
+
+      <div class="panel-footer-note">
+        <span data-i18n="localNote">本地四管道模拟，照片不上传。</span>
+      </div>
+    </aside>
+
+    <!-- Col 2: Looks inside selected pack -->
+    <aside class="panel panel-looks">
+      <div class="panel-header">
+        <span class="panel-title" id="currentPackTitle" data-i18n="looksTitle">包内滤镜</span>
+      </div>
+
+      <div class="pack-select-wrap">
+        <input id="lookSearch" type="search" class="search-input" data-i18n-placeholder="searchLooks" placeholder="筛选当前包内滤镜..." />
+      </div>
+
+      <div id="lookList" class="look-list"></div>
+    </aside>
+
+    <!-- Col 3: Interactive Comparison Stage -->
+    <section class="stage-wrap" id="dropZone">
+      <div class="stage-canvas-box" id="stageBox">
+        <canvas id="previewCanvas"></canvas>
+
+        <div class="wipe-line" id="wipeLine">
+          <div class="wipe-handle" aria-label="Drag to compare">
+            <span>‹›</span>
+          </div>
+        </div>
+
+        <div class="stage-tag stage-tag-left" id="tagLeft">Original</div>
+        <div class="stage-tag stage-tag-right" id="tagRight">Look</div>
+
+        <label class="sample-drop-pill" id="sampleDropPill" for="photoInput">
+          <span class="sample-drop-icon">📷</span>
+          <span data-i18n="sampleDropHint">当前为示例图 · 直接把你的 ZV-E10 照片（JPG / ARW）拖到这里，或点此导入</span>
+        </label>
+      </div>
+
+      <div class="stage-bar">
+        <div class="stage-bar-left">
+          <span id="photoMeta" class="meta-text"></span>
+          <span id="exifBadge" class="exif-badge hidden"></span>
+        </div>
+        <span class="meta-hint" data-i18n="stHint">按住空格看原图 · 导出自动使用原图全分辨率</span>
+      </div>
+
+      <div class="drop-overlay hidden" id="dropOverlay">
+        <div class="drop-box" data-i18n="dropHint">松开鼠标导入照片、相机 .bin 滤镜，或对比用 .cube 文件</div>
+      </div>
+    </section>
+
+    <!-- Col 4: Context-Aware Right Panel (Preview Mode = Sliders; Compare Mode = .cube Panel) -->
+    <aside class="panel panel-right">
+      <!-- Mode 1: Pure In-Camera Controls (zero .cube clutter) -->
+      <div id="rightPreviewPane" class="right-pane">
+        <div class="panel-header">
+          <span class="panel-title" data-i18n="controlsTitle">机内微调参数</span>
+          <button type="button" class="btn btn-sm" id="btnResetSliders" data-i18n="reset">重置</button>
+        </div>
+
+        <div class="active-look-bar">
+          <span class="active-look-badge" data-i18n="cameraTag">机内 .bin</span>
+          <span class="active-look-name" id="activeLookName">—</span>
+        </div>
+
+        <div class="sliders-box" id="slidersBox">
+          <div class="slider-row">
+            <div class="slider-meta">
+              <label for="slStrength" data-i18n="slStrength">滤镜强度</label>
+              <span class="slider-val" id="valStrength">10</span>
+            </div>
+            <input id="slStrength" type="range" min="1" max="10" step="1" value="10" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-meta">
+              <label for="slContrast" data-i18n="slContrast">对比度</label>
+              <span class="slider-val" id="valContrast">0</span>
+            </div>
+            <input id="slContrast" type="range" min="-9" max="9" step="1" value="0" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-meta">
+              <label for="slHighlights" data-i18n="slHighlights">高光</label>
+              <span class="slider-val" id="valHighlights">0</span>
+            </div>
+            <input id="slHighlights" type="range" min="-9" max="9" step="1" value="0" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-meta">
+              <label for="slShadows" data-i18n="slShadows">阴影</label>
+              <span class="slider-val" id="valShadows">0</span>
+            </div>
+            <input id="slShadows" type="range" min="-9" max="9" step="1" value="0" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-meta">
+              <label for="slFade" data-i18n="slFade">褪色</label>
+              <span class="slider-val" id="valFade">0</span>
+            </div>
+            <input id="slFade" type="range" min="0" max="9" step="1" value="0" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-meta">
+              <label for="slSaturation" data-i18n="slSaturation">饱和度</label>
+              <span class="slider-val" id="valSaturation">0</span>
+            </div>
+            <input id="slSaturation" type="range" min="-9" max="9" step="1" value="0" />
+          </div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-label" data-i18n="wbTitle">动态色度光照模拟（24 项色度）</div>
+          <div class="wb-grid" id="wbGrid">
+            <button type="button" class="wb-btn active" data-w1="1348" data-w2="0" data-i18n="wbDaylight">5500K 日光</button>
+            <button type="button" class="wb-btn" data-w1="0" data-w2="0" data-i18n="wbTungsten">3200K 钨丝灯</button>
+            <button type="button" class="wb-btn" data-w1="176" data-w2="0" data-i18n="wbNeutral">4300K 中性</button>
+            <button type="button" class="wb-btn" data-w1="840" data-w2="184" data-i18n="wbFluorescent">荧光灯</button>
+          </div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-label">
+            <span data-i18n="gammaTitle">机内 Gamma 曲线 (still_sub1)</span>
+            <span class="mono-dim" id="renderMs"></span>
+          </div>
+          <canvas id="gammaCanvas" width="240" height="100"></canvas>
+        </div>
+      </div>
+
+      <!-- Mode 2: Dedicated .bin vs .cube Comparison Panel -->
+      <div id="rightComparePane" class="right-pane hidden">
+        <div class="panel-header">
+          <span class="panel-title" data-i18n="cubeRefTitle">原始 .cube 目标对比</span>
+          <div class="cube-ref-actions">
+            <label class="btn btn-sm btn-primary" for="cubeInput" data-i18n="importCube">+ 导入 .cube</label>
+            <input id="cubeInput" type="file" accept=".cube" hidden />
+            <button type="button" class="btn btn-sm btn-ghost hidden" id="btnClearCube" title="Clear .cube">✕</button>
+          </div>
+        </div>
+
+        <div class="active-look-bar" style="margin-top:10px;">
+          <span class="active-look-badge" data-i18n="cameraTag">机内 .bin</span>
+          <span class="active-look-name" id="compareLookAName">—</span>
+        </div>
+
+        <div class="cube-ref-card" id="cubeRefCard">
+          <label class="cube-drop-empty" id="cubeDropEmpty" for="cubeInput">
+            <span data-i18n="cubeEmptyHint">拖入或点击导入未压缩 .cube 目标 LUT，中间画布将实时分屏对比「左：机内 .bin vs 右：原始 .cube」</span>
+          </label>
+
+          <div id="cubeOptsBox" class="cube-loaded-box hidden">
+            <div class="cube-file-row">
+              <span class="cube-tag">.cube</span>
+              <span class="cube-file-name" id="refCubeName">—</span>
+            </div>
+
+            <div class="section-label" style="margin-top:12px;">
+              <span data-i18n="cubeSpaceTitle">输入色彩空间</span>
+              <button type="button" class="btn btn-sm" id="btnAutoEv" data-i18n="autoEv">自动中灰 EV</button>
+            </div>
+            <select id="cubeSpaceSelect" class="select-full">
+              <option value="srgb">sRGB / Rec.709 (Default)</option>
+              <option value="flog2-zve10">Fujifilm F-Log2 (ZV-E10 物理还原 · 推荐)</option>
+              <option value="flog2c-zve10">Fujifilm F-Log2 C (ZV-E10 物理还原)</option>
+              <option value="flog-zve10">Fujifilm F-Log (ZV-E10 物理还原)</option>
+              <option value="flog2">Fujifilm F-Log2 (sRGB 直转)</option>
+              <option value="flog2c">Fujifilm F-Log2 C (sRGB 直转)</option>
+              <option value="flog">Fujifilm F-Log (sRGB 直转)</option>
+              <option value="slog3">Sony S-Log3 (S-Gamut3.Cine)</option>
+              <option value="vlog">Panasonic V-Log (V-Gamut)</option>
+              <option value="display-p3">Display P3</option>
+            </select>
+
+            <div class="section-label" style="margin-top:10px;margin-bottom:4px;">
+              <span data-i18n="cubeOutTitle">输出曲线</span>
+            </div>
+            <select id="cubeOutTransferSelect" class="select-full">
+              <option value="srgb">sRGB (标准)</option>
+              <option value="gamma22">BT.709 / Gamma 2.2 (富士官方 LUT)</option>
+            </select>
+
+            <div class="slider-row" style="margin-top:10px;">
+              <div class="slider-meta">
+                <label for="slCubeEv" data-i18n="slCubeEv">输入曝光补偿 (EV)</label>
+                <span class="slider-val" id="valCubeEv">0.0 EV</span>
+              </div>
+              <input id="slCubeEv" type="range" min="-3" max="3" step="0.1" value="0" />
+            </div>
+
+            <div id="de00Card" class="de00-card" style="margin-top:12px;">
+              <div class="section-label" data-i18n="de00Title">机内 .bin vs 原始 .cube (ΔE00)</div>
+              <div class="de00-metrics">
+                <div><span class="de00-k" data-i18n="deMean">均值</span><strong id="deMeanVal">—</strong></div>
+                <div><span class="de00-k">P95</span><strong id="deP95Val">—</strong></div>
+                <div><span class="de00-k" data-i18n="deMax">最大</span><strong id="deMaxVal">—</strong></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Slide-over Custom Pack Builder Drawer -->
+  <div id="builderDrawer" class="drawer hidden">
+    <div class="drawer-backdrop" id="drawerBackdrop"></div>
+    <div class="drawer-panel">
+      <div class="panel-header">
+        <span class="panel-title" data-i18n="builderTitle">自选滤镜拼包（最多 18 款）</span>
+        <button type="button" class="btn btn-sm" id="btnCloseBuilder">✕</button>
+      </div>
+      <div class="drawer-body">
+        <p class="drawer-desc" data-i18n="builderDesc">在左侧列表点击「+」加入喜欢的滤镜，导出标准 v2 滤镜包并拷入 SD 卡 ZVC/ 目录即可在相机热导入。</p>
+        <div class="pack-name-row">
+          <input id="exportPackName" type="text" class="search-input" value="my-custom-pack.bin" />
+          <button type="button" class="btn btn-sm" id="btnClearBuilder" data-i18n="clearAll">清空</button>
+        </div>
+        <div id="builderList" class="builder-list"></div>
+      </div>
+      <div class="drawer-footer">
+        <button type="button" class="btn btn-primary btn-block" id="btnExportBin" data-i18n="exportBin">导出相机 .bin 滤镜包</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="zve10_data.js"></script>
+  <script src="zve10_engine.js"></script>
+  <script src="sample_photos.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
