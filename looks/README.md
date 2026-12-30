@@ -67,7 +67,7 @@
 
 - **12 光谱暗房·柯达相纸（16 款）**：`SP Portra 400 Endura`、`SP Portra 400 Soft`、`SP Portra 400 Supra`、`SP Portra 160 Endura`、`SP Portra 800 Endura`、`SP Portra 800 +1`、`SP Portra 800 +2`、`SP Gold 200 Endura`、`SP Gold 200 Edge`、`SP UltraMax 400 Endura`、`SP Ektar 100 Endura`、`SP Verita 200D Endura`、`SP Vision3 50D 2383`、`SP Vision3 250D 2383`、`SP Vision3 500T 2383`、`SP Vision3 200T 2393`。
 - **13 光谱暗房·富士与反转片（16 款）**：`SP Pro 400H Crystal`、`SP Pro 400H Endura`、`SP Fuji C200 Crystal`、`SP Fuji C200 Endura`、`SP Superia 400 Crystal`、`SP Superia 400 Edge`、`SP Provia 100F Slide`、`SP Velvia 100 Slide`、`SP Kodachrome 64`、`SP Ektachrome E100`、`SP Portra 400 Crystal`、`SP Portra 160 Crystal`、`SP Gold 200 Crystal`、`SP Ektar 100 Ultra`、`SP Vision3 250D Crystal`、`SP Vision3 500T 2393`。
-- **署名与许可（CC BY-SA 4.0）**：这两套扩展包的 33³ 光谱参考目标派生自 Andrea Volpato 开发的开源项目 **[spektrafilm](https://github.com/andreavolpato/spektrafilm)**，由本项目重拟合至 Sony ZV-E10 四管道硬件格式，延续 **[CC BY-SA 4.0](bundles/SPEKTRAFILM_LICENSE.txt)** 许可发布（详见证书与变更记录 [SPEKTRAFILM_LICENSE.txt](bundles/SPEKTRAFILM_LICENSE.txt) · [CHANGELOG.txt](bundles/CHANGELOG.txt)）。
+- **署名与许可（CC BY-SA 4.0）**：这两套扩展包的场景线性域（49³ F-Log2 + 纸白归一化）光谱参考目标派生自 Andrea Volpato 开发的开源项目 **[spektrafilm](https://github.com/andreavolpato/spektrafilm)**，由本项目重拟合至 Sony ZV-E10 四管道硬件格式，延续 **[CC BY-SA 4.0](bundles/SPEKTRAFILM_LICENSE.txt)** 许可发布（详见证书与变更记录 [SPEKTRAFILM_LICENSE.txt](bundles/SPEKTRAFILM_LICENSE.txt) · [CHANGELOG.txt](bundles/CHANGELOG.txt)）。
 
 ## 胶片风格的训练来源
 

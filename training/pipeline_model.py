@@ -77,6 +77,9 @@ DEFAULT_GRID_MODEL = "nonlinear"
 CHROMA_COMPAND_A = np.array([0.2601, 0.2539], dtype=np.float64)
 CHROMA_COMPAND_K = np.array([2.7235, 2.7382], dtype=np.float64)
 CHROMA_COMPAND_SCALE = 0.5 / (np.log1p(CHROMA_COMPAND_K / CHROMA_COMPAND_A * 0.5) / CHROMA_COMPAND_K)
+CHROMA_COMPAND_LUT129 = np.asarray(G.DATA["compand_lut129"], dtype=np.float64)
+_LUT129_Y = CHROMA_COMPAND_LUT129 / 1024.0   # exact firmware 129-pt chroma values in [0.0, 0.5]
+_LUT129_Z = np.arange(129, dtype=np.float64) / 256.0  # lattice axis in [0.0, 0.5]
 
 
 def build_gamma_axis_codes(exponents=DEFAULT_EXPONENTS) -> np.ndarray:
@@ -396,15 +399,32 @@ def expand_ycc_deriv(z: np.ndarray) -> np.ndarray:
     return deriv
 
 
+def compress_ycc_lut129(ycc: np.ndarray) -> np.ndarray:
+    """Apply exact firmware 129-point chroma companding (avcam 0x90f844) in grid working units."""
+    out = np.asarray(ycc, dtype=np.float64).copy()
+    chroma = out[:, 1:]
+    z_scaled = np.sign(chroma) * np.interp(np.abs(chroma), _LUT129_Y, _LUT129_Z)
+    out[:, 1:] = z_scaled / CHROMA_COMPAND_SCALE
+    return out
+
+
+def expand_ycc_lut129(z: np.ndarray) -> np.ndarray:
+    """Invert exact firmware 129-point chroma companding (avcam 0x90f844) back to BT.601 YCbCr."""
+    out = np.asarray(z, dtype=np.float64).copy()
+    z_scaled = out[:, 1:] * CHROMA_COMPAND_SCALE
+    out[:, 1:] = np.sign(z_scaled) * np.interp(np.abs(z_scaled), _LUT129_Z, _LUT129_Y)
+    return out
+
+
 def _validate_grid_model(grid_model: str) -> str:
-    if grid_model not in ("nonlinear", "linear"):
-        raise ValueError(f"unsupported grid_model {grid_model!r}; expected 'nonlinear' or 'linear'")
+    if grid_model not in ("nonlinear", "lut129", "linear"):
+        raise ValueError(f"unsupported grid_model {grid_model!r}; expected 'nonlinear', 'lut129', or 'linear'")
     return grid_model
 
 
 def _grid_lattice_coords(z: np.ndarray, grid_model: str) -> np.ndarray:
     """Map grid working coordinates to the [0, 1] x [-0.5, 0.5]^2 lattice domain."""
-    if grid_model == "nonlinear":
+    if grid_model in ("nonlinear", "lut129"):
         coords = np.asarray(z, dtype=np.float64).copy()
         # Keep physical endpoints at +/-0.5 while interpolating on the compressed chroma axes.
         coords[:, 1:] *= CHROMA_COMPAND_SCALE
@@ -423,10 +443,20 @@ def apply_grid(rgb: np.ndarray, grid_405x3: np.ndarray,
     """Apply a 405x3 signed-7 YCbCr residual grid to sRGB [0..1]."""
     _validate_grid_model(grid_model)
     ycc = rgb @ M_RGB2YCC.T
-    z = compress_ycc(ycc) if grid_model == "nonlinear" else ycc
+    if grid_model == "lut129":
+        z = compress_ycc_lut129(ycc)
+    elif grid_model == "nonlinear":
+        z = compress_ycc(ycc)
+    else:
+        z = ycc
     delta = (build_grid_design(z, grid_model=grid_model) @ np.asarray(grid_405x3, dtype=np.float64)) / 256.0
     shifted = z + delta
-    out_ycc = expand_ycc(shifted) if grid_model == "nonlinear" else shifted
+    if grid_model == "lut129":
+        out_ycc = expand_ycc_lut129(shifted)
+    elif grid_model == "nonlinear":
+        out_ycc = expand_ycc(shifted)
+    else:
+        out_ycc = shifted
     return np.clip(out_ycc @ M_YCC2RGB.T, 0.0, 1.0)
 
 
@@ -441,12 +471,22 @@ def invert_grid(rgb: np.ndarray, grid_405x3: np.ndarray,
         clipped = np.clip(raw_arr, 0.0, 1.0)
         return (clipped, raw_arr) if return_unclipped else clipped
     ycc_out = np.clip(np.asarray(rgb, dtype=np.float64), 0.0, 1.0) @ M_RGB2YCC.T
-    z_out = compress_ycc(ycc_out) if grid_model == "nonlinear" else ycc_out
+    if grid_model == "lut129":
+        z_out = compress_ycc_lut129(ycc_out)
+    elif grid_model == "nonlinear":
+        z_out = compress_ycc(ycc_out)
+    else:
+        z_out = ycc_out
     z_cur = z_out.copy()
     for _ in range(iterations):
         delta = (build_grid_design(z_cur, grid_model=grid_model) @ grid) / 256.0
         z_cur = z_out - delta
-    ycc_in = expand_ycc(z_cur) if grid_model == "nonlinear" else z_cur
+    if grid_model == "lut129":
+        ycc_in = expand_ycc_lut129(z_cur)
+    elif grid_model == "nonlinear":
+        ycc_in = expand_ycc(z_cur)
+    else:
+        ycc_in = z_cur
     rgb_unclipped = ycc_in @ M_YCC2RGB.T
     rgb_clipped = np.clip(rgb_unclipped, 0.0, 1.0)
     return (rgb_clipped, rgb_unclipped) if return_unclipped else rgb_clipped

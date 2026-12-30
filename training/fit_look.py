@@ -1911,17 +1911,28 @@ def polish_grid_quantized(pre_rgb: np.ndarray, target_rgb: np.ndarray,
                           priors: tuple[np.ndarray, np.ndarray, np.ndarray],
                           grid_model: str = P.DEFAULT_GRID_MODEL,
                           max_nodes: int = 32) -> tuple[np.ndarray, int]:
-    """Post-quantization +/-1 integer coordinate polish within frozen bounds using raw unrounded d2."""
+    """Post-quantization +/-1 integer coordinate polish within frozen bounds using raw unrounded d2.
+
+    Uses the exact 129-point firmware chroma companding LUT ('lut129') when
+    grid_model == 'nonlinear' so final quantized nodes eliminate the ~0.4-0.8 LSB
+    analytic approximation residual.
+    """
     _, _, limits = priors
+    eval_model = "lut129" if grid_model == "nonlinear" else grid_model
 
     src_tu = pre_rgb[tune]
     tune_lab = E.srgb_to_lab(target_rgb[tune])
     ycc_tu = src_tu @ P.M_RGB2YCC.T
-    z_tu = P.compress_ycc(ycc_tu) if grid_model == "nonlinear" else ycc_tu
-    design_tu = P.build_grid_design(z_tu, grid_model=grid_model).tocsc()
+    if eval_model == "lut129":
+        z_tu = P.compress_ycc_lut129(ycc_tu)
+    elif eval_model == "nonlinear":
+        z_tu = P.compress_ycc(ycc_tu)
+    else:
+        z_tu = ycc_tu
+    design_tu = P.build_grid_design(z_tu, grid_model=eval_model).tocsc()
 
     cur_grid = grid.copy()
-    cur_pred = P.apply_grid(src_tu, cur_grid, grid_model=grid_model)
+    cur_pred = P.apply_grid(src_tu, cur_grid, grid_model=eval_model)
     cur_de = ciede2000_error(cur_pred, tune_lab)
     cur_d2 = P.grid_smoothness_metrics(cur_grid)["d2_raw"]
 
@@ -1952,7 +1963,7 @@ def polish_grid_quantized(pre_rgb: np.ndarray, target_rgb: np.ndarray,
                 cand_d2 = P.grid_smoothness_metrics(cur_grid)["d2_raw"]
                 if cand_d2 > cur_d2 + 1e-9:
                     continue
-                sub_de = ciede2000_error(P.apply_grid(sub_src, cur_grid, grid_model=grid_model), sub_lab)
+                sub_de = ciede2000_error(P.apply_grid(sub_src, cur_grid, grid_model=eval_model), sub_lab)
                 sub_sum = float(sub_de.sum())
                 if sub_sum + 1e-4 < best_sub_sum:
                     best_sub_sum = sub_sum
@@ -1960,7 +1971,7 @@ def polish_grid_quantized(pre_rgb: np.ndarray, target_rgb: np.ndarray,
                     best_d2 = cand_d2
             cur_grid[node, ch] = orig_val + best_delta
             if best_delta != 0:
-                cur_de[rows] = ciede2000_error(P.apply_grid(sub_src, cur_grid, grid_model=grid_model), sub_lab)
+                cur_de[rows] = ciede2000_error(P.apply_grid(sub_src, cur_grid, grid_model=eval_model), sub_lab)
                 base_sub_sum = best_sub_sum
                 cur_d2 = best_d2
                 accepted += 1
