@@ -65,6 +65,61 @@
       packFull: '单个机内滤镜包最多包含 18 款滤镜。',
       loading: '正在加载...',
     },
+    'zh-TW': {
+      wsPreview: '機內濾鏡預覽',
+      wsCompare: '擬合對比 (.bin vs .cube)',
+      uploadPhoto: '匯入 ST 照片',
+      viewSplit: '分屏對比',
+      viewSingle: '單圖預覽',
+      exportImg: '匯出效果圖',
+      myPack: '自選拼包',
+      packsTitle: '濾鏡包 (14)',
+      looksTitle: '包內濾鏡',
+      importBin: '+ .bin',
+      searchLooks: '篩選目前包內濾鏡...',
+      localNote: '本地四管道模擬，照片不上傳。',
+      stHint: '支援直接拖入照片 · 按住空白鍵看原圖 · 匯出使用原圖全解析度',
+      sampleDropHint: '目前為範例圖 · 直接把你的 ZV-E10 照片（JPG / ARW）拖到這裡，或點此匯入',
+      dropHint: '放開滑鼠匯入照片、相機 .bin 濾鏡，或對比用 .cube 檔案',
+      controlsTitle: '機內微調參數',
+      cameraTag: '機內 .bin',
+      reset: '重設',
+      slStrength: '濾鏡強度',
+      slContrast: '對比度',
+      slHighlights: '亮部',
+      slShadows: '陰影',
+      slFade: '褪色',
+      slSaturation: '飽和度',
+      wbTitle: '動態色度光照模擬（24 項色度）',
+      wbDaylight: '5500K 日光',
+      wbTungsten: '3200K 鎢絲燈',
+      wbNeutral: '4300K 中性',
+      wbFluorescent: '日光燈',
+      gammaTitle: '機內 Gamma 曲線 (still_sub1)',
+      cubeRefTitle: '原始 .cube 目標對比',
+      importCube: '+ 匯入 .cube',
+      cubeEmptyHint: '拖入或點擊匯入未壓縮 .cube 目標 LUT，與左側機內擬合濾鏡即時對比色差',
+      cubeSpaceTitle: '輸入色彩空間',
+      cubeOutTitle: '輸出曲線',
+      autoEv: '自動中灰 EV',
+      slCubeEv: '輸入曝光補償 (EV)',
+      de00Title: '機內 .bin vs 原始 .cube (ΔE00)',
+      deMean: '均值',
+      deMax: '最大',
+      groupCore: '核心品牌包（01–11 · 預設預裝）',
+      groupExtra: '可選擴充包（12–14 · 光譜暗房 & GFX）',
+      groupUser: '已匯入的機內濾鏡包',
+      builderTitle: '自選濾鏡拼包（最多 18 款）',
+      builderDesc: '在左側清單點擊「+」加入喜歡的濾鏡，匯出標準 v2 濾鏡包並拷入 SD 卡 ZVC/ 目錄即可在相機熱匯入。',
+      clearAll: '清空',
+      exportBin: '匯出相機 .bin 濾鏡包',
+      original: '原圖 (ST 基準)',
+      needCube: '請先在右側匯入一個 .cube 原始目標檔案，再切換到「擬合對比」模式。',
+      arwLoaded: '已從 RAW 中擷取索尼機內嵌預覽圖（拍攝時為 ST 模式最貼近實機）',
+      builderEmpty: '尚未加入濾鏡，在左側清單中點擊「+」加入。',
+      packFull: '單個機內濾鏡包最多包含 18 款濾鏡。',
+      loading: '正在載入...',
+    },
     en: {
       wsPreview: 'Camera Preview',
       wsCompare: 'Compare (.bin vs .cube)',
@@ -122,8 +177,25 @@
     },
   };
 
+  function detectInitialLang() {
+    try {
+      const saved = localStorage.getItem('zvc_web_lang');
+      if (saved === 'zh' || saved === 'zh-TW' || saved === 'en') return saved;
+    } catch (_) {}
+    const langs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || 'en'];
+    for (const raw of langs) {
+      const l = String(raw || '').toLowerCase();
+      if (l.startsWith('zh')) {
+        if (l.includes('tw') || l.includes('hk') || l.includes('mo') || l.includes('hant')) return 'zh-TW';
+        return 'zh';
+      }
+      if (l.startsWith('en')) return 'en';
+    }
+    return 'en';
+  }
+
   const state = {
-    lang: (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
+    lang: detectInitialLang(),
     ws: 'preview',   // 'preview' | 'compare'
     view: 'split',   // 'split' | 'single'
     wipe: 0.5,
@@ -253,7 +325,9 @@
 
   function updateExifBadge(meta, isRaw) {
     const badge = $('exifBadge');
-    const zh = state.lang === 'zh';
+    const isCN = state.lang === 'zh';
+    const isTW = state.lang === 'zh-TW';
+    const pick = (cn, tw, en) => (isCN ? cn : (isTW ? tw : en));
     if (!state.photoIsUser) {
       badge.classList.add('hidden');
       return;
@@ -261,9 +335,11 @@
     if (!meta || (!meta.model && !meta.software && !meta.creativeStyle)) {
       badge.classList.remove('hidden', 'ok', 'warn', 'info');
       badge.classList.add('info');
-      badge.textContent = zh
-        ? 'ℹ 无 EXIF（可能经压缩或非原机直出）'
-        : 'ℹ No EXIF (compressed or non-SOOC)';
+      badge.textContent = pick(
+        'ℹ 无 EXIF（可能经压缩或非原机直出）',
+        'ℹ 無 EXIF（可能經壓縮或非原機直出）',
+        'ℹ No EXIF (compressed or non-SOOC)'
+      );
       return;
     }
     const isZve10 = /ZV-E10/i.test(meta.model || '');
@@ -280,38 +356,50 @@
     const infos = [];
 
     if (!isZve10 && meta.model) {
-      warnings.push(zh ? `机型 ${meta.model}（非 ZV-E10）` : `Camera ${meta.model} (not ZV-E10)`);
+      warnings.push(pick(`机型 ${meta.model}（非 ZV-E10）`, `機型 ${meta.model}（非 ZV-E10）`, `Camera ${meta.model} (not ZV-E10)`));
     }
     if (isSonyDesktop) {
-      infos.push(zh ? `Imaging Edge 导出（桌面端默认提亮暗部/DRO，建议直接拖 .ARW 原片或机内 ST 更准）` : `Imaging Edge export (desktop DRO lifts shadows; drop .ARW or SOOC ST JPG for best match)`);
+      infos.push(pick(
+        'Imaging Edge 导出（桌面端默认提亮暗部/DRO，建议直接拖 .ARW 原片或机内 ST 更准）',
+        'Imaging Edge 匯出（桌面端預設提亮暗部/DRO，建議直接拖 .ARW 原檔或機內 ST 更準）',
+        'Imaging Edge export (desktop DRO lifts shadows; drop .ARW or SOOC ST JPG for best match)'
+      ));
     } else if (sw && !/^ZV-E10\s+v/i.test(sw) && !/^ILCE-/i.test(sw)) {
-      warnings.push(zh ? `第三方软件导出 (${sw})` : `Exported via ${sw}`);
+      warnings.push(pick(`第三方软件导出 (${sw})`, `第三方軟體匯出 (${sw})`, `Exported via ${sw}`));
     }
     if (cs && !isSt) {
-      warnings.push(zh ? `原创意风格: ${cs}（非 ST）` : `Creative Style: ${cs} (not ST)`);
+      warnings.push(pick(`原创意风格: ${cs}（非 ST）`, `原創意風格: ${cs}（非 ST）`, `Creative Style: ${cs} (not ST)`));
     }
     if (meta.pictureEffect && meta.pictureEffect !== 0) {
-      warnings.push(zh ? `开启了照片效果` : `Picture Effect active`);
+      warnings.push(pick('开启了照片效果', '開啟了相片效果', 'Picture Effect active'));
     }
     if (hasZvc) {
-      warnings.push(zh ? `已套过机内滤镜 (${lutTag})，再叠加会双重调色` : `Already has Custom LUT (${lutTag}) — avoid double-grading`);
+      warnings.push(pick(
+        `已套过机内滤镜 (${lutTag})，再叠加会双重调色`,
+        `已套過機內濾鏡 (${lutTag})，再疊加會雙重調色`,
+        `Already has Custom LUT (${lutTag}) — avoid double-grading`
+      ));
     }
 
-    const csLabel = cs ? (zh ? `创意风格: ${cs}` : `Style: ${cs}`) : '';
+    const csLabel = cs ? pick(`创意风格: ${cs}`, `創意風格: ${cs}`, `Style: ${cs}`) : '';
     badge.classList.remove('hidden', 'ok', 'warn', 'info');
     if (isZve10 && isSooc && isSt && !hasZvc && !meta.pictureEffect) {
       badge.classList.add('ok');
-      badge.textContent = zh
-        ? `✓ ZV-E10 · ${csLabel || '创意风格: Standard'} · 原片直出${isRaw ? ' (RAW预览)' : ''}`
-        : `✓ ZV-E10 · ${csLabel || 'Style: Standard'} · SOOC${isRaw ? ' (RAW preview)' : ''}`;
+      badge.textContent = pick(
+        `✓ ZV-E10 · ${csLabel || '创意风格: Standard'} · 原片直出${isRaw ? ' (RAW预览)' : ''}`,
+        `✓ ZV-E10 · ${csLabel || '創意風格: Standard'} · 原片直出${isRaw ? ' (RAW預覽)' : ''}`,
+        `✓ ZV-E10 · ${csLabel || 'Style: Standard'} · SOOC${isRaw ? ' (RAW preview)' : ''}`
+      );
       showNotice('', 0);
     } else if (warnings.length) {
       badge.classList.add('warn');
       const parts = [meta.model, (cs && isSt) ? csLabel : '', ...warnings].filter(Boolean);
       badge.textContent = `⚠ ${parts.join(' · ')}`;
-      badge.title = zh
-        ? `提示：${warnings.join('；')} — 若经过第三方调色或非 ST 基准，模拟效果可能与真机直出略有差异。`
-        : `Note: ${warnings.join('; ')} — preview may differ slightly from in-camera SOOC if edited or non-ST.`;
+      badge.title = pick(
+        `提示：${warnings.join('；')} — 若经过第三方调色或非 ST 基准，模拟效果可能与真机直出略有差异。`,
+        `提示：${warnings.join('；')} — 若經過第三方調色或非 ST 基準，模擬效果可能與實機直出略有差異。`,
+        `Note: ${warnings.join('; ')} — preview may differ slightly from in-camera SOOC if edited or non-ST.`
+      );
       showNotice('', 0);
     } else if (infos.length) {
       badge.classList.add('info');
@@ -334,9 +422,15 @@
     if (ms > 0) setTimeout(() => { if (el.textContent === msg) el.classList.add('hidden'); }, ms);
   }
 
+  function packLabel(p) {
+    if (state.lang === 'zh') return p.labelZh;
+    if (state.lang === 'zh-TW') return p.labelZhTW || p.labelZh;
+    return p.labelEn;
+  }
+
   function applyI18n() {
-    document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
-    $('btnLang').textContent = state.lang === 'zh' ? 'EN' : '中文';
+    document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : (state.lang === 'zh-TW' ? 'zh-TW' : 'en');
+    $('btnLang').textContent = state.lang === 'zh' ? '繁體' : (state.lang === 'zh-TW' ? 'EN' : '简中');
     document.querySelectorAll('[data-i18n]').forEach(el => {
       el.textContent = t(el.dataset.i18n);
     });
@@ -358,7 +452,7 @@
     for (const s of SAMPLES.list) {
       const opt = document.createElement('option');
       opt.value = s.key;
-      opt.textContent = state.lang === 'zh' ? s.zh : s.en;
+      opt.textContent = state.lang === 'en' ? s.en : s.zh;
       sel.appendChild(opt);
     }
     sel.value = cur;
@@ -589,7 +683,7 @@
         btn.className = 'pack-item' + (state.currentPackKey === key ? ' active' : '');
         const lbl = document.createElement('span');
         lbl.className = 'pack-item-label';
-        lbl.textContent = state.lang === 'zh' ? p.labelZh : p.labelEn;
+        lbl.textContent = packLabel(p);
         lbl.title = lbl.textContent;
         btn.appendChild(lbl);
         btn.onclick = () => selectPack(key);
@@ -602,7 +696,7 @@
     const container = $('lookList');
     container.innerHTML = '';
     const p = state.packs.get(state.currentPackKey);
-    $('currentPackTitle').textContent = p ? (state.lang === 'zh' ? p.labelZh : p.labelEn) : t('looksTitle');
+    $('currentPackTitle').textContent = p ? packLabel(p) : t('looksTitle');
     if (!p || !p.loaded) return;
 
     const q = ($('lookSearch').value || '').trim().toLowerCase();
@@ -910,7 +1004,11 @@
 
   // --- Wire Events ---
   function wireEvents() {
-    $('btnLang').onclick = () => { state.lang = state.lang === 'zh' ? 'en' : 'zh'; applyI18n(); };
+    $('btnLang').onclick = () => {
+      state.lang = state.lang === 'zh' ? 'zh-TW' : (state.lang === 'zh-TW' ? 'en' : 'zh');
+      try { localStorage.setItem('zvc_web_lang', state.lang); } catch (_) {}
+      applyI18n();
+    };
     $('photoInput').onchange = e => { if (e.target.files[0]) loadPhotoFile(e.target.files[0]); e.target.value = ''; };
     $('binInput').onchange = e => { if (e.target.files.length) importCameraBinFiles(e.target.files); e.target.value = ''; };
     $('cubeInput').onchange = e => { if (e.target.files[0]) loadReferenceCubeFile(e.target.files[0]); e.target.value = ''; };
@@ -1085,6 +1183,7 @@
       state.packs.set(meta.file, {
         group: meta.group || 'core',
         labelZh: meta.zh,
+        labelZhTW: meta.zhTW || meta.zh,
         labelEn: meta.en,
         looks: [],
         loaded: false,
