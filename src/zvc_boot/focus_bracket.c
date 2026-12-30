@@ -260,9 +260,12 @@ static uint32_t fb_plt(uint32_t base, uint32_t off)
 
 static uint32_t fb_ws_seq(void)
 {
-    uint32_t pseq = zvc_lut_exif_photo_seq();
+    /* Use a single authoritative 1-per-physical-shot counter (never sum two asynchronous
+     * sources that fire at slightly different times during a shot). */
+    if (zvc_lut_exif_hook_ready())
+        return zvc_lut_exif_photo_seq();
     long rc = fb_sys3(4, ZVC_FD_DE24_CTRL, 0, DE24_CMD_GET_WS_SEQ);
-    return pseq + (rc < 0 ? 0u : (uint32_t)rc);
+    return rc < 0 ? zvc_lut_exif_photo_seq() : (uint32_t)rc;
 }
 
 static uint32_t fb_overlay_mask(uint32_t vb)
@@ -1138,8 +1141,14 @@ static void *fb_worker(void *arg)
     if (mode != ZVC_FB_MODE_MANUAL && fd_a > 0u && fd_b > fd_a) {
         /* Show locked A-B range immediately (native MF bar below shows live return progress) */
         fb_hud_ready_ex(mode, fd_a, fd_b, step_w, shots, 0);
-        /* Actively verify MF mode (with retry) before driving lens back to A */
-        if (fb_ensure_mf(lo, vb, &standby_mf_held, &standby_orig_fmode)) {
+        /* Actively verify MF mode (with retry) before driving lens back to A; abort cleanly if lens refuses MF! */
+        if (!fb_ensure_mf(lo, vb, &standby_mf_held, &standby_orig_fmode)) {
+            fb_diag_log("fb_mf_fail_a", mode, fd_a, (int32_t)fd_b);
+            zvc_osd_hud_set_text("FB MF FAIL");
+            uslp(900000u);
+            goto done_clean;
+        }
+        {
             uint32_t now_fd = fb_read_fd_raw(vb);
             uint32_t inv_a   = fb_fd_to_md(fd_a);
             uint32_t inv_now = fb_fd_to_md(now_fd);
@@ -1204,11 +1213,13 @@ static void *fb_worker(void *arg)
                              : shots;
     uint32_t max_shots = (mode == ZVC_FB_MODE_AB_STEP) ? 200u : shots;
 
-    /* Shot 1 saved! Guarantee MF (readback verified) & wait 350ms for LiveView metering
-     * to recover from Shot 1's shutter blackout BEFORE locking AEL.
-     * Verified via viewUnified2.so (0x1c5df0): setAel(0)=Normal AEL (keeps user's metering),
-     * setAel(1)=AEL OFF, setAel(2)=Spot AEL! */
-    fb_ensure_mf(lo, vb, &standby_mf_held, &standby_orig_fmode);
+    /* Shot 1 saved! Guarantee MF (readback verified); abort cleanly if lens refuses MF so we never fire redundant AF shots. */
+    if (!fb_ensure_mf(lo, vb, &standby_mf_held, &standby_orig_fmode)) {
+        fb_diag_log("fb_mf_fail_s1", mode, fd_a, (int32_t)fd_b);
+        zvc_osd_hud_set_text("FB MF FAIL");
+        uslp(900000u);
+        goto done_clean;
+    }
     int orig_ael = ((int (*)(void))(uintptr_t)(vb + FB_VIEW_GET_AEL))();
     if (want_ael && orig_ael == 1) {
         uslp(350000u);

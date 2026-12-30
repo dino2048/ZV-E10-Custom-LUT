@@ -1,0 +1,19 @@
+Spectral Darkroom Look Packs — Derived LUT Changelog
+====================================================
+
+Attribution (CC BY-SA 4.0):
+  Derived from spektrafilm by Andrea Volpato
+  https://github.com/andreavolpato/spektrafilm
+  Licensed CC BY-SA 4.0 (see SPEKTRAFILM_LICENSE.txt in this directory).
+  Adapted to Sony ZV-E10 4-stage hardware ISP LUT format by ZV-E10-Custom-LUT.
+
+Included Derived Packs:
+  - 12-spectral-kodak-print-16.bin (16 Kodak negative/cinema x Endura/Edge/2383/2393 darkroom prints)
+  - 13-spectral-fuji-slide-16.bin  (16 Fujifilm negative x Crystal Archive, direct reversal slides, and cross-paper prints)
+
+Modifications from upstream spektrafilm profiles:
+  1. Rendered 33^3 sRGB -> sRGB 3D LUTs via spektrafilm lut_mode (spatial grain/halation disabled;
+     stops_above_midgray=None for negative-print pairs; scan_film=True for positive reversal slides).
+  2. Fitted each 33^3 spectral LUT onto the Sony ZV-E10 4-stage hardware ISP pipeline
+     (3x3 Color Matrix + 24-coef Chroma + 96-pt Gamma + 5x9x9 nonlinear YCbCr 3D Grid)
+     using training/fit_look.py and packed into ZVLOOK01 v2 bundles.

@@ -63,14 +63,18 @@ static inline long pwrite64_(long fd, const void *buf, u32 n, u32 off) {
 #define SYS_NANOSLEEP   162
 #define SYS_GETDENTS64  217
 
+#ifdef ZVC_FLIGHT_DIAG
 static long g_logfd = -1;
+#endif
 
 static u32 slen(const char *s) { u32 n = 0; while (s[n]) n++; return n; }
 
 static void log_s(const char *s) {
     u32 n = slen(s);
     sc6(SYS_WRITE, 1, (long)s, n, 0, 0, 0);
+#ifdef ZVC_FLIGHT_DIAG
     if (g_logfd >= 0) sc6(SYS_WRITE, g_logfd, (long)s, n, 0, 0, 0);
+#endif
 }
 
 static void log_hex(u32 v) {
@@ -325,17 +329,44 @@ static long catalog_command(u32 action, u32 arg)
     return sc6(SYS_WRITE, ZVC_FD_CATALOG, arg, action, 0, 0, 0);
 }
 
+static int hot_replace_catalog(u32 old_digest, u32 digest)
+{
+    u32 count = initial_view.num_slots - 1;
+    u32 sel = initial_view.saved_sel;
+    long rc = catalog_command(ZVC_CATALOG_HOT_BEGIN + count, old_digest);
+    if (rc)
+        return (int)rc;
+    for (u32 i = 0; i < count; i++) {
+        ZvcLookSlotPacket24 pkt;
+        u32 packet_size = zvc_bundle_packet(bundle, i, &pkt);
+        rc = sc6(SYS_WRITE, ZVC_FD_LOAD, (long)&pkt, packet_size, 0, 0, 0);
+        if (rc)
+            break;
+    }
+    if (!rc)
+        rc = catalog_command(ZVC_CATALOG_HOT_SELECT + sel,
+                             zvc_pack_adjust(initial_view.adjust[sel]));
+    if (!rc)
+        rc = catalog_command(ZVC_CATALOG_HOT_COMMIT, digest);
+    if (rc && catalog_command(ZVC_CATALOG_HOT_ABORT, 0))
+        log_s("catalog: hot abort failed\n");
+    return (int)rc;
+}
+
 static int init_catalog(u32 digest)
 {
-    long rc = sc6(SYS_INIT_MODULE, (long)modbuf, KMOD_SIZE, (long)"", 0, 0, 0);
-    if (rc != 0 && rc != -17)
-        return (int)rc;
+    long init_rc = sc6(SYS_INIT_MODULE, (long)modbuf, KMOD_SIZE, (long)"", 0, 0, 0);
+    if (init_rc != 0 && init_rc != -17)
+        return (int)init_rc;
     if (!catalog_command(ZVC_CATALOG_MATCH, digest))
         return 0;
     if (initial_view.num_slots == 1)
         return (int)catalog_command(ZVC_CATALOG_EMPTY, digest);
     u32 count = initial_view.num_slots - 1;
-    rc = catalog_command(count, 0);
+    long rc = catalog_command(count, 0);
+    if (rc == -16 && init_rc == -17 && zvc_prior_bundle_valid &&
+        !catalog_command(ZVC_CATALOG_MATCH, zvc_prior_bundle_digest))
+        return hot_replace_catalog(zvc_prior_bundle_digest, digest);
     if (rc)
         return (int)rc;
     for (u32 i = 0; i < count; i++) {
@@ -992,7 +1023,9 @@ int main(void)
     if (lock < 0 || sc6(SYS_FLOCK, lock, 6, 0, 0, 0, 0))
         return 1;
 
+#ifdef ZVC_FLIGHT_DIAG
     g_logfd = sc6(SYS_OPEN, (long)"/tmp/zvc_boot.log", 0x241, 0644, 0, 0, 0);
+#endif
     if (file_exists("/setting/zvc/zvc.disable")) {
         log_s("disabled by /setting/zvc/zvc.disable\n");
         return 0;

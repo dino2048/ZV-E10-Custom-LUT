@@ -231,28 +231,128 @@ def install_locked(camera, payloads, replace_bundle, skip_preload):
         print("The existing disable flag is still set.")
 
 
-def seed_preset_packs(camera, bundles_dir):
-    """Install bundled brand packs into /setting/zvc/packs/ without overwriting existing packs."""
-    if not bundles_dir or not bundles_dir.is_dir():
-        return
-    packs = sorted(bundles_dir.glob("*.bin"))
-    if not packs:
-        return
-    camera.shell(f"busybox mkdir -p {DEVICE_DIR}/packs")
-    added = 0
+def _list_stored_packs(camera):
+    """Return existing non-hidden .bin filenames currently inside /setting/zvc/packs/."""
+    out = camera.shell(f"ls -1 {DEVICE_DIR}/packs 2>/dev/null || true")
+    return [
+        line.strip() for line in (out or "").splitlines()
+        if line.strip() and not line.strip().startswith(".") and line.strip().lower().endswith(".bin")
+    ]
+
+
+def _migrate_legacy_active_pack(camera, existing_packs, preset_by_md5=None):
+    """If packs/ is empty and a valid legacy 24-coef active bundle exists, copy it into packs/ before seeding presets."""
+    if existing_packs:
+        return existing_packs
+    active = f"{DEVICE_DIR}/{BUNDLE}"
+    checksum = camera.digest(active)
+    if checksum is None:
+        return existing_packs
+    data = camera.read(active, checksum)
+    if not is_24_coefficient_bundle(data):
+        return existing_packs
+    marker = f"{DEVICE_DIR}/last-sd-lut"
+    marker_sum = camera.digest(marker)
+    # If active bundle is byte-identical to an incoming preset pack and has no custom marker,
+    # point last-sd-lut directly to that preset pack instead of creating a duplicate legacy-active.bin.
+    if marker_sum is None and preset_by_md5 and checksum in preset_by_md5:
+        matched_preset = preset_by_md5[checksum]
+        camera.write_stage(matched_preset.encode("utf-8"), marker)
+        camera.shell(f"busybox chmod 600 {quote(marker)}")
+        camera.shell("sync")
+        return existing_packs
+    name = "legacy-active.bin"
+    if marker_sum is not None:
+        try:
+            raw_name = camera.read(marker, marker_sum).decode("utf-8").strip()
+            if (4 < len(raw_name) <= 64 and not raw_name.startswith(".") and raw_name.lower().endswith(".bin")
+                    and "/" not in raw_name and "\\" not in raw_name
+                    and all(32 <= ord(ch) < 127 or ord(ch) >= 128 for ch in raw_name)):
+                name = raw_name
+        except UnicodeError:
+            pass
+    dest, cur = stored_pack(camera, name)
+    if dest is None or len(f"busybox chmod 600 {quote(dest)}") > 200:
+        name = "legacy-active.bin"
+        dest, cur = stored_pack(camera, name)
+    if dest is not None and cur is None:
+        camera.write_stage(data, dest)
+        camera.shell(f"busybox chmod 600 {quote(dest)}")
+        if marker_sum is None or name == "legacy-active.bin":
+            camera.write_stage(name.encode("utf-8"), marker)
+            camera.shell(f"busybox chmod 600 {quote(marker)}")
+        camera.shell("sync")
+        existing_packs = [Path(dest).name]
+        print(f"Migrated existing active bundle into {dest} before seeding presets.")
+    return existing_packs
+
+
+def _seed_preset_packs_locked(camera, packs):
+    preset_payloads = []
+    preset_by_md5 = {}
     for pack in packs:
         data = pack.read_bytes()
         if not is_24_coefficient_bundle(data):
             continue
-        dest, existing = stored_pack(camera, pack.name)
+        digest = md5(data)
+        preset_payloads.append((pack.name, data, digest))
+        preset_by_md5.setdefault(digest, pack.name)
+    if not preset_payloads:
+        return
+    camera.shell(f"busybox mkdir -p {DEVICE_DIR}/packs")
+    existing_packs = _list_stored_packs(camera)
+    existing_packs = _migrate_legacy_active_pack(camera, existing_packs, preset_by_md5)
+    existing_digests = set()
+    for fname in existing_packs:
+        chk = camera.digest(f"{DEVICE_DIR}/packs/{fname}")
+        if chk is not None:
+            existing_digests.add(chk)
+    max_menu_packs = 18
+    added = 0
+    for pack_name, data, digest in preset_payloads:
+        if len(existing_packs) + added >= max_menu_packs:
+            break
+        if digest in existing_digests:
+            continue
+        dest, existing = stored_pack(camera, pack_name)
         if dest is None or existing is not None:
             continue
+        if len(f"busybox chmod 600 {quote(dest)}") > 200:
+            raise ValueError(f"pack filename exceeds camera shell command limit: {pack_name}")
         camera.write_stage(data, dest)
         camera.shell(f"busybox chmod 600 {quote(dest)}")
+        existing_digests.add(digest)
         added += 1
     if added:
         camera.shell("sync")
         print(f"Seeded {added} preset look pack(s) into {DEVICE_DIR}/packs/.")
+
+
+OPTIONAL_EXTRA_PACKS = frozenset({
+    "12-spectral-kodak-print-16.bin",
+    "13-spectral-fuji-slide-16.bin",
+    "14-fuji-gfx-eterna55-10.bin",
+})
+
+
+def _select_seed_packs(bundles_dir, include_extras=False):
+    if not bundles_dir or not bundles_dir.is_dir():
+        return [], []
+    all_packs = sorted(bundles_dir.glob("*.bin"))
+    core = [p for p in all_packs if p.name not in OPTIONAL_EXTRA_PACKS]
+    extras = [p for p in all_packs if p.name in OPTIONAL_EXTRA_PACKS]
+    return (core + extras if include_extras else core), extras
+
+
+def seed_preset_packs(camera, bundles_dir, include_extras=False):
+    """Install bundled brand packs into /setting/zvc/packs/ without overwriting or crowding out existing user packs."""
+    packs, _ = _select_seed_packs(bundles_dir, include_extras=include_extras)
+    if not packs:
+        return
+    camera.check()
+    camera.shell(f"busybox mkdir -p {DEVICE_DIR}")
+    with maintenance_lock(camera):
+        _seed_preset_packs_locked(camera, packs)
 
 
 def main():
@@ -264,9 +364,30 @@ def main():
     p.add_argument("--bundles-dir", type=Path, default=ROOT / "looks" / "bundles",
                    help="Directory of preset .bin packs to seed into /setting/zvc/packs/")
     p.add_argument("--no-seed-packs", action="store_true", help="Skip seeding preset packs")
+    extras_grp = p.add_mutually_exclusive_group()
+    extras_grp.add_argument("--include-extras", action="store_true",
+                            help="Also seed optional add-on packs (12-14: Spectral Darkroom & Fuji GFX Eterna 55)")
+    extras_grp.add_argument("--no-extras", action="store_true",
+                            help="Skip optional add-on packs (12-14) without prompting")
     p.add_argument("--skip-preload", action="store_true")
     p.add_argument("--replace-bundle", action="store_true", help="Install the bundled looks over an existing bundle")
     args = p.parse_args()
+
+    include_extras = bool(args.include_extras)
+    _, avail_extras = _select_seed_packs(args.bundles_dir, include_extras=False)
+    if (not args.no_seed_packs and avail_extras and
+            not args.include_extras and not args.no_extras and
+            sys.stdin is not None and sys.stdin.isatty()):
+        names = ", ".join(x.name for x in avail_extras)
+        try:
+            ans = input(
+                f"Install {len(avail_extras)} optional add-on pack(s) ({names})? [y/N] "
+                f"(是否同时预装这 {len(avail_extras)} 套可选扩展包？默认 N 不装): "
+            ).strip().lower()
+        except EOFError:
+            ans = ""
+        include_extras = ans in ("y", "yes")
+
     try:
         camera = Camera(args)
         if args.diagnostic:
@@ -275,9 +396,19 @@ def main():
             print("Re-run tools/install.py without --diagnostic after troubleshooting to restore the clean release.")
         else:
             payloads = read_payloads(args.payload_dir)
-        install(camera, payloads, args.replace_bundle, args.skip_preload)
-        if not args.no_seed_packs:
-            seed_preset_packs(camera, args.bundles_dir)
+        camera.check()
+        camera.shell(f"busybox mkdir -p {DEVICE_DIR}")
+        with maintenance_lock(camera):
+            install_locked(camera, payloads, args.replace_bundle, args.skip_preload)
+            if not args.no_seed_packs:
+                packs, _ = _select_seed_packs(args.bundles_dir, include_extras=include_extras)
+                if packs:
+                    _seed_preset_packs_locked(camera, packs)
+                if avail_extras and not include_extras:
+                    print(
+                        f"Tip: {len(avail_extras)} optional add-on pack(s) (12-14) are available in looks/bundles/ "
+                        "(re-run with --include-extras or copy to SD ZVC/ to try them)."
+                    )
     except UnknownResult as exc:
         p.exit(1, f"Camera state uncertain: {exc}. Inspect backups and current file hashes before retrying.\n")
     except (CameraError, OSError, ValueError, KeyError) as exc:

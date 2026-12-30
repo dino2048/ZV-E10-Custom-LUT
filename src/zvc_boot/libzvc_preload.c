@@ -8,6 +8,7 @@
 #include "focus_bracket.h"
 #include "osd_hud.h"
 #include "lut_exif.h"
+#include "dual_hud.h"
 #include "pack_store.h"
 #include "sd_update.h"
 
@@ -172,6 +173,7 @@ void zvc_sd_product_entry(uint32_t self)
 #endif
         if (zvc_ui_binding.libobj_base && zvc_ui_binding.view_base) {
             zvc_lut_exif_init(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+            zvc_dual_hud_init(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
             zvc_fb_ensure_ev_hook(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
         }
     }

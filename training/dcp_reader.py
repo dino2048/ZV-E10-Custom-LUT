@@ -71,25 +71,45 @@ class HueSatTable:
         self.encoding = int(encoding)
 
     def apply(self, rgb: np.ndarray) -> np.ndarray:
+        """Apply DNG HueSatMap / LookTable per Adobe DNG 1.4+ specification.
+
+        H and S are always computed in linear RGB; when encoding == 1 (sRGB),
+        only the V coordinate is sRGB-encoded before indexing and sRGB-decoded
+        after vScale multiplication.
+        """
         nh, ns, nv = self.dims
-        clipped = np.clip(rgb, 0.0, 1.0)
-        work = srgb_encode(clipped) if self.encoding else clipped
-        h, s, v = rgb_to_hsv(work).T
-        coords = np.array([h * nh / 360.0, s * (ns - 1), v * (nv - 1)])
-        lower = np.minimum(np.floor(coords).astype(int), [[nh - 1], [ns - 2], [max(0, nv - 2)]])
-        hi, si, vi = lower
-        hf, sf, vf = coords - lower
-        delta = np.zeros_like(work)
+        clipped = np.clip(np.asarray(rgb, dtype=np.float64), 0.0, 1.0)
+        h, s, v_lin = rgb_to_hsv(clipped).T
+        v = srgb_encode(v_lin) if self.encoding == 1 else v_lin
+
+        hc = np.mod(h, 360.0) * (nh / 360.0)
+        hi = np.floor(hc).astype(int) % nh
+        hf = hc - np.floor(hc)
+
+        sc = np.clip(s, 0.0, 1.0) * (ns - 1)
+        si = np.minimum(np.floor(sc).astype(int), ns - 2)
+        sf = sc - si
+
+        if nv > 1:
+            vc = np.clip(v, 0.0, 1.0) * (nv - 1)
+            vi = np.minimum(np.floor(vc).astype(int), nv - 2)
+            vf = vc - vi
+            v_weights = ((0, 1.0 - vf), (1, vf))
+        else:
+            vi = np.zeros_like(hi)
+            v_weights = ((0, np.ones_like(hf)),)
+
+        delta = np.zeros((len(clipped), 3), dtype=np.float64)
         for dh, wh in ((0, 1.0 - hf), (1, hf)):
             for ds, ws in ((0, 1.0 - sf), (1, sf)):
-                for dv, wv in (((0, 1.0 - vf), (1, vf)) if nv > 1 else ((0, 1.0),)):
+                for dv, wv in v_weights:
                     delta += self.data[vi + dv, (hi + dh) % nh, si + ds] * (wh * ws * wv)[:, None]
-        out = hsv_to_rgb(np.column_stack((
-            (h + delta[:, 0]) % 360.0,
-            np.clip(s * delta[:, 1], 0.0, 1.0),
-            np.clip(v * delta[:, 2], 0.0, 1.0),
-        )))
-        return srgb_decode(out) if self.encoding else out
+
+        h_out = np.mod(h + delta[:, 0], 360.0)
+        s_out = np.clip(s * delta[:, 1], 0.0, 1.0)
+        v_scaled = np.clip(v * delta[:, 2], 0.0, 1.0)
+        v_out = srgb_decode(v_scaled) if self.encoding == 1 else v_scaled
+        return hsv_to_rgb(np.column_stack((h_out, s_out, v_out)))
 
 
 class DcpTarget:
@@ -165,8 +185,8 @@ class DcpTarget:
             "tone_curve_points": len(self.curve) if self.curve is not None else 0,
         }
 
-    def render(self, linear_prophoto: np.ndarray, ev: float = 0.0) -> np.ndarray:
-        """Render linear ProPhoto RGB -> sRGB [0..1]."""
+    def render_linear_srgb_unclipped(self, linear_prophoto: np.ndarray, ev: float = 0.0) -> np.ndarray:
+        """Run portable DCP stages and return linear sRGB BEFORE [0..1] display clipping."""
         rgb = np.asarray(linear_prophoto, dtype=np.float64)
         if self.hue_sat is not None:
             rgb = self.hue_sat.apply(rgb)
@@ -180,4 +200,8 @@ class DcpTarget:
             lo = np.clip(self.spline(lo), 0.0, 1.0)
             hi = np.clip(self.spline(hi), 0.0, 1.0)
             rgb = lo[:, None] + mix * (hi - lo)[:, None]
-        return np.clip(srgb_encode(rgb @ PROPHOTO_TO_SRGB.T), 0.0, 1.0)
+        return rgb @ PROPHOTO_TO_SRGB.T
+
+    def render(self, linear_prophoto: np.ndarray, ev: float = 0.0) -> np.ndarray:
+        """Render linear ProPhoto RGB -> sRGB [0..1]."""
+        return np.clip(srgb_encode(self.render_linear_srgb_unclipped(linear_prophoto, ev=ev)), 0.0, 1.0)

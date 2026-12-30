@@ -117,7 +117,6 @@ static inline u32 zvc_bundle_fingerprint(const uint8_t *bytes)
     return crc;
 }
 
-#ifdef ZVC_BOOT_STORAGE
 /* CRC(A || B) = shift(CRC(A), len(B)) XOR CRC(B). The reflected
  * multiplier is 0x80000000 advanced by 2200 * 8 zero bits with the
  * IEEE polynomial. Only V2 entries reach this point. */
@@ -131,23 +130,55 @@ static inline u32 append_recipe_crc(u32 prefix, u32 recipe)
     }
     return recipe;
 }
+
+#ifdef ZVC_BOOT_STORAGE
+extern u32 zvc_prior_bundle_digest;
+extern int zvc_prior_bundle_valid;
 #endif
+
+/* Verify outer and per-entry CRCs of an on-disk bundle (v1 or v2) and
+ * output its collision-free content fingerprint for catalog matching. */
+static inline int zvc_bundle_digest(const uint8_t *bytes, int size, u32 *digest)
+{
+    if (size < (int)(BUNDLE_HEADER + 4u))
+        return -22;
+    u32 stride = zvc_bundle_stride(bytes, (u32)size);
+    if (!stride || zvc_crc32(bytes, (u32)size - 4) != zvc_le32(bytes + size - 4))
+        return -22;
+    if (stride == BUNDLE_ENTRY) {
+        *digest = zvc_bundle_fingerprint(bytes);
+        return 0;
+    }
+    u32 count = zvc_le32(bytes + 12);
+    u32 fp = zvc_crc32(bytes, BUNDLE_HEADER);
+    for (u32 i = 0; i < count; i++) {
+        const uint8_t *e = bytes + BUNDLE_HEADER + i * stride;
+        u32 look_crc = zvc_crc32(e, stride - 4);
+        if (look_crc != zvc_le32(e + stride - 4))
+            return -22;
+        fp = append_recipe_crc(fp, look_crc);
+    }
+    *digest = fp;
+    return 0;
+}
 
 static inline int zvc_parse_bundle(const uint8_t *bytes, int size, LvState *view, u32 *digest)
 {
+    if (size < (int)(BUNDLE_HEADER + 4u))
+        return -22;
     u32 stride = zvc_bundle_stride(bytes, (u32)size);
     if (!stride)
         return -22;
     u32 count = zvc_le32(bytes + 12);
-    *digest = zvc_le32(bytes + size - 4);
-    if (zvc_crc32(bytes, (u32)size - 4) != *digest)
+    u32 outer_crc = zvc_le32(bytes + size - 4);
+    if (zvc_crc32(bytes, (u32)size - 4) != outer_crc)
         return -22;
-    if (stride == BUNDLE_ENTRY)
+    if (stride == BUNDLE_ENTRY) {
+        *digest = zvc_bundle_fingerprint(bytes);
         return ZVC_BUNDLE_NEEDS_24;
+    }
 
-#ifdef ZVC_BOOT_STORAGE
-    view->pack_fingerprint = zvc_crc32(bytes, BUNDLE_HEADER);
-#endif
+    u32 fp = zvc_crc32(bytes, BUNDLE_HEADER);
     view->magic = LUT_MAGIC;
     view->num_slots = count + 1;
     view->adjust[0].strength10 = 10;
@@ -159,12 +190,20 @@ static inline int zvc_parse_bundle(const uint8_t *bytes, int size, LvState *view
             zvc_entry_text(e, 32, 0) || zvc_entry_text(e + 32, 64, view->look_names[i]) ||
             !zvc_le32(e + 96) || flags > 3u || e[110] || e[111] || e[130] || e[131])
             return -22;
-        if (!(flags & 2u))
+        if (!(flags & 2u)) {
+            fp = append_recipe_crc(fp, look_crc);
+            for (u32 k = i + 1; k <= count; k++) {
+                const uint8_t *rem = bytes + BUNDLE_HEADER + (k - 1) * stride;
+                u32 rem_crc = zvc_crc32(rem, stride - 4);
+                if (rem_crc != zvc_le32(rem + stride - 4))
+                    return -22;
+                fp = append_recipe_crc(fp, rem_crc);
+            }
+            *digest = fp;
             return ZVC_BUNDLE_NEEDS_24;
+        }
         view->look_crc[i] = look_crc;
-#ifdef ZVC_BOOT_STORAGE
-        view->pack_fingerprint = append_recipe_crc(view->pack_fingerprint, look_crc);
-#endif
+        fp = append_recipe_crc(fp, look_crc);
         zvc_copy(view->look_ids[i], e, ZVC_LOOK_ID_BYTES);
         for (u32 j = 1; j < i; j++)
             if (zvc_id_equal(view->look_ids[j], view->look_ids[i]))
@@ -198,5 +237,7 @@ static inline int zvc_parse_bundle(const uint8_t *bytes, int size, LvState *view
             if (pkt.grid1620[j] & ~0x007f7f7fu || (!pkt.grid_enabled && pkt.grid1620[j]))
                 return -22;
     }
+    view->pack_fingerprint = fp;
+    *digest = fp;
     return 0;
 }

@@ -171,10 +171,9 @@ class Camera:
     def digest(self, path):
         p = quote(path)
         result = self.shell(
-            f'(set -- {p}; if [ -L "$1" ]; then echo invalid; elif [ -f "$1" ]; then busybox md5sum "$1"; '
-            'elif [ -e "$1" ]; then echo invalid; else echo absent; fi)'
+            f'p={p};[ -L "$p" ]&&echo x||{{ [ -f "$p" ]&&busybox md5sum "$p"||{{ [ -e "$p" ]&&echo x||echo -;}};}}'
         )
-        if result == "absent":
+        if result in ("-", "absent"):
             return None
         checksum = result.split()[0] if result else ""
         if not re.fullmatch(r"[0-9a-f]{32}", checksum):

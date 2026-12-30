@@ -7,6 +7,7 @@
 #include "focus_bracket.h"
 #include "osd_hud.h"
 #include "lut_exif.h"
+#include "dual_hud.h"
 #include "../lut_view/zvc_lang.h"
 #include "../fl4_kmod/de24_abi.h"
 
@@ -463,8 +464,8 @@ static int activate(const char *name)
     int rc = -22;
     if (old_size < (int)(BUNDLE_HEADER + 4))
         goto done;
-    u32 old_crc = zvc_le32(preview.previous + old_size - 4);
-    if (zvc_crc32(preview.previous, (u32)old_size - 4) != old_crc)
+    u32 old_crc = 0;
+    if (zvc_bundle_digest(preview.previous, old_size, &old_crc))
         goto done;
 
     uint8_t old_config[sizeof(ZvcConfigState)];
@@ -549,8 +550,6 @@ static int read_selection(long dir, const char *name)
     if (preview.size < 0)
         return preview.size;
     int rc = zvc_parse_bundle(preview.bytes, preview.size, &preview.next, &preview.digest);
-    if (!rc)
-        preview.next.pack_fingerprint = zvc_bundle_fingerprint(preview.bytes);
     return rc;
 }
 
@@ -610,7 +609,7 @@ static MenuNode shortcut_items[2], shortcut_marker, *shortcut_children[2];
 typedef struct {
     MenuNode row, items[2], marker, *children[2];
 } LcdRadio;
-static LcdRadio lcd_switch, lcd_reset, touch_switch, dexp_cont_switch, fb_ael_switch, fb_ret_switch, exif_switch;
+static LcdRadio lcd_switch, lcd_reset, touch_switch, dual_hud_switch, dexp_cont_switch, fb_ael_switch, fb_ret_switch, exif_switch;
 static MenuNode *page1_rows[5];
 
 /* ---- Hardware Double Exposure (zvc_fl4.ko de24_engine + in-process libmpr.so hook) ---- */
@@ -671,11 +670,21 @@ static void dexp_sync_cfg(void)
         dexp_cfg_synced = 1u;
 }
 
-static u32 de24_state(void)
+static int de24_query_state(u32 *out_state)
 {
     dexp_sync_cfg();
     long rc = CALL(4, ZVC_FD_DE24_CTRL, 0, DE24_CMD_GET_STATE);
-    return rc < 0 ? 0u : (u32)rc;
+    if (rc < 0)
+        return (int)rc;
+    if (out_state)
+        *out_state = (u32)rc;
+    return 0;
+}
+
+static u32 de24_state(void)
+{
+    u32 st = 0u;
+    return de24_query_state(&st) == 0 ? st : 0u;
 }
 
 static int de24_ctrl(u32 cmd, u32 arg)
@@ -684,6 +693,41 @@ static int de24_ctrl(u32 cmd, u32 arg)
         dexp_sync_cfg();
     long rc = CALL(4, ZVC_FD_DE24_CTRL, arg, cmd);
     return rc < 0 ? (int)rc : 0;
+}
+
+/* Cancel Double Exposure and verify kernel state is BOTH disarmed AND completely drained
+ * (never let a failed CANCEL followed by armed==0 bypass draining/busy confirmation). */
+static int de24_disarm_confirmed(void)
+{
+    struct { long sec; long nsec; } ts = { 0, 20000000L };
+    int cancel_failed = 0;
+    /* Cap UI-thread cancel attempts to 2 (~1s worst-case) so a stuck hardware op
+     * shows the Caution dialog instead of freezing Sony's main UI thread for ~9s. */
+    for (u32 attempt = 0u; attempt < 2u; attempt++) {
+        u32 st = 0u;
+        int qrc = de24_query_state(&st);
+        if (qrc == -38 && !cancel_failed) {
+            /* ENOSYS only: DE24 kernel ABI absent in stub/offline test environment. */
+            zvc_osd_hud_set_de24_watch(0);
+            return 0;
+        }
+        if (qrc == 0 && !cancel_failed && !(st & (DE24_ST_ARMED | DE24_ST_BUSY))) {
+            zvc_osd_hud_set_de24_watch(0);
+            return 0;
+        }
+        if (qrc == 0) {
+            if (de24_ctrl(DE24_CMD_CANCEL, 0) == 0) {
+                u32 st2 = 0u;
+                if (de24_query_state(&st2) == 0 && !(st2 & (DE24_ST_ARMED | DE24_ST_BUSY))) {
+                    zvc_osd_hud_set_de24_watch(0);
+                    return 0;
+                }
+            }
+            cancel_failed = 1;
+        }
+        CALL(162, &ts, 0, 0);
+    }
+    return -16;
 }
 
 static int de24_ensure_hook(void)
@@ -807,6 +851,8 @@ static LcdRadio *lcd_radio(const MenuNode *row)
         return &lcd_switch;
     if (row == &touch_switch.row)
         return &touch_switch;
+    if (row == &dual_hud_switch.row)
+        return &dual_hud_switch;
     if (row == &dexp_cont_switch.row)
         return &dexp_cont_switch;
     if (row == &fb_ael_switch.row)
@@ -913,6 +959,7 @@ int zvc_sd_enter(u32 menu, u32 leaf, u32 ctx)
         if (radio) {
             u32 state = radio == &lcd_switch ? zvc_lcd_settings()->enabled :
                         radio == &touch_switch ? (u32)zvc_menu_touch_enabled() :
+                        radio == &dual_hud_switch ? (u32)zvc_dual_hud_enabled() :
                         radio == &dexp_cont_switch ? ((de24_state() & DE24_ST_CONT) ? 1u : 0u) :
                         radio == &fb_ael_switch ? (zvc_fb_config()->ael_lock ? 1u : 0u) :
                         radio == &fb_ret_switch ? (zvc_fb_config()->return_origin ? 1u : 0u) :
@@ -953,6 +1000,7 @@ void zvc_sd_draw(u32 popup, u32 label, const u32 *resid)
         int reset = radio == &lcd_reset;
         u32 title = reset ? ZVC_TXT_LCD_RESET :
                     radio == &touch_switch ? ZVC_TXT_MENU_TOUCH :
+                    radio == &dual_hud_switch ? ZVC_TXT_DUAL_HUD :
                     radio == &dexp_cont_switch ? ZVC_TXT_DEXP_CONT :
                     radio == &fb_ael_switch ? ZVC_TXT_FB_AEL :
                     radio == &fb_ret_switch ? ZVC_TXT_FB_RETURN :
@@ -1030,7 +1078,7 @@ enum PackPage {
 };
 enum RowAction {
     PACK, IMPORT_ALL, DELETE, CANCEL, CONFIRM, ACK, LCD_TOGGLE, LCD_EDIT, LCD_OPEN,
-    LCD_PICK_PRESET, LCD_APPLY, LCD_EXECUTE, LCD_RESET, MENU_TOUCH, ZOOM_OPEN, ZOOM_SET,
+    LCD_PICK_PRESET, LCD_APPLY, LCD_EXECUTE, LCD_RESET, MENU_TOUCH, DUAL_HUD, VERSION_INFO, ZOOM_OPEN, ZOOM_SET,
     TOOLS_OPEN_DEXP, TOOLS_OPEN_FB,
     DEXP_TOGGLE, DEXP_OPEN_MODE, DEXP_SET_MODE, DEXP_CONT,
     FB_TOGGLE, FB_OPEN_MODE, FB_SET_MODE, FB_PICK_RANGE, FB_OPEN_ADV,
@@ -1409,6 +1457,7 @@ u32 zvc_sd_set_root(u32 menu, u32 root, u32 ctx)
     zvc_lcd_start_after_ui();
     if (zvc_ui_binding.libobj_base && zvc_ui_binding.view_base) {
         zvc_lut_exif_init(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+        zvc_dual_hud_init(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
         zvc_fb_ensure_ev_hook(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
     }
     if (browser.depth && (menu == browser.menu || root == (u32)browser.page->parent->parent)) {
@@ -1730,6 +1779,10 @@ void zvc_sd_menu_redraw(u32 menu, u32 flags)
                             zvc_zoom_lever_get(1));
             draw_zoom_label(menu + MENU_FIRST_BUTTON + 1 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
                             zvc_zoom_lever_get(0));
+            set_text(menu + MENU_FIRST_BUTTON + 2 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
+                     zvc_sd_lang_text(zvc_dual_hud_enabled() ? ZVC_TXT_LCD_ON : ZVC_TXT_LCD_OFF));
+            set_text(menu + MENU_FIRST_BUTTON + 3 * MENU_BUTTON_STRIDE + BUTTON_VALUE_LABEL,
+                     ZVC_PLUGIN_VERSION);
         } else if (frame()->page == TOOLS) {
             set_text(menu + MENU_FIRST_BUTTON + BUTTON_VALUE_LABEL,
                      (de24_state() & DE24_ST_ARMED) ? zvc_sd_lang_text(ZVC_TXT_LCD_ON) : "");
@@ -1852,6 +1905,8 @@ static void make_lcd_list(PageFrame *current)
     case ZOOM:
         append_row(ZOOM_OPEN, 1, ZVC_TXT_ZOOM_W);
         append_row(ZOOM_OPEN, 0, ZVC_TXT_ZOOM_T);
+        append_row(DUAL_HUD, 0, ZVC_TXT_DUAL_HUD);
+        append_row(VERSION_INFO, 0, ZVC_TXT_VERSION);
         break;
     case ZOOM_PICK: {
         browser.page_count = (ZVC_ZOOM_OPT_COUNT + MENU_ROWS - 1u) / MENU_ROWS;
@@ -1970,14 +2025,16 @@ static void prepare_page(void)
         for (u32 i = 0; i < browser.row_count; i++) {
             enum RowAction action = browser.rows[i].action;
             if (action == LCD_TOGGLE || action == LCD_RESET || action == MENU_TOUCH ||
-                action == DEXP_CONT || action == FB_AEL || action == FB_RETURN) {
+                action == DUAL_HUD || action == DEXP_CONT || action == FB_AEL || action == FB_RETURN) {
                 LcdRadio *radio = action == LCD_TOGGLE ? &lcd_switch :
                                   action == MENU_TOUCH ? &touch_switch :
+                                  action == DUAL_HUD ? &dual_hud_switch :
                                   action == DEXP_CONT ? &dexp_cont_switch :
                                   action == FB_AEL ? &fb_ael_switch :
                                   action == FB_RETURN ? &fb_ret_switch : &lcd_reset;
                 u32 init_val = radio == &lcd_switch ? zvc_lcd_settings()->enabled :
                                radio == &touch_switch ? (u32)zvc_menu_touch_enabled() :
+                               radio == &dual_hud_switch ? (u32)zvc_dual_hud_enabled() :
                                radio == &dexp_cont_switch ? ((de24_state() & DE24_ST_CONT) ? 1u : 0u) :
                                radio == &fb_ael_switch ? (zvc_fb_config()->ael_lock ? 1u : 0u) :
                                radio == &fb_ret_switch ? (zvc_fb_config()->return_origin ? 1u : 0u) : 0;
@@ -2020,7 +2077,7 @@ static void notice(u32 id, u32 count)
 static int lcd_radio_page(const LcdRadio *radio)
 {
     u32 index = radio->row.index - 1;
-    return browser.depth && (frame()->page == LCD || frame()->page == DEXP || frame()->page == FB || frame()->page == FB_ADV) &&
+    return browser.depth && (frame()->page == LCD || frame()->page == ZOOM || frame()->page == DEXP || frame()->page == FB || frame()->page == FB_ADV) &&
            browser.page->children == browser.children &&
            index < browser.row_count && browser.children[index] == &radio->row;
 }
@@ -2052,6 +2109,9 @@ static void lcd_radio_confirmed(u32 view, LcdRadio *radio, const MenuNode *item)
         if (radio == &touch_switch) {
             if ((u32)zvc_menu_touch_enabled() != second)
                 rc = zvc_menu_touch_set((int)second);
+        } else if (radio == &dual_hud_switch) {
+            if ((u32)zvc_dual_hud_enabled() != second)
+                rc = zvc_dual_hud_set_enabled((int)second);
         } else if (radio == &dexp_cont_switch) {
             dexp_load_cfg();
             rc = de24_ctrl(DE24_CMD_SET_CONT, second);
@@ -2202,6 +2262,10 @@ static void choose_row(u32 index)
         if (zvc_menu_touch_set(!zvc_menu_touch_enabled()))
             notice(ZVC_TXT_LCD_FAILED, 0);
         break;
+    case DUAL_HUD:
+        if (zvc_dual_hud_set_enabled(!zvc_dual_hud_enabled()))
+            notice(ZVC_TXT_LCD_FAILED, 0);
+        break;
     case ZOOM_OPEN: {
         browser.zoom_side = row.index;
         u32 cur = zvc_zoom_lever_get((int)browser.zoom_side);
@@ -2246,7 +2310,8 @@ static void choose_row(u32 index)
         break;
     case DEXP_TOGGLE:
     case FB_TOGGLE:
-        break; /* Handled in zvc_sd_menu_action so START can cleanly exit to LiveView */
+    case VERSION_INFO:
+        break; /* Handled in zvc_sd_menu_action (or read-only info row) */
     case FB_OPEN_MODE:
         push_page(FB_MODE_PICK);
         frame()->cursor = zvc_fb_config()->mode;
@@ -2470,6 +2535,7 @@ int zvc_sd_menu_action(u32 view, u32 action)
     zvc_lcd_start_after_ui();
     if (zvc_ui_binding.libobj_base && zvc_ui_binding.view_base) {
         zvc_lut_exif_init(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+        zvc_dual_hud_init(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
         zvc_fb_ensure_ev_hook(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
     }
     int flip = action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT;
@@ -2583,7 +2649,8 @@ int zvc_sd_menu_action(u32 view, u32 action)
         if (index >= browser.row_count)
             return 0;
         if (browser.rows[index].action == LCD_TOGGLE || browser.rows[index].action == LCD_RESET ||
-            browser.rows[index].action == MENU_TOUCH || browser.rows[index].action == DEXP_CONT ||
+            browser.rows[index].action == MENU_TOUCH || browser.rows[index].action == DUAL_HUD ||
+            browser.rows[index].action == DEXP_CONT ||
             browser.rows[index].action == FB_AEL || browser.rows[index].action == FB_RETURN) {
             frame()->cursor = index;
             /* Native Action(1) opens the radio popup and switches the
@@ -2591,14 +2658,22 @@ int zvc_sd_menu_action(u32 view, u32 action)
             return 0;
         } else if (browser.rows[index].action == DEXP_TOGGLE) {
             frame()->cursor = index;
-            if (de24_state() & DE24_ST_ARMED) {
-                de24_ctrl(DE24_CMD_CANCEL, 0);
-                zvc_osd_hud_set_de24_watch(0);
+            u32 cur_st = 0u;
+            int qrc = de24_query_state(&cur_st);
+            if (qrc < 0 && qrc != -38) {
+                dexp_show_caution(view, ZVC_TXT_DEXP_FAILED);
+                return 1;
+            }
+            if (cur_st & (DE24_ST_ARMED | DE24_ST_BUSY)) {
+                if (de24_disarm_confirmed() != 0) {
+                    dexp_show_caution(view, ZVC_TXT_DEXP_FAILED);
+                    return 1;
+                }
             } else {
                 u32 reason_txt = dexp_check_prereq();
                 if (!reason_txt) {
                     zvc_fb_cancel();
-                    if (de24_ensure_hook() == 0 && de24_ctrl(DE24_CMD_START, 0) == 0) {
+                    if (!zvc_fb_is_armed() && de24_ensure_hook() == 0 && de24_ctrl(DE24_CMD_START, 0) == 0) {
                         zvc_osd_hud_install(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
                         zvc_osd_hud_set_de24_watch(1);
                         zvc_osd_hud_set_liveview(1);
@@ -2624,11 +2699,8 @@ int zvc_sd_menu_action(u32 view, u32 action)
                     reason_txt = ZVC_TXT_FB_NEED_RANGE;
                 }
                 if (!reason_txt) {
-                    if (de24_state() & DE24_ST_ARMED) {
-                        de24_ctrl(DE24_CMD_CANCEL, 0);
-                        zvc_osd_hud_set_de24_watch(0);
-                    }
-                    if (de24_ensure_hook() == 0 &&
+                    if (de24_disarm_confirmed() == 0 &&
+                        de24_ensure_hook() == 0 &&
                         zvc_fb_start(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base) == 0) {
                         zvc_osd_hud_set_liveview(1);
                         remember_lcd_page();
@@ -2646,16 +2718,19 @@ int zvc_sd_menu_action(u32 view, u32 action)
             frame()->cursor = index;
             u32 reason_txt = fb_check_prereq();
             if (!reason_txt) {
-                zvc_fb_cancel();
-                if (de24_ensure_hook() == 0 &&
-                    zvc_fb_start_ab_picker(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base) == 0) {
-                    zvc_osd_hud_set_liveview(1);
-                    remember_lcd_page();
-                    reset_pages(1);
-                    if (zvc_ui_binding.view_base)
-                        ((void (*)(u32, u32))(zvc_ui_binding.view_base + 0x30412Bu))(view, MENU_ACTION_BACK);
-                    zvc_fb_kick_to_rec(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
-                    return 1;
+                if (de24_disarm_confirmed() == 0) {
+                    zvc_fb_cancel();
+                    if (!zvc_fb_is_armed() &&
+                        de24_ensure_hook() == 0 &&
+                        zvc_fb_start_ab_picker(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base) == 0) {
+                        zvc_osd_hud_set_liveview(1);
+                        remember_lcd_page();
+                        reset_pages(1);
+                        if (zvc_ui_binding.view_base)
+                            ((void (*)(u32, u32))(zvc_ui_binding.view_base + 0x30412Bu))(view, MENU_ACTION_BACK);
+                        zvc_fb_kick_to_rec(zvc_ui_binding.libobj_base, zvc_ui_binding.view_base);
+                        return 1;
+                    }
                 }
             }
             dexp_show_caution(view, reason_txt ? reason_txt : ZVC_TXT_FB_FAILED);

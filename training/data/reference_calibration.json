@@ -1,17 +1,29 @@
 {
   "schema": "zve10-forward-calibration/1",
-  "description": "Reference desktop-calibrated ZV-E10 front-end matrices (pure numeric calibration parameters; no raw photos or firmware dumps).",
-  "domain": "same-scene 16-bit Imaging Edge sRGB",
-  "raw_blind_validation_de00": {"ST": 0.73, "VV": 0.83, "PT": 0.86},
+  "description": "In-camera verified ZV-E10 (v2.02/v2.03) front-end and Still Standard (ST slot 0) 4-stage baseline parameters (pure numeric calibration constants; no raw photos or firmware dumps).",
+  "domain": "in-camera Still Standard (ST) D65/6500K sRGB baseline (multi-EV & 3200K..8000K + Fluorescent verified)",
+  "wb_reference_rggb_q10": [2316, 1024, 1024, 1700],
+  "neutral_sensor_ray_green_1": [0.44214162348877373, 1.0, 0.6023529411764706],
   "combined_sensor_to_pre_style": [
-    [1.310109369061646, 0.008191943039859461, -0.009797760696172369],
-    [-0.005689223217969564, 0.46226051706039556, 0.03624001290934739],
-    [-0.0012106232553268151, 0.012535905128810235, 0.7876437040392065]
+    [1.0461172969921874, 0.02129, -0.00118203125],
+    [-0.02285466796875, 0.473268, 0.0171494140625],
+    [-0.003263659765625, 0.015919, 0.779416796875]
   ],
-  "exposure_gain": 0.48209445831961734,
+  "post_wb_sensor_to_pre_style": [
+    [0.462532, 0.02129, -0.000712],
+    [-0.010105, 0.473268, 0.01033],
+    [-0.001443, 0.015919, 0.469484]
+  ],
+  "exposure_gain": 0.473493,
   "st_seed_matrix_q10": [1241, -205, -12, 62, 1116, -154, 30, -251, 1245],
-  "st_seed_coef": [-42, -86, -42, -86, 64, 64, 64, 64],
+  "st_seed_coef": [-30, -45, -107, 11, 95, 90, 141, 89],
+  "st_seed_coef_3200k": [-3, -72, -63, -23, 94, 119, 148, 93],
+  "st_chroma_deltas": [-20, 21, -33, 26, 1, -22, -5, -3, -34, 22, -11, -18, 20, -33, 6, -11],
+  "measured_w1_q10_by_kelvin": {"3200": 0, "4300": 176, "5400": 1092, "6500": 1348, "8000": 1348},
+  "measured_fluorescent_w2_q10": 184,
+  "identity_chroma_coef": [-86, -42, -86, -42, 64, 64, 64, 64],
   "chroma_luma_weights": [19, 38, 7],
   "gamma_axis_exponents": [2, 2, 3, 4, 4, 4, 4, 3, 3],
-  "notes": "For .cube fitting in sRGB/Display-P3 space, the linear sRGB input maps directly through the 4-stage model. For camera-RAW/DCP fitting, calibrate with your own ZV-E10 RAW + ST TIFF via calibrate_model.py for best accuracy."
+  "still_sub1_gamma_axis_exponents": [2, 2, 3, 4, 4, 4, 3, 3, 4],
+  "notes": "combined_sensor_to_pre_style = post_wb_sensor_to_pre_style @ diag(1 / neutral_sensor_ray_green_1) and exposure_gain = sum(post_wb_sensor_to_pre_style[1]) at wb_reference_rggb_q10=[2316,1024,1024,1700]. STOCK_GAMMA in pipeline_model.py and fl4_data.h is defined on sub0 [2,2,3,4,4,4,4,3,3] so zvc_resample_gamma_g0s1() maps it to Still Standard sub1 with 0 LSB error."
 }

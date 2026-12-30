@@ -98,3 +98,16 @@ When the SD card is already mounted, the importer opens the directory read-only.
 
 ### 4. Payloads and `boot.guard`
 Payloads live under `/setting/zvc/` and are launched via `/etc/ld.so.preload`. The loader increments `boot.guard` before entering activation and clears it once active; two consecutive unfinished attempts disable automatic activation on subsequent boots. See [Disable, uninstall, and recover](recovery.en.md).
+
+### 5. `CamCore` 3D-LUT 60 Hz MMIO Contention in 1080p 120fps & Native Pulse Semantics (`v0.7.0`)
+- In `avcam-203.bin`, the sole downstream consumer of `GRID_VA (0x63dec4a8)` is `0x63c2f28c`, which calls `0x63d122bc` whenever `dest[0x18] != 0 && dest+0x14 != 0`. `0x63d122bc` writes `CamCore + 0x15d40 = 1` to switch 3D-LUT SRAM ownership to the CPU, synchronously copies `1,620` bytes via `LDM/STMIA` across 8 uncached MMIO ranges (`CamCore + 0x17000..+0x17800`, ~15–30 µs, no DMA and no VBLANK wait), then clears `+0x15d40 = 0`.
+- Stock firmware (`0x63aff918`) uses a 4-state machine to pulse `enabled = 1` only when style/color settings change, clearing `enabled = 0` once acknowledged because hardware SRAM persists across frames.
+- In 1080p 120fps, the sensor runs at 120 Hz while `VD_Pre`/`SetDevPrm` runs at 60 Hz (every even frame). Unconditionally forcing `enabled = 1` causes the 15–30 µs CPU MMIO copy to land mid-scanout (`y = 332..566`, 2–4 scanlines) on every even frame. `v0.7.0` distinguishes Still/Develop callers from the 60 Hz LiveView/Movie caller (`0x63afeb56`), restoring upload-on-change pulse semantics on the 60 Hz path and caching `movie_gamma_copy`'s 96-point resampling — reducing even-frame scanline hits on real FW 2.03 1080p 120fps footage from `286/300` to `0/300`.
+
+### 6. 24MP Double Exposure `rcrt_Resize` Callback ABI & `g_pa_lv` Staging (`v0.7.0`)
+- Disassembly of FW 2.02 `av-cam.bin` and FW 2.03 `avcam-203.bin` (`0x63a4b274` → `0x63a3c4c4` → `0x63a3d450`, byte-identical) confirmed that `rcrt_Resize` invokes its callback as `de_rc_cb(int err, uint32_t cb_id)` with `r0 = err` (`0` on success) and `r1 = [obj + 0x170]` (not `[obj + 0x16c]`), resolving Shot 1 timeout and re-entry stalls.
+- Shot 1 ghost decoding expands `screenNail` staging to 2 MiB inside idle `g_pa_lv` ring slots 1–4 (`>= 2.25 MiB` in-bounds), preventing `576 KB` truncation on high-detail frames.
+
+### 7. Content-Digest Bundle Identity & 32-Slot Lock-Free EXIF Queue (`v0.7.0`)
+- Replaced outer-CRC32 bundle identity with full-content `zvc_bundle_fingerprint()` so same-slot-count packs (e.g. 12-slot `03/04/06` and 6-slot `09/10`) always reload cleanly on hot-swap.
+- Upgraded the EXIF writer queue from 4 slots to a 32-slot lock-free CAS ring to prevent drops during high-speed RAW+JPEG bursts.

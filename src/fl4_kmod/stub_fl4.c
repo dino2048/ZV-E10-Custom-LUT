@@ -199,6 +199,13 @@ int zvc_resample_gamma_g0s1(uint32_t dst_y[96], const uint32_t src_y[96])
     return resample_gamma(dst_y, src_y, G0S1_SEG);
 }
 
+/* Cached movie gamma ordinates: avoids 96 software divisions on every 60 Hz
+ * steady-state movie frame while staying strictly keyed on (generation, axis). */
+static uint32_t movie_gamma_cache_valid;
+static uint32_t movie_gamma_cache_gen;
+static uint32_t movie_gamma_cache_axis[9];
+static uint32_t movie_gamma_cache_y[96];
+
 /* The native continuation copies the original nine exponents. Only the
  * ordinates need replacing, after the movie wrapper's native fallback. */
 static __attribute__((noinline)) int movie_gamma_resample(uint32_t *dest,
@@ -206,8 +213,35 @@ static __attribute__((noinline)) int movie_gamma_resample(uint32_t *dest,
 {
     ZvcLiveSnapshot live;
     zvc_read_snapshot(&live);
-    return live.sel && (live.mask & 4u) && !zvc_should_bypass() &&
-           resample_gamma(dest, live.gamma, axis);
+    if (!live.sel || !(live.mask & 4u) || zvc_should_bypass())
+        return 0;
+
+    if (movie_gamma_cache_valid && movie_gamma_cache_gen == live.generation) {
+        unsigned int same = 1u;
+        for (unsigned int i = 0; i < 9u; i++) {
+            if (movie_gamma_cache_axis[i] != axis[i]) {
+                same = 0u;
+                break;
+            }
+        }
+        if (same) {
+            ((void (*)(uint32_t *, const uint32_t *, uint32_t))0x63ae83ecu)(
+                dest, movie_gamma_cache_y, 384u);
+            return 1;
+        }
+    }
+
+    if (!resample_gamma(dest, live.gamma, axis))
+        return 0;
+
+    movie_gamma_cache_valid = 0u;
+    for (unsigned int i = 0; i < 9u; i++)
+        movie_gamma_cache_axis[i] = axis[i];
+    ((void (*)(uint32_t *, const uint32_t *, uint32_t))0x63ae83ecu)(
+        movie_gamma_cache_y, dest, 384u);
+    movie_gamma_cache_gen = live.generation;
+    movie_gamma_cache_valid = 1u;
+    return 1;
 }
 
 __attribute__((noinline)) void movie_gamma_copy(uint32_t *dest, const uint32_t *native,
@@ -389,33 +423,141 @@ __attribute__((naked, noinline)) void ec_gamma_return(void)
     );
 }
 
+/* LiveView/Movie 60 Hz descriptor sync caller (0x63afeb56: BL 0x63dec4a8).
+ * Downstream consumer 0x63c2f28c -> 0x63d122bc writes CamCore +0x15d40 = 1 and
+ * synchronously copies 1620 B into uncached 3D-LUT MMIO (+0x17000..+0x17800)
+ * without VBLANK wait (~15-30 us = 2-4 scanlines in 1080p 120fps).
+ * Match stock 0x63aff918 semantics: pulse enabled=1 for a few frames only when
+ * the grid/generation/metadata/epoch changes or stock itself requests an upload,
+ * then keep enabled=0 in steady state so CamCore SRAM retains its contents
+ * without mid-scanout bus contention. Still/Develop callers always upload. */
+#define ZVC_GRID_LV_CALLER   0x63afeb5bu
+#define ZVC_GRID_CACHE_SLOTS 8u
+#define ZVC_GRID_PULSE_LEN   4u
+
+typedef struct {
+    uint32_t dest_va;
+    uint32_t last_ptr;
+    uint32_t last_gen;
+    uint32_t last_epoch;
+    uint32_t meta_hash;
+    uint8_t  pulse_left;
+    uint8_t  valid;
+} ZvcGridLvState;
+
+static ZvcGridLvState grid_lv_cache[ZVC_GRID_CACHE_SLOTS];
+static uint32_t grid_lv_next_evict;
+static volatile uint32_t grid_lv_epoch;
+
+static uint32_t hash_grid_meta(const uint8_t *m)
+{
+    uint32_t h = 2166136261u;
+    for (unsigned int i = 0; i < 18u; i++) {
+        h ^= (uint32_t)m[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static ZvcGridLvState *find_or_alloc_grid_lv(uint32_t dest_va)
+{
+    for (unsigned int i = 0; i < ZVC_GRID_CACHE_SLOTS; i++) {
+        if (grid_lv_cache[i].valid && grid_lv_cache[i].dest_va == dest_va)
+            return &grid_lv_cache[i];
+    }
+    for (unsigned int i = 0; i < ZVC_GRID_CACHE_SLOTS; i++) {
+        if (!grid_lv_cache[i].valid) {
+            grid_lv_cache[i].dest_va = dest_va;
+            grid_lv_cache[i].valid = 1u;
+            grid_lv_cache[i].last_ptr = 0u;
+            grid_lv_cache[i].pulse_left = 0u;
+            return &grid_lv_cache[i];
+        }
+    }
+    unsigned int slot = grid_lv_next_evict;
+    grid_lv_next_evict = (slot + 1u) & (ZVC_GRID_CACHE_SLOTS - 1u);
+    grid_lv_cache[slot].dest_va = dest_va;
+    grid_lv_cache[slot].valid = 1u;
+    grid_lv_cache[slot].last_ptr = 0u;
+    grid_lv_cache[slot].pulse_left = 0u;
+    return &grid_lv_cache[slot];
+}
+
 void grid_adapter_entry(uint8_t *dest, const uint8_t *compact)
 {
     if (!dest || !compact)
         return;
+    uint32_t caller = (uint32_t)(uintptr_t)__builtin_return_address(0);
     for (unsigned int i = 0; i < 18; i++)
         dest[i] = compact[0x99 + i];
 
-    uint32_t pointer = (uint32_t)compact[0xac] | (uint32_t)compact[0xad] << 8 |
-                       (uint32_t)compact[0xae] << 16 | (uint32_t)compact[0xaf] << 24;
-    uint8_t enabled = compact[0xb0];
+    uint32_t stock_ptr = (uint32_t)compact[0xac] | (uint32_t)compact[0xad] << 8 |
+                         (uint32_t)compact[0xae] << 16 | (uint32_t)compact[0xaf] << 24;
+    uint8_t stock_en = compact[0xb0];
+    uint32_t pointer = stock_ptr;
+    uint8_t enabled = stock_en;
     int bypass = zvc_should_bypass();
     ZvcGridSnapshot live;
     int ok = zvc_read_grid_snapshot(&live);
     if (!bypass)
         zvc_last_sampled[ZVC_GRID] = live.generation;
+
+    int zvc_override = 0;
     if (ok && !bypass && live.sel && (live.mask & 8u)) {
         pointer = (uint32_t)(uintptr_t)live.grid;
         enabled = 1;
+        zvc_override = 1;
     } else if (zvc_grid_was_selected && (!pointer || !enabled)) {
         /* A fresh descriptor can feed an ISP slot that still has a LUT grid.
          * The consumer skips the upload unless both fields are nonzero.
-         * Keep supplying a neutral grid whenever stock supplies no upload. */
+         * Supply a neutral grid pulse whenever stock supplies no upload. */
         pointer = (uint32_t)(uintptr_t)ZERO_GRID_1620;
         enabled = 1;
+        zvc_override = 1;
     }
-    *(volatile uint32_t *)(dest + 0x14) = pointer;
-    dest[0x18] = enabled;
+
+    if (caller != ZVC_GRID_LV_CALLER) {
+        /* Still/Develop/mode-init paths always upload and invalidate LV cache
+         * so the next 60 Hz LV/Movie frame re-syncs CamCore SRAM cleanly. */
+        grid_lv_epoch++;
+        *(volatile uint32_t *)(dest + 0x14) = pointer;
+        dest[0x18] = enabled;
+        return;
+    }
+
+    ZvcGridLvState *st = find_or_alloc_grid_lv((uint32_t)(uintptr_t)dest);
+    if (!zvc_override) {
+        /* Stock path (LUT never selected or PP/PE supplying its own grid):
+         * pass stock through verbatim and mark cache dirty for future return. */
+        st->last_ptr = 0u;
+        st->pulse_left = 0u;
+        *(volatile uint32_t *)(dest + 0x14) = pointer;
+        dest[0x18] = enabled;
+        return;
+    }
+
+    uint32_t epoch = grid_lv_epoch;
+    uint32_t mhash = hash_grid_meta(compact + 0x99);
+    if (st->last_ptr != pointer ||
+        st->last_gen != live.generation ||
+        st->last_epoch != epoch ||
+        st->meta_hash != mhash ||
+        stock_en != 0u) {
+        st->last_ptr = pointer;
+        st->last_gen = live.generation;
+        st->last_epoch = epoch;
+        st->meta_hash = mhash;
+        st->pulse_left = ZVC_GRID_PULSE_LEN;
+    }
+
+    if (st->pulse_left > 0u) {
+        st->pulse_left--;
+        *(volatile uint32_t *)(dest + 0x14) = pointer;
+        dest[0x18] = 1u;
+    } else {
+        *(volatile uint32_t *)(dest + 0x14) = 0u;
+        dest[0x18] = 0u;
+    }
 }
 
 #if ZVC_HAS_CHROMA_READER

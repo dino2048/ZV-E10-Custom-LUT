@@ -5,6 +5,7 @@
  * Chinese labels, every other language falls back to plain ASCII English. */
 #define ZVC_LANG_ZH_CN 7
 #define ZVC_LANG_ZH_TW 8
+#define ZVC_PLUGIN_VERSION "v0.7.0"
 
 /* Unified UI string IDs served from libzvc_preload.so (zvc_sd_lang_text). */
 enum {
@@ -90,6 +91,8 @@ enum {
     ZVC_TXT_FB_FAILED,
     ZVC_TXT_FB_NEED_AF_LENS,
     ZVC_TXT_LUT_EXIF,
+    ZVC_TXT_DUAL_HUD,
+    ZVC_TXT_VERSION,
     ZVC_TXT_COUNT
 };
 
@@ -148,7 +151,7 @@ enum {
     X(LCD_PRESET_STORED, "已应用到", "已套用至", "Applied: ") \
     X(MENU_TOUCH, "菜单触控", "選單觸控", "Menu Touch") \
     X(DISPLAY_PAGE, "屏幕校色与触控", "螢幕校色與觸控", "Display & Touch") \
-    X(ZOOM_PAGE, "变焦拨杆", "變焦撥桿", "Zoom Lever") \
+    X(ZOOM_PAGE, "扩展工具", "擴展工具", "Extra Tools") \
     X(ZOOM_W, "变焦拨杆 W", "變焦撥桿 W", "Zoom Lever W") \
     X(ZOOM_T, "变焦拨杆 T", "變焦撥桿 T", "Zoom Lever T") \
     X(ZOOM_STOCK, "原厂变焦", "原廠變焦", "Stock Zoom") \
@@ -196,7 +199,9 @@ enum {
     X(FB_RETURN, "拍完复位焦点", "拍完復位焦點", "Reset Focus After") \
     X(FB_FAILED, "暂无法启动对焦包围", "暫無法啟動對焦包圍", "Focus Bracket unavailable") \
     X(FB_NEED_AF_LENS, "当前镜头不支持\n请安装自动对焦电子镜头", "目前鏡頭不支援\n請安裝自動對焦電子鏡頭", "Lens unsupported.\nAttach an electronic AF lens.") \
-    X(LUT_EXIF, "LUT 写入照片 EXIF", "LUT 寫入相片 EXIF", "Record LUT in EXIF")
+    X(LUT_EXIF, "LUT 写入照片 EXIF", "LUT 寫入相片 EXIF", "Record LUT in EXIF") \
+    X(DUAL_HUD, "水平仪叠加直方图", "水平儀疊加直方圖", "Level + Histogram") \
+    X(VERSION, "插件版本", "插件版本", "Plugin Version")
 
 static inline const char *zvc_lang_pick(int mode, const char *zh_cn,
                                         const char *zh_tw, const char *en)

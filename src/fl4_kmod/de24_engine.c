@@ -106,7 +106,7 @@ typedef int       (*fn_wup_tsk_t)(int tid);
 #define S1_MAIN_CAP_HI   (24u * 1024u * 1024u)
 #define S1_MAIN_CAP_MID  (16u * 1024u * 1024u)
 #define S1_MAIN_CAP_LO   (10u * 1024u * 1024u)
-#define S1_SCRN_CAP      (1u  * 1024u * 1024u)
+#define S1_SCRN_CAP      (2u  * 1024u * 1024u)
 #define S2_THUM_CAP      (64u * 1024u)
 #define S2_MAIN_ENC_MAX  0x01800000u
 
@@ -162,8 +162,8 @@ static void de_wait_short(void) {
 }
 static int de_wait_flag(volatile uint32_t *flag, uint32_t max_ms) {
     uint32_t iters = g_usleep_range ? (max_ms * 3u) : max_ms;
-    for (uint32_t i = 0u; i < iters && !*flag; i++) de_wait_short();
-    return *flag ? 1 : 0;
+    for (uint32_t i = 0u; i < iters && !__atomic_load_n(flag, __ATOMIC_ACQUIRE); i++) de_wait_short();
+    return __atomic_load_n(flag, __ATOMIC_ACQUIRE) ? 1 : 0;
 }
 static fn_copy_u_t    g_copy_from_user;
 static fn_copy_u_t    g_copy_to_user;
@@ -184,13 +184,23 @@ static uint32_t       g_vph_orig_vtbl;
 static fn_vph_upd_t   g_vph_orig_upd;
 static uint32_t       g_vph_shadow_vtbl[16] __attribute__((aligned(16)));
 
+#define RC_GEN_MAX      0x3fffffffu
+#define RC_CLAIM_BIT    0x80000000u
+
 static uint32_t       g_h_lv = 0xffffu, g_pa_lv, g_sz_lv;
 static uint32_t       g_h_lv2 = 0xffffu, g_pa_lv2, g_sz_lv2;
+static uint8_t        g_c_lv, g_c_lv2;
 static uint8_t        g_rc_req[0xd0] __attribute__((aligned(16)));
+static volatile uint32_t g_rc_inflight;
+static volatile uint32_t g_rc_req_gen;
+static volatile uint32_t g_rc_active_gen;
+static volatile uint32_t g_rc_claimed_gen;
 static volatile uint32_t g_rc_done;
+static volatile uint32_t g_rc_done_gen;
+static volatile int      g_rc_err;
 static volatile int      g_rc_wait_tid;
-static volatile uint32_t g_lv_want_snap;
 static volatile uint32_t g_lv_active;
+static volatile uint32_t g_lv_vph_refs;
 static volatile uint32_t g_lv_ok_frame;
 static volatile uint32_t g_lv_cur_out_pa;
 static volatile uint32_t g_lv_buf_idx;
@@ -241,10 +251,20 @@ static De24DmaReq     g_dma_req __attribute__((aligned(16)));
 static uint8_t        g_info_buf[0x100];
 
 static volatile uint32_t g_armed;
+static volatile uint32_t g_draining;
 static volatile uint32_t g_continuous;
 static volatile uint32_t g_blend_mode = DE24_MODE_MEAN;
 static volatile uint32_t g_busy;
 static volatile uint32_t g_in_ws;
+static volatile uint32_t g_ws_seq;
+static volatile uint32_t g_worker_lock;
+static volatile uint32_t g_w_inflight;
+static volatile uint32_t g_w_req_gen;
+static volatile uint32_t g_w_active_gen;
+static volatile uint32_t g_w_done_gen;
+static volatile uint32_t g_orphan_juid;
+static volatile uint32_t g_orphan_jstate; /* 0=NONE, 1=PENDING_SUBMIT, 2=WAIT_CB */
+static volatile uint32_t g_jclose_lock;
 static volatile uint32_t g_shot_ready;
 
 static uint32_t g_s1_main_len, g_s1_main_w, g_s1_main_h;
@@ -253,6 +273,7 @@ static uint32_t g_s1_scrn_len, g_s1_scrn_w, g_s1_scrn_h;
 static uint32_t g_h_low1 = 0xffffu, g_pa_low1, g_sz_low1;
 static uint32_t g_h_low2 = 0xffffu, g_pa_low2, g_sz_low2;
 static uint32_t g_h_big  = 0xffffu, g_pa_big,  g_sz_big;
+static uint8_t  g_c_low1, g_c_low2, g_c_big;
 static volatile uint32_t g_dmm_ok;
 
 static volatile uint32_t g_dma_done;
@@ -296,19 +317,59 @@ static void hw_dma_copy(uint32_t dst_pa, uint32_t src_pa, uint32_t len, uint8_t 
 static void de_open_cb(uint32_t err, uint32_t uid) {
     g_open_err = err; g_open_uid = uid;
     __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
-    g_open_done = 1u;
+    __atomic_store_n(&g_open_done, 1u, __ATOMIC_RELEASE);
 }
 static void de_close_cb(uint32_t err) {
-    g_close_err = err;
+    __atomic_store_n(&g_close_err, err, __ATOMIC_RELAXED);
     __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
-    g_close_done = 1u;
+    __atomic_store_n(&g_close_done, 1u, __ATOMIC_RELEASE);
 }
-static void de_rc_cb(uint32_t seq_id, int err) {
-    (void)seq_id; (void)err;
+
+static uint32_t de_rc_next_gen(void) {
+    uint32_t cur = __atomic_load_n(&g_rc_req_gen, __ATOMIC_RELAXED);
+    for (;;) {
+        uint32_t nxt = (cur >= RC_GEN_MAX) ? 1u : (cur + 1u);
+        if (__atomic_compare_exchange_n(&g_rc_req_gen, &cur, nxt, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+            return nxt;
+    }
+}
+
+/* Atomically claim the generation-keyed completion token `gen -> (gen | RC_CLAIM_BIT)` BEFORE
+ * writing result fields, and release `g_rc_inflight` LAST. Using non-zero `gen` as the expected
+ * unclaimed value eliminates cross-generation ABA steals by paused duplicate completers. */
+static void de_rc_complete_once(uint32_t gen, int err) {
+    if (gen == 0u || gen > RC_GEN_MAX ||
+        __atomic_load_n(&g_rc_inflight, __ATOMIC_ACQUIRE) == 0u ||
+        __atomic_load_n(&g_rc_active_gen, __ATOMIC_ACQUIRE) != gen)
+        return;
+    uint32_t expected_claim = gen;
+    if (!__atomic_compare_exchange_n(&g_rc_claimed_gen, &expected_claim, gen | RC_CLAIM_BIT, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        return;
+    __atomic_store_n(&g_rc_err, err, __ATOMIC_RELAXED);
     __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
-    g_rc_done = 1u;
-    int tid = g_rc_wait_tid;
+    __atomic_store_n(&g_rc_done_gen, gen, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_rc_done, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_rc_inflight, 0u, __ATOMIC_RELEASE);
+    int tid = __atomic_load_n(&g_rc_wait_tid, __ATOMIC_ACQUIRE);
     if (tid > 0) ((fn_wup_tsk_t)(0x635df098u | 1u))(tid);
+}
+
+/* Verified Sony FW 2.02 & 2.03 rcrt_Resize callback ABI (0x63a3d450 & 0x63ab280c):
+ *   r0 = int err (0 on success, non-zero RC result error code)
+ *   r1 = uint32_t cb_id ([obj + 0x170], NOT *param_3 [obj + 0x16c])
+ * Because &de_rc_cb is private to our single-in-flight g_rc_inflight request and
+ * g_rc_claimed_gen/g_rc_active_gen are published BEFORE calling rcrt_Resize, both
+ * synchronous and asynchronous callbacks complete directly via de_rc_complete_once. */
+static void de_rc_cb(int err, uint32_t cb_id) {
+    (void)cb_id;
+    if (__atomic_load_n(&g_rc_inflight, __ATOMIC_ACQUIRE) == 0u)
+        return;
+    uint32_t gen = __atomic_load_n(&g_rc_active_gen, __ATOMIC_ACQUIRE);
+    if (gen == 0u || gen > RC_GEN_MAX)
+        return;
+    de_rc_complete_once(gen, err);
 }
 
 static uint32_t lv_rc_scale_ex_rtos(uint32_t src_pa, uint32_t src_sz,
@@ -317,6 +378,13 @@ static uint32_t lv_rc_scale_ex_rtos(uint32_t src_pa, uint32_t src_sz,
                                     uint32_t in_ycc, uint32_t dst_pa,
                                     uint16_t out_w, uint16_t out_h)
 {
+    /* Never clobber g_rc_req or submit a concurrent DMA request if a previous
+     * timed-out rcrt_Resize is still in-flight in hardware. */
+    if (__atomic_exchange_n(&g_rc_inflight, 1u, __ATOMIC_ACQ_REL) != 0u)
+        return 0xee000002u;
+
+    uint32_t gen = de_rc_next_gen();
+
     uint8_t *r = g_rc_req;
     de_memset(r, 0, sizeof(g_rc_req));
     *(uint32_t *)(r + 0x04u) = 1u;
@@ -344,23 +412,67 @@ static uint32_t lv_rc_scale_ex_rtos(uint32_t src_pa, uint32_t src_sz,
 
     int tid = 0;
     ((fn_get_tid_t)(0x635df454u | 1u))(&tid);
-    g_rc_wait_tid = tid;
-    g_rc_done = 0u;
+    __atomic_store_n(&g_rc_active_gen, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_rc_done, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rc_done_gen, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rc_err, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_rc_wait_tid, tid, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_rc_claimed_gen, gen, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_rc_active_gen, gen, __ATOMIC_RELEASE);
     uint32_t seq_id = 0u;
     __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
     int rc = ((fn_rcrt_resize_t)(0x63a4b274u | 1u))(r, (void *)(uintptr_t)&de_rc_cb, &seq_id);
-    if (rc != 0) { g_rc_wait_tid = 0; return (uint32_t)rc; }
+    if (rc != 0) {
+        __atomic_store_n(&g_rc_active_gen, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_rc_claimed_gen, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_rc_wait_tid, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_rc_inflight, 0u, __ATOMIC_RELEASE);
+        return (uint32_t)rc;
+    }
     for (int t = 0; t < 3; t++) {
+        if (__atomic_load_n(&g_rc_done, __ATOMIC_ACQUIRE) != 0u &&
+            __atomic_load_n(&g_rc_done_gen, __ATOMIC_ACQUIRE) == gen)
+            break;
         int sr = ((fn_tslp_tsk_t)(0x635df07cu | 1u))(25u);
-        if (g_rc_done) break;
+        if (__atomic_load_n(&g_rc_done, __ATOMIC_ACQUIRE) != 0u &&
+            __atomic_load_n(&g_rc_done_gen, __ATOMIC_ACQUIRE) == gen)
+            break;
         if (sr != 0) break;
     }
-    g_rc_wait_tid = 0;
-    return g_rc_done ? 0u : 0xee000001u;
+    __atomic_store_n(&g_rc_wait_tid, 0, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&g_rc_done, __ATOMIC_ACQUIRE) == 0u ||
+        __atomic_load_n(&g_rc_done_gen, __ATOMIC_ACQUIRE) != gen) {
+        /* Leave g_rc_inflight == 1u until the matching late callback confirms hardware completion. */
+        return 0xee000001u;
+    }
+    int err = __atomic_load_n(&g_rc_err, __ATOMIC_ACQUIRE);
+    return (err == 0) ? 0u : (uint32_t)err;
+}
+
+static int rtos_dmm_free_one(uint32_t *ph, uint8_t *pclosed, uint32_t *ppa, uint32_t *psz)
+{
+    if (*ph == 0xffffu) {
+        if (pclosed) *pclosed = 0u;
+        return 0;
+    }
+    if (!pclosed || !*pclosed) {
+        int crc = ((fn_dmm_close_t)(0x63970380u | 1u))(*ph, 5u);
+        if (crc != 0)
+            return crc;
+        if (pclosed) *pclosed = 1u;
+    }
+    int frc = ((fn_dmm_free_t)(0x6396ffd0u | 1u))(*ph, 0u, 5u);
+    if (frc != 0)
+        return frc;
+    *ph = 0xffffu;
+    if (pclosed) *pclosed = 0u;
+    if (ppa) *ppa = 0u;
+    if (psz) *psz = 0u;
+    return 0;
 }
 
 static int rtos_dmm_try_one(uint32_t type, uint32_t min_sz, int require_low512,
-                            uint32_t *out_h, uint32_t *out_pa, uint32_t *out_sz)
+                            uint32_t *out_h, uint8_t *out_closed, uint32_t *out_pa, uint32_t *out_sz)
 {
     fn_dmm_alloc_t fn_da   = (fn_dmm_alloc_t)(0x6396fb34u | 1u);
     fn_dmm_open_t  fn_do   = (fn_dmm_open_t)(0x63970228u | 1u);
@@ -368,122 +480,336 @@ static int rtos_dmm_try_one(uint32_t type, uint32_t min_sz, int require_low512,
     fn_dmm_free_t  fn_df   = (fn_dmm_free_t)(0x6396ffd0u | 1u);
     fn_conv_t      fn_conv = (fn_conv_t)(0x63c48e0cu | 1u);
 
+    if (*out_h != 0xffffu)
+        return -16;
     *(uint16_t *)(g_dmm_o1 + 4) = 0xffffu;
     if (fn_da(type, 0x10u, 0u, g_dmm_o1, 5u) != 0) return -1;
     uint32_t hdl = *(uint16_t *)(g_dmm_o1 + 4);
     if (hdl == 0xffffu) return -2;
     if (fn_do(hdl, 0u, 0xffffffffu, g_dmm_o2, 5u) != 0) {
-        fn_df(hdl, 0u, 5u);
+        if (fn_df(hdl, 0u, 5u) != 0) {
+            /* Retain unfreed handle in *out_h (marked already closed) for retry! */
+            *out_h = hdl;
+            if (out_closed) *out_closed = 1u;
+            *out_pa = 0u; *out_sz = 0u;
+        }
         return -3;
     }
     uint32_t pa = *(uint32_t *)(g_dmm_o2 + 0x10);
     uint32_t sz = *(uint32_t *)(g_dmm_o2 + 0x14);
     uint32_t cv = fn_conv(pa, 0x10u, 3u);
     if (cv == 0u || sz < min_sz || (require_low512 && (pa >= 0x20000000u || pa + sz > 0x20000000u))) {
-        fn_dc(hdl, 5u);
-        fn_df(hdl, 0u, 5u);
+        int crc = fn_dc(hdl, 5u);
+        int frc = (crc == 0) ? fn_df(hdl, 0u, 5u) : -5;
+        if (crc != 0 || frc != 0) {
+            *out_h = hdl;
+            if (out_closed) *out_closed = (crc == 0) ? 1u : 0u;
+            *out_pa = 0u; *out_sz = 0u;
+        }
         return -4;
     }
-    *out_h = hdl; *out_pa = pa; *out_sz = sz;
+    *out_h = hdl;
+    if (out_closed) *out_closed = 0u;
+    *out_pa = pa; *out_sz = sz;
     return 0;
 }
 
-static void rtos_dmm_free_one(uint32_t *ph) {
-    if (*ph != 0xffffu) {
-        ((fn_dmm_close_t)(0x63970380u | 1u))(*ph, 5u);
-        ((fn_dmm_free_t)(0x6396ffd0u | 1u))(*ph, 0u, 5u);
-        *ph = 0xffffu;
-    }
-}
-
 static void rtos_jpeg_worker(void) {
-    if (g_w_op == 1u) {
-        g_w_rc1 = ((fn_jenc_t)(0x63dbc3feu | 1u))(g_w_uid, g_w_param);
-    } else if (g_w_op == 2u) {
-        g_w_rc1 = ((fn_jana_t)(0x63dbc472u | 1u))(g_w_uid, g_w_param);
-        g_w_rc2 = (g_w_rc1 == 0u) ? ((fn_jdec_t)(0x63dbc4c6u | 1u))(g_w_uid, g_w_param) : 999u;
-    } else if (g_w_op == 3u) {
+    uint32_t my_gen = __atomic_load_n(&g_w_active_gen, __ATOMIC_ACQUIRE);
+    uint32_t op = g_w_op;
+    uint32_t uid = g_w_uid;
+    void *param = g_w_param;
+    if (op == 1u) {
+        g_w_rc1 = ((fn_jenc_t)(0x63dbc3feu | 1u))(uid, param);
+    } else if (op == 2u) {
+        g_w_rc1 = ((fn_jana_t)(0x63dbc472u | 1u))(uid, param);
+        g_w_rc2 = (g_w_rc1 == 0u) ? ((fn_jdec_t)(0x63dbc4c6u | 1u))(uid, param) : 999u;
+    } else if (op == 3u) {
         static const uint32_t low_types[] = { 0x1dfu, 0x2beu, 0x311u, 0x337u, 0x121u };
         static const uint32_t big_types[] = { 0x307u, 0x308u, 0x2bcu, 0x321u };
-        g_h_low1 = 0xffffu; g_h_low2 = 0xffffu; g_h_big = 0xffffu; g_dmm_ok = 0u;
-        g_pa_low1 = g_sz_low1 = g_pa_low2 = g_sz_low2 = g_pa_big = g_sz_big = 0u;
-        for (uint32_t i = 0; i < 5u; i++) {
-            if (rtos_dmm_try_one(low_types[i], 0x03000000u, 1, &g_h_low1, &g_pa_low1, &g_sz_low1) == 0) break;
-        }
-        if (g_h_low1 != 0xffffu) {
-            for (uint32_t i = 0; i < 5u; i++) {
-                if (rtos_dmm_try_one(low_types[i], 0x03000000u, 1, &g_h_low2, &g_pa_low2, &g_sz_low2) == 0) break;
-            }
-            for (uint32_t i = 0; i < 4u; i++) {
-                if (rtos_dmm_try_one(big_types[i], 0x06000000u, 0, &g_h_big, &g_pa_big, &g_sz_big) == 0) break;
-            }
-        }
-        if (g_h_low1 != 0xffffu && g_h_big != 0xffffu) {
-            g_dmm_ok = 1u;
-        } else {
-            rtos_dmm_free_one(&g_h_big);
-            rtos_dmm_free_one(&g_h_low2);
-            rtos_dmm_free_one(&g_h_low1);
-        }
-    } else if (g_w_op == 4u) {
-        rtos_dmm_free_one(&g_h_big);
-        rtos_dmm_free_one(&g_h_low2);
-        rtos_dmm_free_one(&g_h_low1);
+        /* Never discard leftover handles without verifying close/free succeeded first. */
+        int f1 = rtos_dmm_free_one(&g_h_big,  &g_c_big,  &g_pa_big,  &g_sz_big);
+        int f2 = rtos_dmm_free_one(&g_h_low2, &g_c_low2, &g_pa_low2, &g_sz_low2);
+        int f3 = rtos_dmm_free_one(&g_h_low1, &g_c_low1, &g_pa_low1, &g_sz_low1);
         g_dmm_ok = 0u;
-    } else if (g_w_op == 5u) {
-        static const uint32_t lv_types[] = { 0x184u, 0x158u, 0x17eu };
-        rtos_dmm_free_one(&g_h_lv2);
-        rtos_dmm_free_one(&g_h_lv);
-        g_pa_lv = 0u; g_sz_lv = 0u; g_pa_lv2 = 0u; g_sz_lv2 = 0u;
-        g_lv_ok_frame = 0u; g_lv_cur_out_pa = 0u; g_lv_buf_idx = 0u;
-        g_lv_wait_sram = 1u; g_lv_wait_max = 24u; g_lv_settle = 2u;
-        g_lv_last_mem = 0u; g_lv_hold_frames = 0u;
-#ifdef ZVC_DE24_LOG
-        g_lv_cnt_ok = g_lv_cnt_hold = g_lv_cnt_rc_fail = g_lv_cnt_sa_fail = g_lv_cnt_pass = 0u;
-        g_lv_pass_pa = g_lv_pass_wh = g_lv_pass_ycc = g_lv_pass_flag = 0u;
-#endif
-        for (uint32_t i = 0; i < 3u; i++) {
-            if (rtos_dmm_try_one(lv_types[i], 0x002d0000u, 1, &g_h_lv, &g_pa_lv, &g_sz_lv) == 0) break;
-        }
-        if (g_h_lv != 0xffffu && g_pa_lv != 0u) {
-            for (uint32_t i = 0; i < 3u; i++) {
-                if (rtos_dmm_try_one(lv_types[i], 0x00360000u, 1, &g_h_lv2, &g_pa_lv2, &g_sz_lv2) == 0) break;
+        if (f1 != 0 || f2 != 0 || f3 != 0) {
+            g_w_rc1 = 0xee000004u;
+        } else {
+            for (uint32_t i = 0; i < 5u; i++) {
+                if (rtos_dmm_try_one(low_types[i], 0x03000000u, 1, &g_h_low1, &g_c_low1, &g_pa_low1, &g_sz_low1) == 0) break;
+                if (g_h_low1 != 0xffffu) break;
+            }
+            if (g_h_low1 != 0xffffu && g_pa_low1 != 0u) {
+                for (uint32_t i = 0; i < 5u; i++) {
+                    if (rtos_dmm_try_one(low_types[i], 0x03000000u, 1, &g_h_low2, &g_c_low2, &g_pa_low2, &g_sz_low2) == 0) break;
+                    if (g_h_low2 != 0xffffu) break;
+                }
+                for (uint32_t i = 0; i < 4u; i++) {
+                    if (rtos_dmm_try_one(big_types[i], 0x06000000u, 0, &g_h_big, &g_c_big, &g_pa_big, &g_sz_big) == 0) break;
+                    if (g_h_big != 0xffffu) break;
+                }
+            }
+            if (g_h_low1 != 0xffffu && g_pa_low1 != 0u &&
+                (g_h_low2 == 0xffffu || g_pa_low2 != 0u) &&
+                g_h_big != 0xffffu && g_pa_big != 0u) {
+                g_dmm_ok = 1u;
+                g_w_rc1 = 0u;
+            } else {
+                rtos_dmm_free_one(&g_h_big,  &g_c_big,  &g_pa_big,  &g_sz_big);
+                rtos_dmm_free_one(&g_h_low2, &g_c_low2, &g_pa_low2, &g_sz_low2);
+                rtos_dmm_free_one(&g_h_low1, &g_c_low1, &g_pa_low1, &g_sz_low1);
+                g_w_rc1 = 0xee000003u;
             }
         }
-    } else if (g_w_op == 6u) {
-        rtos_dmm_free_one(&g_h_lv2);
-        rtos_dmm_free_one(&g_h_lv);
-        g_pa_lv = 0u; g_sz_lv = 0u; g_pa_lv2 = 0u; g_sz_lv2 = 0u; g_lv_ok_frame = 0u;
-    } else if (g_w_op == 7u) {
-        uint16_t sw = (uint16_t)(g_w_uid >> 16);
-        uint16_t sh = (uint16_t)(g_w_uid & 0xffffu);
+    } else if (op == 4u) {
+        if (__atomic_load_n(&g_rc_inflight, __ATOMIC_ACQUIRE) != 0u) {
+            g_w_rc1 = 0xee000002u;
+        } else {
+            int f1 = rtos_dmm_free_one(&g_h_big,  &g_c_big,  &g_pa_big,  &g_sz_big);
+            int f2 = rtos_dmm_free_one(&g_h_low2, &g_c_low2, &g_pa_low2, &g_sz_low2);
+            int f3 = rtos_dmm_free_one(&g_h_low1, &g_c_low1, &g_pa_low1, &g_sz_low1);
+            g_dmm_ok = 0u;
+            g_w_rc1 = (f1 == 0 && f2 == 0 && f3 == 0) ? 0u : (uint32_t)(f1 ? f1 : (f2 ? f2 : f3));
+        }
+    } else if (op == 5u) {
+        static const uint32_t lv_types[] = { 0x184u, 0x158u, 0x17eu };
+        if (__atomic_load_n(&g_rc_inflight, __ATOMIC_ACQUIRE) != 0u) {
+            g_w_rc1 = 0xee000002u;
+        } else {
+            int f2 = rtos_dmm_free_one(&g_h_lv2, &g_c_lv2, &g_pa_lv2, &g_sz_lv2);
+            int f1 = rtos_dmm_free_one(&g_h_lv,  &g_c_lv,  &g_pa_lv,  &g_sz_lv);
+            if (f1 != 0 || f2 != 0) {
+                g_w_rc1 = 0xee000004u;
+            } else {
+                g_lv_ok_frame = 0u; g_lv_cur_out_pa = 0u; g_lv_buf_idx = 0u;
+                g_lv_wait_sram = 1u; g_lv_wait_max = 24u; g_lv_settle = 3u;
+                g_lv_last_mem = 0u; g_lv_hold_frames = 0u;
+#ifdef ZVC_DE24_LOG
+                g_lv_cnt_ok = g_lv_cnt_hold = g_lv_cnt_rc_fail = g_lv_cnt_sa_fail = g_lv_cnt_pass = 0u;
+                g_lv_pass_pa = g_lv_pass_wh = g_lv_pass_ycc = g_lv_pass_flag = 0u;
+#endif
+                for (uint32_t i = 0; i < 3u; i++) {
+                    if (rtos_dmm_try_one(lv_types[i], 0x002d0000u, 1, &g_h_lv, &g_c_lv, &g_pa_lv, &g_sz_lv) == 0) break;
+                    if (g_h_lv != 0xffffu) break;
+                }
+                if (g_h_lv != 0xffffu && g_pa_lv != 0u) {
+                    static const uint32_t lv2_fb_types[] = { 0x1dfu, 0x2beu, 0x311u, 0x337u, 0x121u };
+                    for (uint32_t i = 0; i < 3u; i++) {
+                        if (rtos_dmm_try_one(lv_types[i], 0x00360000u, 1, &g_h_lv2, &g_c_lv2, &g_pa_lv2, &g_sz_lv2) == 0) break;
+                        if (g_h_lv2 != 0xffffu) break;
+                    }
+                    if (g_h_lv2 == 0xffffu) {
+                        for (uint32_t i = 0; i < 5u; i++) {
+                            if (rtos_dmm_try_one(lv2_fb_types[i], 0x00360000u, 1, &g_h_lv2, &g_c_lv2, &g_pa_lv2, &g_sz_lv2) == 0) break;
+                            if (g_h_lv2 != 0xffffu) break;
+                        }
+                    }
+                }
+                if (g_h_lv != 0xffffu && g_pa_lv != 0u && (g_h_lv2 == 0xffffu || g_pa_lv2 != 0u)) {
+                    g_w_rc1 = 0u;
+                } else {
+                    rtos_dmm_free_one(&g_h_lv2, &g_c_lv2, &g_pa_lv2, &g_sz_lv2);
+                    rtos_dmm_free_one(&g_h_lv,  &g_c_lv,  &g_pa_lv,  &g_sz_lv);
+                    g_w_rc1 = 0xee000003u;
+                }
+            }
+        }
+    } else if (op == 6u) {
+        if (__atomic_load_n(&g_rc_inflight, __ATOMIC_ACQUIRE) != 0u) {
+            /* Hardware resize DMA still live; retain handles until in-flight clears. */
+            g_w_rc1 = 0xee000002u;
+        } else {
+            int f2 = rtos_dmm_free_one(&g_h_lv2, &g_c_lv2, &g_pa_lv2, &g_sz_lv2);
+            int f1 = rtos_dmm_free_one(&g_h_lv,  &g_c_lv,  &g_pa_lv,  &g_sz_lv);
+            if (f1 == 0 && f2 == 0) g_lv_ok_frame = 0u;
+            g_w_rc1 = (f1 == 0 && f2 == 0) ? 0u : (uint32_t)(f2 ? f2 : f1);
+        }
+    } else if (op == 7u) {
+        uint16_t sw = (uint16_t)(uid >> 16);
+        uint16_t sh = (uint16_t)(uid & 0xffffu);
         g_w_rc1 = lv_rc_scale_ex_rtos(g_pa_lv2, (uint32_t)sw * (uint32_t)sh * 2u,
                                       sw, sh, sw, sh, 0u, g_pa_lv, g_lv_w, g_lv_h);
-        rtos_dmm_free_one(&g_h_lv2);
-        g_pa_lv2 = 0u; g_sz_lv2 = 0u;
-    } else if (g_w_op == 8u) {
+        if (__atomic_load_n(&g_rc_inflight, __ATOMIC_ACQUIRE) == 0u) {
+            int f2 = rtos_dmm_free_one(&g_h_lv2, &g_c_lv2, &g_pa_lv2, &g_sz_lv2);
+            if (f2 != 0 && g_w_rc1 == 0u) g_w_rc1 = (uint32_t)f2;
+        }
+    } else if (op == 8u) {
         g_w_rc1 = lv_rc_scale_ex_rtos(g_sc_src_pa, (uint32_t)g_sc_sw * (uint32_t)g_sc_sh * 2u,
                                       g_sc_sw, g_sc_sh, g_sc_sw, g_sc_sh, 0u,
                                       g_sc_dst_pa, g_sc_dw, g_sc_dh);
     }
     __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
-    g_w_done = 1u;
+    __atomic_store_n(&g_w_done_gen, my_gen, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_w_done, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_w_inflight, 0u, __ATOMIC_RELEASE);
+}
+
+/* Non-blocking 3-state JPEG UID reaper (0=NONE, 1=PENDING_SUBMIT, 2=WAIT_CB):
+ *   - ZERO internal sleep (never amplifies outer drain loops!).
+ *   - Submits jclose at most once while waiting for de_close_cb; synchronous rejection keeps
+ *     state==1 for retry, and callback completion transitions 2->0 (or 2->1 on error). */
+static int de24_poll_orphan_juid(void)
+{
+    uint32_t st = __atomic_load_n(&g_orphan_jstate, __ATOMIC_ACQUIRE);
+    if (st == 0u)
+        return 0;
+    if (__atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) != 0u)
+        return -16;
+    if (__atomic_exchange_n(&g_jclose_lock, 1u, __ATOMIC_ACQ_REL) != 0u)
+        return -16;
+
+    int rc = -16;
+    st = __atomic_load_n(&g_orphan_jstate, __ATOMIC_ACQUIRE);
+    if (st == 0u) {
+        rc = 0;
+    } else if (__atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) == 0u) {
+        if (st == 1u) {
+            fn_jclose_t jclose = (fn_jclose_t)(0x63a2aaa4u | 1u);
+            uint32_t uid = __atomic_load_n(&g_orphan_juid, __ATOMIC_ACQUIRE);
+            __atomic_store_n(&g_close_done, 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_close_err, 99u, __ATOMIC_RELAXED);
+            __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
+            if (jclose(uid, (void *)&de_close_cb) == 0u) {
+                __atomic_store_n(&g_orphan_jstate, 2u, __ATOMIC_RELEASE);
+                st = 2u;
+            }
+        }
+        if (st == 2u && __atomic_load_n(&g_close_done, __ATOMIC_ACQUIRE) != 0u) {
+            uint32_t cerr = __atomic_load_n(&g_close_err, __ATOMIC_ACQUIRE);
+            if (cerr == 0u) {
+                __atomic_store_n(&g_orphan_jstate, 0u, __ATOMIC_RELEASE);
+                rc = 0;
+            } else {
+                __atomic_store_n(&g_orphan_jstate, 1u, __ATOMIC_RELEASE);
+            }
+        }
+    }
+    __atomic_store_n(&g_jclose_lock, 0u, __ATOMIC_RELEASE);
+    return rc;
+}
+
+/* Bounded single-level wait used ONLY at the end of synchronous decode/encode calls. */
+static int de24_wait_orphan_juid_ms(uint32_t max_ms)
+{
+    if (de24_poll_orphan_juid() == 0)
+        return 0;
+    uint32_t iters = g_usleep_range ? (max_ms * 3u) : max_ms;
+    for (uint32_t i = 0u; i < iters; i++) {
+        if (__atomic_load_n(&g_orphan_jstate, __ATOMIC_ACQUIRE) == 2u &&
+            __atomic_load_n(&g_close_done, __ATOMIC_ACQUIRE) != 0u) {
+            if (de24_poll_orphan_juid() == 0)
+                return 0;
+        } else if (__atomic_load_n(&g_orphan_jstate, __ATOMIC_ACQUIRE) == 0u) {
+            return 0;
+        }
+        de_wait_short();
+    }
+    return de24_poll_orphan_juid();
 }
 
 static int run_on_jpegtsk(uint32_t op, uint32_t uid, void *param) {
     fn_alloc_msg_t fn_alloc = (fn_alloc_msg_t)(0x635df710u | 1u);
     fn_send_msg_t  fn_send  = (fn_send_msg_t)(0x635df64cu | 1u);
+    for (uint32_t spin = 0u; ; spin++) {
+        if (__atomic_exchange_n(&g_worker_lock, 1u, __ATOMIC_ACQ_REL) == 0u)
+            break;
+        if (spin >= 500u)
+            return -16;
+        g_msleep(2u);
+    }
+    /* Never overwrite g_w_op / g_w_param while a previously posted RTOS worker is still in-flight! */
+    for (uint32_t w = 0u; __atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) != 0u; w++) {
+        if (w >= 100u) {
+            __atomic_store_n(&g_worker_lock, 0u, __ATOMIC_RELEASE);
+            return -16;
+        }
+        g_msleep(2u);
+    }
+    de24_poll_orphan_juid();
+    if ((op == 1u || op == 2u) && __atomic_load_n(&g_orphan_jstate, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_store_n(&g_worker_lock, 0u, __ATOMIC_RELEASE);
+        return -16;
+    }
+
     uint32_t *msg = (uint32_t *)0;
+    uint32_t wgen = __atomic_add_fetch(&g_w_req_gen, 1u, __ATOMIC_ACQ_REL);
+    if (wgen == 0u)
+        wgen = __atomic_add_fetch(&g_w_req_gen, 1u, __ATOMIC_ACQ_REL);
     g_w_op = op; g_w_uid = uid; g_w_param = param;
-    g_w_rc1 = 999u; g_w_rc2 = 999u; g_w_done = 0u;
+    g_w_rc1 = 999u; g_w_rc2 = 999u;
+    __atomic_store_n(&g_w_active_gen, wgen, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_w_done_gen, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_w_done, 0u, __ATOMIC_RELAXED);
     __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
-    if (fn_alloc(0x00640100u, &msg, 16u, 0u) != 0 || !msg) return -1;
+    if (fn_alloc(0x00640100u, &msg, 16u, 0u) != 0 || !msg) {
+        __atomic_store_n(&g_worker_lock, 0u, __ATOMIC_RELEASE);
+        return -1;
+    }
     msg[0] = (uint32_t)(uintptr_t)&rtos_jpeg_worker;
     msg[1] = 0u; msg[2] = 0u; msg[3] = 0u;
     msg[-1] = 0x00bebeafu;
+    __atomic_store_n(&g_w_inflight, 1u, __ATOMIC_RELEASE);
     __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
-    if (fn_send(0x00640100u, msg) != 0) return -2;
-    return de_wait_flag(&g_w_done, 2000u) ? 0 : -3;
+    if (fn_send(0x00640100u, msg) != 0) {
+        __atomic_store_n(&g_w_inflight, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_worker_lock, 0u, __ATOMIC_RELEASE);
+        return -2;
+    }
+    int ok = de_wait_flag(&g_w_done, 2000u);
+    if (!ok)
+        ok = de_wait_flag(&g_w_done, 500u);
+    if (ok && (__atomic_load_n(&g_w_done_gen, __ATOMIC_ACQUIRE) != wgen ||
+               __atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) != 0u)) {
+        for (uint32_t k = 0u; k < 50u && __atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) != 0u; k++)
+            de_wait_short();
+        ok = (__atomic_load_n(&g_w_done_gen, __ATOMIC_ACQUIRE) == wgen &&
+              __atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) == 0u);
+    }
+    __atomic_store_n(&g_worker_lock, 0u, __ATOMIC_RELEASE);
+    return ok ? 0 : -3;
+}
+
+static int de24_is_hw_idle_now(void)
+{
+    return (__atomic_load_n(&g_lv_vph_refs, __ATOMIC_ACQUIRE) == 0u &&
+            __atomic_load_n(&g_lv_sa_busy, __ATOMIC_ACQUIRE) == 0u &&
+            __atomic_load_n(&g_rc_inflight, __ATOMIC_ACQUIRE) == 0u &&
+            __atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) == 0u &&
+            __atomic_load_n(&g_orphan_jstate, __ATOMIC_ACQUIRE) == 0u) ? 1 : 0;
+}
+
+static int de24_wait_hw_idle(uint32_t max_ms)
+{
+    uint32_t steps = (max_ms + 1u) / 2u;
+    for (uint32_t t = 0u; t < steps; t++) {
+        de24_poll_orphan_juid();
+        if (de24_is_hw_idle_now())
+            return 0;
+        g_msleep(2u);
+    }
+    de24_poll_orphan_juid();
+    return de24_is_hw_idle_now() ? 0 : -16;
+}
+
+static int de24_release_dmm_reliable(uint32_t op)
+{
+    for (uint32_t attempt = 0u; attempt < 5u; attempt++) {
+        if (op == 6u && g_h_lv == 0xffffu && g_h_lv2 == 0xffffu)
+            return 0;
+        if (op == 4u && g_h_low1 == 0xffffu && g_h_low2 == 0xffffu && g_h_big == 0xffffu)
+            return 0;
+        de24_poll_orphan_juid();
+        if (__atomic_load_n(&g_lv_vph_refs, __ATOMIC_ACQUIRE) == 0u &&
+            __atomic_load_n(&g_lv_sa_busy, __ATOMIC_ACQUIRE) == 0u &&
+            __atomic_load_n(&g_rc_inflight, __ATOMIC_ACQUIRE) == 0u &&
+            __atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) == 0u &&
+            run_on_jpegtsk(op, 0u, 0) == 0 && g_w_rc1 == 0u)
+            return 0;
+        g_msleep(10u);
+    }
+    return (op == 6u)
+        ? ((g_h_lv == 0xffffu && g_h_lv2 == 0xffffu) ? 0 : -16)
+        : ((g_h_low1 == 0xffffu && g_h_low2 == 0xffffu && g_h_big == 0xffffu) ? 0 : -16);
 }
 
 static int parse_jpeg_info(const uint8_t *jpg, uint32_t len,
@@ -531,7 +857,8 @@ static int parse_jpeg_info(const uint8_t *jpg, uint32_t len,
         }
         pos += seg_len;
     }
-    if (!got_sof || *out_w == 0u || *out_h == 0u) return -3;
+    if (!got_sof || *out_w < 64u || *out_w > 8192u || *out_h < 64u || *out_h > 8192u ||
+        ((*out_w | *out_h) & 1u) != 0u) return -3;
     *out_exif_len = got_exif_end ? exif_end : (*out_has_soi ? 2u : 0u);
     if (out_has_qtab) *out_has_qtab = (got_qy && got_qc) ? 1 : 0;
     return 0;
@@ -539,8 +866,9 @@ static int parse_jpeg_info(const uint8_t *jpg, uint32_t len,
 
 static int hw_jpeg_decode(uint32_t jpg_pa, uint32_t jpg_len, uint32_t yuv_pa, uint32_t w, uint32_t h)
 {
-    fn_jopen_t  jopen  = (fn_jopen_t)(0x63a2aa30u | 1u);
-    fn_jclose_t jclose = (fn_jclose_t)(0x63a2aaa4u | 1u);
+    if (__atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) != 0u) return -16;
+    if (de24_poll_orphan_juid() != 0) return -16;
+    fn_jopen_t jopen = (fn_jopen_t)(0x63a2aa30u | 1u);
     g_open_done = 0u; g_open_err = 99u; g_open_uid = 0u;
     if (jopen(1u, (void *)&de_open_cb) != 0u) return -1;
     de_wait_flag(&g_open_done, 500u);
@@ -578,9 +906,12 @@ static int hw_jpeg_decode(uint32_t jpg_pa, uint32_t jpg_len, uint32_t yuv_pa, ui
     int wrc = run_on_jpegtsk(2u, g_open_uid, dp);
     int ret = (wrc == 0 && g_w_rc1 == 0u && g_w_rc2 == 0u) ? 0 : -3;
 
-    g_close_done = 0u;
-    jclose(g_open_uid, (void *)&de_close_cb);
-    de_wait_flag(&g_close_done, 500u);
+    __atomic_store_n(&g_orphan_juid, g_open_uid, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_orphan_jstate, 1u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) == 0u) {
+        if (de24_wait_orphan_juid_ms(500u) != 0 && ret == 0)
+            ret = -16;
+    }
     return ret;
 }
 
@@ -639,9 +970,13 @@ static int hw_jpeg_encode(uint32_t yuv_pa, uint32_t jpg_pa, uint32_t max_sz,
                           uint32_t q_float_bits, const uint8_t *custom_qy, const uint8_t *custom_qc,
                           uint32_t *out_len)
 {
-    fn_jopen_t  jopen  = (fn_jopen_t)(0x63a2aa30u | 1u);
-    fn_jclose_t jclose = (fn_jclose_t)(0x63a2aaa4u | 1u);
-    fn_qtab_t   jqtab  = (fn_qtab_t)(0x63a2acfcu | 1u);
+    if (__atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) != 0u ||
+        de24_poll_orphan_juid() != 0) {
+        *out_len = 0u;
+        return -16;
+    }
+    fn_jopen_t jopen = (fn_jopen_t)(0x63a2aa30u | 1u);
+    fn_qtab_t  jqtab = (fn_qtab_t)(0x63a2acfcu | 1u);
     g_open_done = 0u; g_open_err = 99u; g_open_uid = 0u;
     if (jopen(0u, (void *)&de_open_cb) != 0u) return -1;
     de_wait_flag(&g_open_done, 500u);
@@ -684,14 +1019,19 @@ static int hw_jpeg_encode(uint32_t yuv_pa, uint32_t jpg_pa, uint32_t max_sz,
     *(uint32_t *)(ep + 0x148u) = 7u;
 
     int wrc = run_on_jpegtsk(1u, g_open_uid, ep);
-    uint32_t clen = *(uint32_t *)(ep + 0x14cu);
+    uint32_t clen = (wrc == 0) ? *(uint32_t *)(ep + 0x14cu) : 0u;
     int ret = (wrc == 0 && g_w_rc1 == 0u && clen > 32u) ? 0 : -3;
     if (ret == 0) *out_len = clen + exif_len;
     else *out_len = 0u;
 
-    g_close_done = 0u;
-    jclose(g_open_uid, (void *)&de_close_cb);
-    de_wait_flag(&g_close_done, 500u);
+    __atomic_store_n(&g_orphan_juid, g_open_uid, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_orphan_jstate, 1u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) == 0u) {
+        if (de24_wait_orphan_juid_ms(500u) != 0) {
+            *out_len = 0u;
+            if (ret == 0) ret = -16;
+        }
+    }
     return ret;
 }
 
@@ -769,7 +1109,9 @@ static int lv_sa6_blend_rtos(uint32_t live_pa, uint32_t snap_pa, uint32_t out_pa
 
 static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
 {
-    if (p90 && !g_busy && g_pa_lv != 0u) {
+    __atomic_fetch_add(&g_lv_vph_refs, 1u, __ATOMIC_ACQ_REL);
+    if (p90 && !__atomic_load_n(&g_busy, __ATOMIC_ACQUIRE) &&
+        __atomic_load_n(&g_lv_active, __ATOMIC_ACQUIRE) && g_pa_lv != 0u) {
         uint8_t *b = (uint8_t *)p90;
         uint32_t pa     = *(uint32_t *)(b + 0x00u);
         uint16_t buf_w  = *(uint16_t *)(b + 0x04u);
@@ -785,7 +1127,7 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
         int valid_wh = (buf_w >= 512u && buf_w <= 1280u && (buf_w & 15u) == 0u &&
                         buf_h >= 360u && buf_h <= 960u);
 #ifdef ZVC_DE24_LOG
-        if (dev_id == 1u && flag == 0u && g_lv_active && !valid_wh) {
+        if (dev_id == 1u && flag == 0u && !valid_wh) {
             g_lv_cnt_pass++;
             g_lv_pass_pa   = pa;
             g_lv_pass_wh   = ((uint32_t)buf_w << 16) | buf_h;
@@ -799,40 +1141,34 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
             uint16_t in_vw = (disp_w >= 320u && disp_w <= buf_w) ? disp_w : buf_w;
             uint16_t in_vh = (disp_h >= 240u && disp_h <= buf_h) ? disp_h : buf_h;
             uint32_t src_sz = is_sram ? 0x0010a400u : 0x0012c000u;
-            if (g_lv_want_snap && dev_id == 1u) {
-                g_lv_sa_busy = 1u;
-                uint32_t rrc = lv_rc_scale_ex_rtos(pa, src_sz, buf_w, buf_h, in_vw, in_vh, 1u,
-                                                   g_pa_lv, g_lv_w, g_lv_h);
-                g_lv_want_snap = 0u;
-                if (rrc == 0u) g_lv_active = 1u;
-                g_lv_sa_busy = 0u;
-            } else if (g_lv_active) {
-                if (g_lv_wait_sram || g_lv_settle > 0u) {
-                    if (dev_id == 1u) {
-                        if (g_lv_wait_sram) {
-                            if (is_sram || g_lv_wait_max == 0u) g_lv_wait_sram = 0u;
-                            else g_lv_wait_max--;
-                        } else if (g_lv_settle > 0u) {
-                            g_lv_settle--;
-                        }
-                        g_lv_last_mem = mem_t;
-                    }
-                    return g_vph_orig_upd(self, p90, flag);
-                }
-
+            if (g_lv_wait_sram || g_lv_settle > 0u) {
                 if (dev_id == 1u) {
-                    int mem_chg = (g_lv_last_mem != 0u && mem_t != g_lv_last_mem);
-                    g_lv_last_mem = mem_t;
-                    if (mem_chg && g_lv_ok_frame && g_lv_cur_out_pa != 0u) {
-                        g_lv_hold_frames = 1u;
+                    if (g_lv_wait_sram) {
+                        if (is_sram || g_lv_wait_max == 0u) g_lv_wait_sram = 0u;
+                        else g_lv_wait_max--;
+                    } else if (g_lv_settle > 0u) {
+                        g_lv_settle--;
                     }
-                    if (g_lv_hold_frames > 0u) {
-                        g_lv_hold_frames--;
+                    g_lv_last_mem = mem_t;
+                }
+                __atomic_fetch_sub(&g_lv_vph_refs, 1u, __ATOMIC_ACQ_REL);
+                return g_vph_orig_upd(self, p90, flag);
+            }
+
+            if (dev_id == 1u) {
+                int mem_chg = (g_lv_last_mem != 0u && mem_t != g_lv_last_mem);
+                g_lv_last_mem = mem_t;
+                if (mem_chg && g_lv_ok_frame && g_lv_cur_out_pa != 0u) {
+                    g_lv_hold_frames = 1u;
+                }
+                if (g_lv_hold_frames > 0u) {
+                    g_lv_hold_frames--;
 #ifdef ZVC_DE24_LOG
-                        g_lv_cnt_hold++;
+                    g_lv_cnt_hold++;
 #endif
-                    } else {
-                        g_lv_sa_busy = 1u;
+                } else if (__atomic_load_n(&g_rc_inflight, __ATOMIC_ACQUIRE) == 0u) {
+                    __atomic_store_n(&g_lv_sa_busy, 1u, __ATOMIC_RELEASE);
+                    if (__atomic_load_n(&g_lv_active, __ATOMIC_ACQUIRE) && g_pa_lv != 0u) {
                         g_lv_buf_idx = (g_lv_buf_idx + 1u) & 3u;
                         uint32_t out_pa = g_pa_lv + (1u + g_lv_buf_idx) * LV_RING_STRIDE;
                         uint32_t rrc = lv_rc_scale_ex_rtos(pa, src_sz, buf_w, buf_h, in_vw, in_vh, 1u,
@@ -852,28 +1188,29 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
 #ifdef ZVC_DE24_LOG
                         else { g_lv_cnt_rc_fail++; g_lv_last_rrc = rrc; g_lv_pass_wh = ((uint32_t)buf_w << 16) | buf_h; g_lv_pass_dwh = ((uint32_t)disp_w << 16) | disp_h; }
 #endif
-                        g_lv_sa_busy = 0u;
                     }
-                }
-                if (g_lv_ok_frame && g_lv_cur_out_pa != 0u) {
-                    uint32_t s04 = *(uint32_t *)(b + 0x04u);
-                    uint32_t s0c = *(uint32_t *)(b + 0x0cu);
-                    *(uint32_t *)(b + 0x00u) = g_lv_cur_out_pa;
-                    *(uint16_t *)(b + 0x04u) = g_lv_w;
-                    *(uint16_t *)(b + 0x06u) = g_lv_h;
-                    *(uint16_t *)(b + 0x0cu) = g_lv_w;
-                    *(uint16_t *)(b + 0x0eu) = g_lv_h;
-                    *(uint32_t *)(b + 0x20u) = 0u;
-                    uint32_t rc = g_vph_orig_upd(self, p90, flag);
-                    *(uint32_t *)(b + 0x00u) = pa;
-                    *(uint32_t *)(b + 0x04u) = s04;
-                    *(uint32_t *)(b + 0x0cu) = s0c;
-                    *(uint32_t *)(b + 0x20u) = ycc;
-                    return rc;
+                    __atomic_store_n(&g_lv_sa_busy, 0u, __ATOMIC_RELEASE);
                 }
             }
+            if (g_lv_ok_frame && g_lv_cur_out_pa != 0u) {
+                uint32_t s04 = *(uint32_t *)(b + 0x04u);
+                uint32_t s0c = *(uint32_t *)(b + 0x0cu);
+                *(uint32_t *)(b + 0x00u) = g_lv_cur_out_pa;
+                *(uint16_t *)(b + 0x04u) = g_lv_w;
+                *(uint16_t *)(b + 0x06u) = g_lv_h;
+                *(uint16_t *)(b + 0x0cu) = g_lv_w;
+                *(uint16_t *)(b + 0x0eu) = g_lv_h;
+                *(uint32_t *)(b + 0x20u) = 0u;
+                uint32_t rc = g_vph_orig_upd(self, p90, flag);
+                *(uint32_t *)(b + 0x00u) = pa;
+                *(uint32_t *)(b + 0x04u) = s04;
+                *(uint32_t *)(b + 0x0cu) = s0c;
+                *(uint32_t *)(b + 0x20u) = ycc;
+                __atomic_fetch_sub(&g_lv_vph_refs, 1u, __ATOMIC_ACQ_REL);
+                return rc;
+            }
         } else if (dev_id == 1u && flag == 0u && ycc == 1u && (is_ddr || is_sram) &&
-                   g_lv_active && !g_lv_wait_sram && g_lv_settle == 0u &&
+                   !g_lv_wait_sram && g_lv_settle == 0u &&
                    g_lv_ok_frame && g_lv_cur_out_pa != 0u) {
             g_lv_last_mem = mem_t;
 #ifdef ZVC_DE24_LOG
@@ -897,23 +1234,22 @@ static uint32_t hook_vph_upd(void *self, void *p90, uint32_t flag)
             *(uint32_t *)(b + 0x04u) = s04;
             *(uint32_t *)(b + 0x0cu) = s0c;
             *(uint32_t *)(b + 0x20u) = ycc;
+            __atomic_fetch_sub(&g_lv_vph_refs, 1u, __ATOMIC_ACQ_REL);
             return rc;
         }
     }
+    __atomic_fetch_sub(&g_lv_vph_refs, 1u, __ATOMIC_ACQ_REL);
     return g_vph_orig_upd(self, p90, flag);
 }
 
-static void de24_disarm_locked(void)
+static int de24_disarm_locked(void)
 {
 #ifdef ZVC_DE24_LOG
     if (g_lv_cnt_ok || g_lv_cnt_pass || g_lv_cnt_hold) de24_log_lv_summary("DISARM");
     DE24_LOG("zvc_de24: DISARM mode=%u cont=%u\n", g_blend_mode, g_continuous);
 #endif
-    g_lv_want_snap = 0u;
-    g_lv_active = 0u;
-    g_armed = 0u;
-    g_shot_ready = 0u;
-    for (int t = 0; t < 25 && g_lv_sa_busy; t++) g_msleep(2u);
+    __atomic_store_n(&g_lv_active, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_shot_ready, 0u, __ATOMIC_RELEASE);
     if (g_vph_obj && g_vph_orig_vtbl) {
         g_vph_obj[0] = g_vph_orig_vtbl;
         __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
@@ -921,27 +1257,46 @@ static void de24_disarm_locked(void)
         g_vph_orig_vtbl = 0u;
         g_vph_obj = 0;
     }
-    if (g_h_lv != 0xffffu) run_on_jpegtsk(6u, 0u, 0);
+    int idle = de24_wait_hw_idle(500u);
+    int rc_lv = (g_h_lv != 0xffffu || g_h_lv2 != 0xffffu) ? de24_release_dmm_reliable(6u) : 0;
+    int rc_s2 = (g_h_low1 != 0xffffu || g_h_low2 != 0xffffu || g_h_big != 0xffffu) ? de24_release_dmm_reliable(4u) : 0;
+    int clean = (idle == 0 && rc_lv == 0 && rc_s2 == 0) ? 1 : 0;
     if (g_s1_main_buf) { g_vfree(g_s1_main_buf); g_s1_main_buf = 0; }
     if (g_s1_scrn_buf) { g_vfree(g_s1_scrn_buf); g_s1_scrn_buf = 0; }
     if (g_s2_scrn_tmp) { g_vfree(g_s2_scrn_tmp); g_s2_scrn_tmp = 0; }
-    if (g_sa_ws) { g_dfree((void *)0, 32768u, g_sa_ws, g_sa_pa); g_sa_ws = 0; g_sa_pa = 0u; }
+    __atomic_store_n(&g_armed, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_draining, clean ? 0u : 1u, __ATOMIC_RELEASE);
+    /* Retain 32KB SA6 DMA workspace only if an abandoned SA6/DMA op never drained. */
+    if (g_sa_ws && clean) {
+        g_dfree((void *)0, 32768u, g_sa_ws, g_sa_pa);
+        g_sa_ws = 0; g_sa_pa = 0u;
+    }
+    return clean ? 0 : -16;
 }
 
 static long de24_arm_locked(void)
 {
     if (!g_syms_ok) return -38;
-    if (g_armed) {
-        /* Re-arming resets Shot 1 cleanly if already armed */
-        g_lv_want_snap = 0u;
-        g_lv_active = 0u;
-        g_shot_ready = 0u;
-        for (int t = 0; t < 20 && g_lv_sa_busy; t++) g_msleep(2u);
-        if (g_h_lv != 0xffffu) run_on_jpegtsk(6u, 0u, 0);
+    if (__atomic_load_n(&g_armed, __ATOMIC_ACQUIRE)) {
+        /* Re-arming resets Shot 1 cleanly after draining any live VPH/DMA op */
+        __atomic_store_n(&g_lv_active, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_shot_ready, 0u, __ATOMIC_RELEASE);
+        if (de24_wait_hw_idle(500u) != 0)
+            return -16;
+        if ((g_h_lv != 0xffffu || g_h_lv2 != 0xffffu) && de24_release_dmm_reliable(6u) != 0)
+            return -16;
         return 0;
     }
-    g_sa_ws = (uint8_t *)g_dalloc((void *)0, 32768u, &g_sa_pa, 0xd0u);
-    if (!g_sa_ws) return -12;
+    if (de24_wait_hw_idle(200u) != 0)
+        return -16;
+    if ((g_h_lv != 0xffffu || g_h_lv2 != 0xffffu) && de24_release_dmm_reliable(6u) != 0)
+        return -16;
+    if ((g_h_low1 != 0xffffu || g_h_low2 != 0xffffu || g_h_big != 0xffffu) && de24_release_dmm_reliable(4u) != 0)
+        return -16;
+    if (!g_sa_ws) {
+        g_sa_ws = (uint8_t *)g_dalloc((void *)0, 32768u, &g_sa_pa, 0xd0u);
+        if (!g_sa_ws) return -12;
+    }
     de_memset(g_sa_ws, 0, 32768u);
     de_copy(g_sa_ws, sa_mle_v5_bin, SA_MLE_V5_LEN);
 
@@ -973,14 +1328,15 @@ static long de24_arm_locked(void)
         g_vph_obj[0] = (uint32_t)(uintptr_t)g_vph_shadow_vtbl;
         __asm__ volatile(".inst 0xf57ff04f" ::: "memory");
     }
-    g_shot_ready = 0u;
-    g_armed = 1u;
+    __atomic_store_n(&g_draining, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_shot_ready, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_armed, 1u, __ATOMIC_RELEASE);
     return 0;
 }
 
 static long handle_write_still(void *info_user)
 {
-    if (!g_armed || !g_s1_main_buf) return 0;
+    if (!__atomic_load_n(&g_armed, __ATOMIC_ACQUIRE) || !g_s1_main_buf) return 0;
     if (g_copy_from_user(g_info_buf, info_user, 0x100u) != 0u) return -1;
     uint32_t main_ptr = *(uint32_t *)(g_info_buf + 0x98u);
     uint32_t main_sz  = *(uint32_t *)(g_info_buf + 0x9cu);
@@ -989,9 +1345,11 @@ static long handle_write_still(void *info_user)
     uint32_t scrn_ptr = *(uint32_t *)(g_info_buf + 0xb8u);
     uint32_t scrn_sz  = *(uint32_t *)(g_info_buf + 0xbcu);
 
-    if (!main_ptr || main_sz < 1024u || main_sz + 2u > g_s1_main_cap) return 0;
-
-    if (g_shot_ready == 0u) {
+    /* Distinguish Shot 1 vs Shot 2 BEFORE capacity validation so an oversized or
+     * invalid Shot 2 never returns 0 early leaving Shot 1 stale for Shot 3. */
+    if (__atomic_load_n(&g_shot_ready, __ATOMIC_ACQUIRE) == 0u) {
+        if (!main_ptr || main_sz < 1024u || g_s1_main_cap <= 2u || main_sz > g_s1_main_cap - 2u)
+            return 0;
         if (read_img_buf(main_ptr, main_sz, g_s1_main_buf + 2u) != 0) return 0;
         uint32_t w = 0u, h = 0u, ex = 0u; int has_soi = 0;
         if (parse_jpeg_info(g_s1_main_buf + 2u, main_sz, &w, &h, &ex, &has_soi, 0, 0, 0) != 0) return 0;
@@ -1002,58 +1360,73 @@ static long handle_write_still(void *info_user)
         g_s1_main_w = w; g_s1_main_h = h;
         de24_select_lv_dims(w, h);
         g_s1_scrn_len = 0u;
-        if (scrn_ptr && scrn_sz > 256u && scrn_sz + 2u <= S1_SCRN_CAP &&
+        if (scrn_ptr && scrn_sz > 256u && scrn_sz <= S1_SCRN_CAP - 2u &&
             read_img_buf(scrn_ptr, scrn_sz, g_s1_scrn_buf + 2u) == 0) {
             uint32_t sw = 0u, sh = 0u, sex = 0u; int shas = 0;
-            if (parse_jpeg_info(g_s1_scrn_buf + 2u, scrn_sz, &sw, &sh, &sex, &shas, 0, 0, 0) == 0) {
+            if (parse_jpeg_info(g_s1_scrn_buf + 2u, scrn_sz, &sw, &sh, &sex, &shas, 0, 0, 0) == 0 &&
+                sw <= 4096u && sh <= 4096u) {
                 g_s1_scrn_len = scrn_sz; g_s1_scrn_w = sw; g_s1_scrn_h = sh;
             }
         }
-        g_shot_ready = 1u;
+        __atomic_store_n(&g_shot_ready, 1u, __ATOMIC_RELEASE);
         int exact_ghost = 0;
         if (g_vph_orig_vtbl) {
-            g_lv_active = 0u;
-            g_lv_want_snap = 0u;
-            if (run_on_jpegtsk(5u, 0u, 0) == 0 && g_h_lv != 0xffffu && g_pa_lv != 0u) {
+            __atomic_store_n(&g_lv_active, 0u, __ATOMIC_RELEASE);
+            if (de24_wait_hw_idle(200u) == 0 &&
+                run_on_jpegtsk(5u, 0u, 0) == 0 && g_w_rc1 == 0u &&
+                g_h_lv != 0xffffu && g_pa_lv != 0u) {
+                /* Stage Shot 1 screenNail inside the idle Quad-Ring region [LV_RING_STRIDE .. g_sz_lv)
+                 * (>= 2.25 MiB guaranteed in-bounds, eliminating the old +5*LV_RING_STRIDE OOB write
+                 * and 576 KB truncation of high-detail screenNails) — ghost is strictly Shot 1 only. */
+                uint32_t scrn_tmp_cap = (g_sz_lv > LV_RING_STRIDE) ? (g_sz_lv - LV_RING_STRIDE) : 0u;
                 if (g_h_lv2 != 0xffffu && g_pa_lv2 != 0u && g_s1_scrn_len > 256u &&
                     g_s1_scrn_w > 0u && g_s1_scrn_h > 0u &&
-                    g_s1_scrn_w * g_s1_scrn_h * 2u <= g_sz_lv2) {
+                    g_s1_scrn_w * g_s1_scrn_h * 2u <= g_sz_lv2 && scrn_tmp_cap >= 0x10000u) {
                     uint32_t s1w = 0u, s1h = 0u, s1ex = 0u; int s1has = 0;
                     fn_conv_t fn_c = (fn_conv_t)(0x63c48e0cu | 1u);
-                    uint32_t scrn_tmp_pa = g_pa_lv + 5u * LV_RING_STRIDE;
+                    uint32_t scrn_tmp_pa = g_pa_lv + LV_RING_STRIDE;
                     uint8_t *va_j = (uint8_t *)(uintptr_t)fn_c(scrn_tmp_pa, 0x10u, 3u);
                     if (va_j && parse_jpeg_info(g_s1_scrn_buf + 2u, g_s1_scrn_len, &s1w, &s1h, &s1ex, &s1has, 0, 0, 0) == 0 &&
-                        g_s1_scrn_len > s1ex + 128u && (g_s1_scrn_len - s1ex) + 2u <= LV_RING_STRIDE) {
-                        va_j[0] = 0xffu; va_j[1] = 0xd8u;
-                        de_copy(va_j + 2u, g_s1_scrn_buf + 2u + s1ex, g_s1_scrn_len - s1ex);
-                        if (hw_jpeg_decode(scrn_tmp_pa, (g_s1_scrn_len - s1ex) + 2u, g_pa_lv2, s1w, s1h) == 0) {
-                            if (run_on_jpegtsk(7u, (s1w << 16) | (s1h & 0xffffu), 0) == 0 && g_w_rc1 == 0u) {
-                                exact_ghost = 1;
-                                g_lv_active = 1u;
+                        s1w == g_s1_scrn_w && s1h == g_s1_scrn_h &&
+                        g_s1_scrn_len > s1ex + 128u) {
+                        uint32_t dec_in_len = (g_s1_scrn_len - s1ex) + 2u;
+                        uint32_t dec_buf_sz = (dec_in_len + 0xfffu) & ~0xfffu;
+                        if (dec_buf_sz < 0x10000u) dec_buf_sz = 0x10000u;
+                        if (dec_buf_sz <= scrn_tmp_cap) {
+                            va_j[0] = 0xffu; va_j[1] = 0xd8u;
+                            de_copy(va_j + 2u, g_s1_scrn_buf + 2u + s1ex, g_s1_scrn_len - s1ex);
+                            if (hw_jpeg_decode(scrn_tmp_pa, dec_in_len, g_pa_lv2, s1w, s1h) == 0) {
+                                if (run_on_jpegtsk(7u, (s1w << 16) | (s1h & 0xffffu), 0) == 0 && g_w_rc1 == 0u) {
+                                    exact_ghost = 1;
+                                    __atomic_store_n(&g_lv_active, 1u, __ATOMIC_RELEASE);
+                                }
                             }
                         }
                     }
                 }
                 if (!exact_ghost) {
-                    if (g_h_lv2 != 0xffffu) run_on_jpegtsk(7u, (640u << 16) | 428u, 0);
-                    g_lv_want_snap = 1u;
+                    /* Never fake a ghost by snapping a post-shutter LiveView frame; release LV DMM cleanly. */
+                    de24_release_dmm_reliable(6u);
                 }
             }
         }
         return 0;
     }
 
-    /* SHOT 2: Disable LiveView ghost & immediately return LV Dmm pools before Shot 2! */
+    /* SHOT 2: Disable LiveView ghost, drain any active VPH/DMA op, and return LV DMM pools! */
 #ifdef ZVC_DE24_LOG
     de24_log_lv_summary("S2");
     uint32_t t0 = de_now_ms(), t_dmm = t0, t_dec2 = t0, t_dec1 = t0, t_bld = t0, t_enc = t0, t_scrn = t0;
     uint32_t enc_passes = 0u;
 #endif
-    g_lv_want_snap = 0u;
-    g_lv_active = 0u;
-    for (int t = 0; t < 20 && g_lv_sa_busy; t++) g_msleep(2u);
-    if (g_h_lv != 0xffffu) run_on_jpegtsk(6u, 0u, 0);
-    g_shot_ready = 0u;
+    __atomic_store_n(&g_lv_active, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_shot_ready, 0u, __ATOMIC_RELEASE);
+    int shot2_rc = -5;
+    if (de24_wait_hw_idle(500u) != 0) goto finish_shot2;
+    if ((g_h_lv != 0xffffu || g_h_lv2 != 0xffffu) && de24_release_dmm_reliable(6u) != 0)
+        goto finish_shot2;
+    if (!main_ptr || main_sz < 1024u || main_sz > S2_MAIN_ENC_MAX - 2u)
+        goto finish_shot2;
 
     if (run_on_jpegtsk(3u, 0u, 0) != 0 || !g_dmm_ok) goto finish_shot2;
 #ifdef ZVC_DE24_LOG
@@ -1068,12 +1441,23 @@ static long handle_write_still(void *info_user)
 
     uint32_t pa_jscr = zero_copy ? g_pa_big : g_pa_low1;
     uint8_t *va_jscr = zero_copy ? va_big   : va_low1;
+    uint32_t sz_jscr = zero_copy ? g_sz_big : g_sz_low1;
+    if (sz_jscr < S2_MAIN_ENC_MAX || main_sz > sz_jscr - 2u || g_s1_main_len > sz_jscr)
+        goto cleanup_dmm;
 
     if (read_img_buf(main_ptr, main_sz, va_jscr + 2u) != 0) goto cleanup_dmm;
     uint32_t w = 0u, h = 0u, exif_len = 0u; int has_soi = 0, has_qtab = 0;
     if (parse_jpeg_info(va_jscr + 2u, main_sz, &w, &h, &exif_len, &has_soi, g_qtab_y, g_qtab_c, &has_qtab) != 0) goto cleanup_dmm;
     if (w != g_s1_main_w || h != g_s1_main_h) goto cleanup_dmm;
     uint32_t frame_bytes = w * h * 2u;
+    if (zero_copy) {
+        if (frame_bytes > g_sz_low1 || frame_bytes > g_sz_low2) goto cleanup_dmm;
+    } else {
+        uint32_t check_half = (h / 2u) & ~15u;
+        if (check_half == 0u || frame_bytes > g_sz_big / 2u ||
+            g_sz_low1 < 0x03000000u || check_half * w * 2u > 0x01800000u)
+            goto cleanup_dmm;
+    }
 
     uint32_t pa_yuv1 = zero_copy ? g_pa_low1 : g_pa_big;
     uint32_t pa_yuv2 = zero_copy ? g_pa_low2 : (g_pa_big + frame_bytes);
@@ -1115,8 +1499,8 @@ static long handle_write_still(void *info_user)
 #endif
 
     /* 4. Re-encode 24MP mainJpg (predict first-pass Q when Shot 1 > 1.125x Shot 2 to skip pass 2) */
-    if (exif_len > 0x40000u) exif_len = has_soi ? 2u : 0u;
-    if (exif_len > 0u) read_img_buf(main_ptr, exif_len, va_jscr);
+    if (exif_len > 0x40000u || exif_len > main_sz) exif_len = has_soi ? 2u : 0u;
+    if (exif_len > 0u && read_img_buf(main_ptr, exif_len, va_jscr) != 0) goto cleanup_dmm;
 
     uint32_t new_len = 0u;
     uint32_t q_init = (has_qtab && g_s1_main_len > main_sz + (main_sz >> 3)) ? 0x42300000u : 0x42480000u;
@@ -1148,17 +1532,49 @@ static long handle_write_still(void *info_user)
         }
     }
     if (erc != 0 || new_len > main_sz) {
-        erc = hw_jpeg_encode(pa_yuv1, pa_jscr, S2_MAIN_ENC_MAX, w, h, exif_len, 0x42480000u, 0, 0, &new_len);
+        static const uint32_t fb_q[4] = { 0x42480000u, 0x420c0000u, 0x41c80000u, 0x41800000u };
+        for (uint32_t fi = 0u; fi < 4u; fi++) {
+            erc = hw_jpeg_encode(pa_yuv1, pa_jscr, S2_MAIN_ENC_MAX, w, h, exif_len, fb_q[fi], 0, 0, &new_len);
 #ifdef ZVC_DE24_LOG
-        enc_passes++;
+            enc_passes++;
 #endif
+            if (erc == 0 && new_len > 32u && new_len <= main_sz) break;
+        }
     }
-    if (erc == 0 && new_len > 32u && new_len <= main_sz && write_img_buf(va_jscr, main_ptr, new_len) == 0) {
-        g_copy_to_user((uint8_t *)info_user + 0x9cu, &new_len, 4u);
-        DE24_LOG("zvc_de24: S2 main OK %u->%u zc=%d mode=%u ex=%u h=%02x%02x%02x%02x t=%02x%02x\n",
-                 main_sz, new_len, zero_copy, mode, exif_len,
-                 va_jscr[0], va_jscr[1], va_jscr[2], va_jscr[3],
-                 va_jscr[new_len - 2u], va_jscr[new_len - 1u]);
+    int main_ok = 0;
+    /* Stage a verified full-path backup of Shot 2's untouched main_ptr BEFORE overwriting:
+     *   - zero_copy: va_big + S2_MAIN_ENC_MAX (>=72 MiB spare in g_pa_big)
+     *   - striped:   va_big + frame_bytes (pa_yuv2 region in g_pa_big, dead after Step 3 blend!)
+     * If backup staging fails, exit before modifying main_ptr. Any partial write or size update
+     * failure restores both main_ptr bytes and the original main_sz length. */
+    uint8_t *va_s2_backup = (uint8_t *)0;
+    if (zero_copy) {
+        if (g_sz_big >= S2_MAIN_ENC_MAX && main_sz <= g_sz_big - S2_MAIN_ENC_MAX)
+            va_s2_backup = va_big + S2_MAIN_ENC_MAX;
+    } else {
+        if (g_sz_big > frame_bytes && main_sz <= g_sz_big - frame_bytes)
+            va_s2_backup = va_big + frame_bytes;
+    }
+    if (erc == 0 && new_len > 32u && new_len <= main_sz && va_s2_backup != (uint8_t *)0 &&
+        read_img_buf(main_ptr, main_sz, va_s2_backup) == 0 &&
+        g_copy_to_user((uint8_t *)info_user + 0x9cu, &main_sz, 4u) == 0u) {
+        int wrc = write_img_buf(va_jscr, main_ptr, new_len);
+        if (wrc == 0 && g_copy_to_user((uint8_t *)info_user + 0x9cu, &new_len, 4u) == 0u) {
+            main_ok = 1;
+            shot2_rc = 0;
+            DE24_LOG("zvc_de24: S2 main OK %u->%u zc=%d mode=%u ex=%u h=%02x%02x%02x%02x t=%02x%02x\n",
+                     main_sz, new_len, zero_copy, mode, exif_len,
+                     va_jscr[0], va_jscr[1], va_jscr[2], va_jscr[3],
+                     va_jscr[new_len - 2u], va_jscr[new_len - 1u]);
+        } else {
+            /* Partial/failed write_img_buf OR failed size update: restore original image & length! */
+            int r1 = write_img_buf(va_s2_backup, main_ptr, main_sz);
+            if (r1 != 0) r1 = write_img_buf(va_s2_backup, main_ptr, main_sz);
+            unsigned long r2 = g_copy_to_user((uint8_t *)info_user + 0x9cu, &main_sz, 4u);
+            if (r2 != 0u) r2 = g_copy_to_user((uint8_t *)info_user + 0x9cu, &main_sz, 4u);
+            (void)r1; (void)r2;
+            DE24_LOG("zvc_de24: S2 main commit ROLLBACK wrc=%d new=%u orig=%u\n", wrc, new_len, main_sz);
+        }
     } else {
         DE24_LOG("zvc_de24: S2 main SKIP erc=%d new=%u orig=%u zc=%d\n", erc, new_len, main_sz, zero_copy);
     }
@@ -1166,8 +1582,8 @@ static long handle_write_still(void *info_user)
     t_enc = de_now_ms();
 #endif
 
-    /* 5. Blend screenNail (1616x1080) & hardware-scale EXIF thumJpg (160x120)! */
-    if (g_s1_scrn_len > 256u && scrn_ptr && scrn_sz > 256u && scrn_sz <= S1_SCRN_CAP &&
+    /* 5. Blend screenNail (1616x1080) & hardware-scale EXIF thumJpg (160x120) ONLY if mainJpg succeeded! */
+    if (main_ok && g_s1_scrn_len > 256u && scrn_ptr && scrn_sz > 256u && scrn_sz <= S1_SCRN_CAP &&
         read_img_buf(scrn_ptr, scrn_sz, g_s2_scrn_tmp) == 0) {
         uint32_t sw = 0u, sh = 0u, sex = 0u; int shas = 0, sq = 0;
         if (parse_jpeg_info(g_s2_scrn_tmp, scrn_sz, &sw, &sh, &sex, &shas, g_qtab_y, g_qtab_c, &sq) == 0 &&
@@ -1237,7 +1653,7 @@ static long handle_write_still(void *info_user)
     }
 
 cleanup_dmm:
-    run_on_jpegtsk(4u, 0u, 0);
+    de24_release_dmm_reliable(4u);
 #ifdef ZVC_DE24_LOG
     t_scrn = de_now_ms();
     DE24_LOG("zvc_de24: S2 ms dmm=%u dec2=%u dec1=%u bld=%u enc=%u(p=%u) scrn=%u tot=%u uslp=%d\n",
@@ -1245,10 +1661,10 @@ cleanup_dmm:
              t_enc - t_bld, enc_passes, t_scrn - t_enc, t_scrn - t0, g_usleep_range ? 1 : 0);
 #endif
 finish_shot2:
-    if (!g_continuous) {
+    if (!__atomic_load_n(&g_continuous, __ATOMIC_ACQUIRE)) {
         de24_disarm_locked();
     }
-    return 0;
+    return shot2_rc;
 }
 
 void zvc_de24_init(void)
@@ -1279,43 +1695,61 @@ void zvc_de24_init(void)
 long zvc_de24_dispatch(unsigned int fd, const void *buf, unsigned long count)
 {
     if (fd == ZVC_FD_DE24_HOOK) {
-        if (!g_armed) return 0;
         if (count != 0x100u || !buf) return -22;
-        if (g_in_ws) return -16;
-        g_in_ws = 1u;
-        g_busy = 1u;
+        __atomic_fetch_add(&g_ws_seq, 1u, __ATOMIC_ACQ_REL);
+        if (!__atomic_load_n(&g_armed, __ATOMIC_ACQUIRE)) return 0;
+        if (__atomic_exchange_n(&g_in_ws, 1u, __ATOMIC_ACQ_REL) != 0u) return -16;
+        __atomic_store_n(&g_busy, 1u, __ATOMIC_RELEASE);
         long r = handle_write_still((void *)buf);
-        g_busy = 0u;
-        g_in_ws = 0u;
+        __atomic_store_n(&g_busy, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_in_ws, 0u, __ATOMIC_RELEASE);
         return r;
     }
     if (fd == ZVC_FD_DE24_CTRL) {
         uint32_t arg = (uint32_t)(uintptr_t)buf;
         switch (count) {
-        case DE24_CMD_GET_STATE:
-            return (long)((g_armed ? DE24_ST_ARMED : 0u) |
-                          (g_shot_ready ? DE24_ST_SHOT1 : 0u) |
-                          ((g_blend_mode & 0xFu) << DE24_ST_MODE_SHIFT) |
-                          (g_continuous ? DE24_ST_CONT : 0u));
-        case DE24_CMD_START:
-            if (g_in_ws) return -16;
-            g_in_ws = 1u;
+        case DE24_CMD_GET_STATE: {
+            uint32_t armed = __atomic_load_n(&g_armed, __ATOMIC_ACQUIRE);
+            uint32_t busy = (__atomic_load_n(&g_draining, __ATOMIC_ACQUIRE) != 0u ||
+                             __atomic_load_n(&g_in_ws, __ATOMIC_ACQUIRE) != 0u ||
+                             __atomic_load_n(&g_busy, __ATOMIC_ACQUIRE) != 0u ||
+                             __atomic_load_n(&g_rc_inflight, __ATOMIC_ACQUIRE) != 0u ||
+                             __atomic_load_n(&g_w_inflight, __ATOMIC_ACQUIRE) != 0u ||
+                             __atomic_load_n(&g_orphan_jstate, __ATOMIC_ACQUIRE) != 0u ||
+                             (!armed && (__atomic_load_n(&g_lv_vph_refs, __ATOMIC_ACQUIRE) != 0u ||
+                                         __atomic_load_n(&g_lv_sa_busy, __ATOMIC_ACQUIRE) != 0u ||
+                                         g_h_lv != 0xffffu || g_h_lv2 != 0xffffu ||
+                                         g_h_low1 != 0xffffu || g_h_low2 != 0xffffu ||
+                                         g_h_big != 0xffffu))) ? DE24_ST_BUSY : 0u;
+            return (long)((armed ? DE24_ST_ARMED : 0u) |
+                          (__atomic_load_n(&g_shot_ready, __ATOMIC_ACQUIRE) ? DE24_ST_SHOT1 : 0u) |
+                          ((__atomic_load_n(&g_blend_mode, __ATOMIC_ACQUIRE) & 0xFu) << DE24_ST_MODE_SHIFT) |
+                          (__atomic_load_n(&g_continuous, __ATOMIC_ACQUIRE) ? DE24_ST_CONT : 0u) |
+                          busy);
+        }
+        case DE24_CMD_START: {
+            if (__atomic_exchange_n(&g_in_ws, 1u, __ATOMIC_ACQ_REL) != 0u) return -16;
             long sr = de24_arm_locked();
             DE24_LOG("zvc_de24: ARM rc=%ld mode=%u cont=%u\n", sr, g_blend_mode, g_continuous);
-            g_in_ws = 0u;
+            __atomic_store_n(&g_in_ws, 0u, __ATOMIC_RELEASE);
             return sr;
-        case DE24_CMD_CANCEL:
-            if (g_in_ws) return -16;
-            g_in_ws = 1u;
-            de24_disarm_locked();
-            g_in_ws = 0u;
-            return 0;
+        }
+        case DE24_CMD_CANCEL: {
+            if (__atomic_exchange_n(&g_in_ws, 1u, __ATOMIC_ACQ_REL) != 0u) return -16;
+            int crc = de24_disarm_locked();
+            __atomic_store_n(&g_in_ws, 0u, __ATOMIC_RELEASE);
+            return crc;
+        }
         case DE24_CMD_SET_MODE:
             if (arg >= DE24_MODE_COUNT) return -22;
-            g_blend_mode = arg;
+            __atomic_store_n(&g_blend_mode, arg, __ATOMIC_RELEASE);
             return 0;
         case DE24_CMD_SET_CONT:
-            g_continuous = arg ? 1u : 0u;
+            __atomic_store_n(&g_continuous, arg ? 1u : 0u, __ATOMIC_RELEASE);
+            return 0;
+        case DE24_CMD_GET_WS_SEQ:
+            return (long)(__atomic_load_n(&g_ws_seq, __ATOMIC_ACQUIRE) & 0x7fffffffu);
+        case DE24_CMD_GET_RC_DROPS:
             return 0;
         default:
             return -22;

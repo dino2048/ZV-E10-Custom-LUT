@@ -16,5 +16,7 @@ void zvc_lut_exif_init(uint32_t libobj_base, uint32_t view_base);
 int  zvc_lut_exif_enabled(void);
 int  zvc_lut_exif_set_enabled(int enabled);
 uint32_t zvc_lut_exif_photo_seq(void);
+int  zvc_lut_exif_hook_ready(void);
+uint32_t zvc_lut_exif_drop_count(void);
 
 #endif

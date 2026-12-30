@@ -19,6 +19,19 @@ OUT = HERE / "build"
 
 CFLAGS = ["-march=armv5te", "-marm", "-Os", "-ffreestanding", "-fno-builtin",
           "-fno-pic", "-fno-stack-protector", "-fstack-usage"]
+# ZV-E10 runs Linux 3.0.27_nl-rt106+ SMP preempt ARMv7 (meta_fl4.S vermagic).
+# Keep module_fl4.c / stub_fl4.c on their existing ARMv5TE instruction contract,
+# and compile de24_engine.c with ARMv7-A so 32-bit C11 atomics emit inline
+# ldrex/strex/dmb without any unresolved __atomic_* / __sync_* libgcc imports.
+DE24_CFLAGS = ["-march=armv7-a", "-mfloat-abi=soft", *CFLAGS[1:]]
+ALLOWED_KMOD_UNDEF = {
+    "__aeabi_uidiv",
+    "kallsyms_lookup_name",
+    "memcpy",
+    "on_each_cpu",
+    "printk",
+    "stop_machine",
+}
 
 DIAG_VARIANTS = {
     "baseline": [],
@@ -55,7 +68,8 @@ def build_ko(out_dir, ko_name, extra_cflags):
     for src in ["module_fl4.c", "stub_fl4.c", "de24_engine.c"]:
         stem = Path(src).stem
         o = out_dir / f"{stem}.o"
-        run([CC, *CFLAGS, *extra_cflags, "-c", HERE / src, "-o", o])
+        src_cflags = DE24_CFLAGS if src == "de24_engine.c" else CFLAGS
+        run([CC, *src_cflags, *extra_cflags, "-c", HERE / src, "-o", o])
         objs.append(o)
         stack_usage[src] = parse_su(out_dir / f"{stem}.su")
     mo = out_dir / "meta_fl4.o"
@@ -73,6 +87,17 @@ def build_ko(out_dir, ko_name, extra_cflags):
     if bad:
         raise SystemExit(f"UNSUPPORTED KERNEL RELOC TYPES in {ko}: {bad}")
     syms = run([NM, ko]).stdout
+    undef_syms = sorted({
+        line.split()[-1]
+        for line in run([NM, "-u", ko]).stdout.splitlines()
+        if line.strip()
+    })
+    bad_undef = [s for s in undef_syms if s not in ALLOWED_KMOD_UNDEF]
+    if bad_undef:
+        raise SystemExit(
+            f"UNSUPPORTED UNDEFINED KERNEL SYMBOLS in {ko}: {bad_undef} "
+            f"(allowed: {sorted(ALLOWED_KMOD_UNDEF)})"
+        )
     disasm = run([OD, "-d", ko]).stdout
     (out_dir / f"{ko.stem}.disasm.txt").write_text(disasm, encoding="utf-8")
     return {

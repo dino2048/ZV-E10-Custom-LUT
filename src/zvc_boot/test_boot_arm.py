@@ -1795,6 +1795,7 @@ def test_boot_preflight():
         for start in range(20, len(raw) - 4, 2204):
             fp = zlib.crc32(raw[start:start + 2200], fp)
         assert struct.unpack("<I", boot.u.mem_read(boot.state + 2056, 4))[0] == fp
+        assert boot.sealed == fp
 
     # Keep outer CRC valid, reject the last recipe after populating earlier
     # slots. Recovery must not leak those slots into a smaller active pack.
@@ -2049,6 +2050,91 @@ def test():
     print(f"PASS: libObj+0x1394B0 gate {OPEN_VB_ORIGINAL.hex(' ')}; all {good.writes} short writes roll back")
 
 
+def bundle_fingerprint(raw):
+    fp = zlib.crc32(raw[:20])
+    for start in range(20, len(raw) - 4, 2204):
+        fp = zlib.crc32(raw[start:start + 2200], fp)
+    return fp
+
+
+def test_same_slot_count_catalog_identity():
+    from test_fl4_arm import KernelReplay
+
+    recipes = fixture_recipes()
+    pack_a = pack_bundle(recipes[:12])
+    pack_b = pack_bundle(recipes[6:18])
+    pack_c = pack_bundle([{**r, "matrix": [1001, 0, 0, 0, 1024, 0, 0, 0, 1001]} for r in recipes[:12]])
+    outer_crc, = struct.unpack_from("<I", pack_a, len(pack_a) - 4)
+    assert outer_crc == 0xF60DF19D
+    assert pack_a[-4:] == pack_b[-4:] == pack_c[-4:]
+    fp_a, fp_b, fp_c = (bundle_fingerprint(p) for p in (pack_a, pack_b, pack_c))
+    assert len({fp_a, fp_b, fp_c, outer_crc}) == 4
+
+    # Corrupt inner entry CRC (with resealed valid outer CRC) must still be rejected with -22.
+    bad_inner = bytearray(pack_a)
+    bad_inner[20 + 2200] ^= 1
+    struct.pack_into("<I", bad_inner, len(bad_inner) - 4, zlib.crc32(bad_inner[:-4]))
+    rejected = Boot(bytes(bad_inner))
+    assert rejected.run() != 0 and not rejected.kmod and not rejected.writes
+
+    cfg_a = pack_config("fixture-01", "fixture-01", (0, 0, 0, 0, 0, 10))
+    boot1 = Boot(pack_a, cfg_a)
+    kernel = KernelReplay(boot1, dynamic_chroma=True)
+    assert boot1.run() == 0, boot1.logs
+    assert kernel.call("zvc_write_hook", CATALOG, fp_a, 0x102) == 0
+    assert kernel.call("zvc_write_hook", CATALOG, fp_b, 0x102) == 0xFFFFFFEA
+    assert kernel.call("zvc_write_hook", CATALOG, outer_crc, 0x102) == 0xFFFFFFEA
+    assert kernel.outputs()["matrix"] == struct.pack("<9h", *recipes[0]["matrix"])
+
+    def attach_resident(instance):
+        loads = []
+        base_dispatch = instance.dispatch
+        kernel.boot = instance
+        kernel.dispatch = base_dispatch
+
+        def resident_dispatch(call, a, b, c, e):
+            if call == 128:
+                assert bytes(instance.u.mem_read(a, b)) == IMAGES["zvc_fl4.ko"].read_bytes()
+                instance.kmod = True
+                return -17  # -EEXIST: module already resident
+            if call == 4 and a == LOAD:
+                loads.append(c)
+            return kernel.forward(call, a, b, c, e)
+
+        instance.dispatch = resident_dispatch
+        return loads
+
+    # Resident module + unchanged pack_a matches fp_a without reloading slots.
+    boot_same = Boot(pack_a, cfg_a)
+    loads_same = attach_resident(boot_same)
+    assert boot_same.run() == 0 and not loads_same, boot_same.logs
+
+    # Resident module + active pack recovery to same-slot-count pack_b does NOT collide on outer CRC;
+    # hot-replaces resident catalog from fp_a to fp_b so UI and kernel ISP stay coherent.
+    cfg_b = pack_config("fixture-07", "fixture-07", (0, 0, 0, 0, 0, 10))
+    boot_swap = Boot(pack_a, cfg_b, storage={
+        PACKS + "A.bin": pack_a, PACKS + "B.bin": pack_b, ACTIVE: b"B.bin",
+    })
+    loads_swap = attach_resident(boot_swap)
+    assert boot_swap.run() == 0 and len(loads_swap) == 12, boot_swap.logs
+    assert boot_swap.files[DATA + "zve10_looks.bin"] == pack_b
+    assert kernel.call("zvc_write_hook", CATALOG, fp_b, 0x102) == 0
+    assert kernel.call("zvc_write_hook", CATALOG, fp_a, 0x102) == 0xFFFFFFEA
+    neutral = (10 << 24) | sum(9 << shift for shift in (0, 5, 10, 15))
+    assert kernel.call("zvc_write_hook", SELECT, neutral, 1) == 0
+    assert kernel.outputs()["matrix"] == struct.pack("<9h", *recipes[6]["matrix"])
+
+    # Resident module + out-of-band disk swap to same-slot-count pack_c (unknown prior digest)
+    # must reject mismatch (-16) instead of silently accepting colliding outer CRC.
+    boot_oob = Boot(pack_c, cfg_a)
+    loads_oob = attach_resident(boot_oob)
+    assert boot_oob.run() != 0 and not loads_oob
+    assert not boot_oob.stopped and not boot_oob.writes
+    assert bytes(boot_oob.memory) == ORIGINAL and bytes(boot_oob.libobj_memory) == LIBOBJ_ORIGINAL
+    assert kernel.call("zvc_write_hook", CATALOG, fp_b, 0x102) == 0
+    print("PASS: same-slot-count bundles use collision-free fingerprint across cold/resident boot")
+
+
 if __name__ == "__main__":
     test_install_paths()
     test_boot_preflight()
@@ -2056,6 +2142,7 @@ if __name__ == "__main__":
     test_preload_defers_native_lcd_monitor()
     test_full_packets()
     test()
+    test_same_slot_count_catalog_identity()
     test_adjustments()
     test_creative_style_shortcut()
     test_creative_style_plain_exec()

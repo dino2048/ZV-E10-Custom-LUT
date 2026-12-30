@@ -6,8 +6,9 @@ Uses the same firmware logical->physical permutation as zve10_grid_forward.py.
 from __future__ import annotations
 
 import json
-import struct
 from pathlib import Path
+import struct
+import zlib
 
 import numpy as np
 from scipy.ndimage import map_coordinates
@@ -17,25 +18,30 @@ import zve10_grid_forward as G
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 
-# Standard 96-point 10-bit Gamma curve (matches src/fl4_kmod/fl4_data.h).
+# Standard 96-point 10-bit Gamma curve represented on .zvelook's sub0 [2,2,3,4,4,4,4,3,3] X-axis.
+# Passing this array through zvc_fl4.ko's zvc_resample_gamma_g0s1() reproduces ZV-E10's in-camera
+# Still Standard sub1 curve (SR2 0x7805/0x7806) 96/96 identically (0 LSB error), preserving the full
+# +1.0 EV highlight shoulder across x = 2048..4096 instead of clipping 1 stop early at index 79.
 STOCK_GAMMA = np.array([
     15, 30, 47, 63, 80, 97, 113, 129, 145, 160, 174, 188,
     201, 214, 226, 239, 250, 262, 273, 285, 296, 307, 318, 329,
     340, 351, 361, 372, 383, 393, 403, 413, 431, 448, 464, 479,
     493, 506, 518, 531, 542, 554, 565, 577, 588, 599, 609, 620,
     640, 658, 675, 691, 706, 720, 734, 746, 758, 769, 779, 788,
-    797, 806, 814, 821, 850, 877, 898, 914, 929, 942, 953, 961,
-    972, 982, 989, 996, 1003, 1009, 1016, 1023, 1023, 1023, 1023, 1023,
-    1023, 1023, 1023, 1023, 1023, 1023, 1023, 1023, 1023, 1023, 1023, 1023,
+    797, 806, 814, 821, 836, 850, 864, 877, 888, 898, 906, 914,
+    922, 929, 936, 942, 948, 953, 957, 961, 972, 982, 989, 996,
+    1003, 1009, 1016, 1023, 1023, 1023, 1023, 1023, 1023, 1023, 1023, 1023,
 ], dtype=np.int32)
 
-DEFAULT_EXPONENTS = (2, 2, 3, 4, 4, 4, 4, 3, 3)
+DEFAULT_EXPONENTS = (2, 2, 3, 4, 4, 4, 4, 3, 3)   # sub0 (.zvelook storage & rstd axis)
+G0S1_EXPONENTS = (2, 2, 3, 4, 4, 4, 3, 3, 4)      # sub1 (in-camera Still Standard rg0s1 axis)
 DEFAULT_LUMA = np.array([19.0, 38.0, 7.0], dtype=np.float64)
+DAYLIGHT_W1_Q10 = 1348  # Measured in-camera SR2 0x7848 weight at 6500K-8000K (337/256 = 1.31640625)
+FLUORESCENT_W2_Q10 = 184  # Measured in-camera SR2 0x7848 weight under Fluorescent WB (DSC05056: [840,0,184,0])
+REFERENCE_T_CC1 = np.array([-32, -32, -32, -32, 128, 128, 128, 128], dtype=np.int32)
 
-# Exact BT.601 identity for Sony's (R-G, B-G) chroma stage:
-# Cr = 0.5*(R-G) - 0.081312*(B-G) => shear=-0.162624 (~ -42/256), gain=0.5 (64/128)
-# Cb = 0.5*(B-G) - 0.168736*(R-G) => shear=-0.337472 (~ -86/256), gain=0.5 (64/128)
-IDENTITY_COEF = np.array([-42, -86, -42, -86, 64, 64, 64, 64], dtype=np.int32)
+# Exact BT.601 identity for Sony's (R-G, B-G) chroma stage in hardware CC1 register order (b3+0x36):
+IDENTITY_COEF = np.array([-86, -42, -86, -42, 64, 64, 64, 64], dtype=np.int32)
 
 # Full-range BT.601 RGB <-> YCbCr (Y in [0, 1], Cb/Cr in [-0.5, 0.5]).
 M_RGB2YCC = np.array([
@@ -73,19 +79,60 @@ CHROMA_COMPAND_K = np.array([2.7235, 2.7382], dtype=np.float64)
 CHROMA_COMPAND_SCALE = 0.5 / (np.log1p(CHROMA_COMPAND_K / CHROMA_COMPAND_A * 0.5) / CHROMA_COMPAND_K)
 
 
-def build_gamma_axis(exponents=DEFAULT_EXPONENTS) -> np.ndarray:
-    """Reconstruct the 96-point normalized linear input axis from 9 segment exponents."""
+def build_gamma_axis_codes(exponents=DEFAULT_EXPONENTS) -> np.ndarray:
+    """Return the 96 integer 13-bit gamma X-axis codes (0..8191) matching stub_fl4.c::build_gamma_axis."""
     starts = (0, 32, 64, 128, 256, 512, 1024, 2048, 4096)
     widths = (32, 32, 64, 128, 256, 512, 1024, 2048, 4096)
-    axis_codes = [
-        min(8191, start + (width >> exp) * k) * 256
+    codes = [
+        min(8191, start + (width >> exp) * k)
         for start, width, exp in zip(starts, widths, exponents)
         for k in range(1, (1 << exp) + 1)
     ]
-    return np.asarray(axis_codes, dtype=np.float64) / (128.0 * 16383.0)
+    return np.asarray(codes, dtype=np.int32)
+
+
+def build_gamma_axis(exponents=DEFAULT_EXPONENTS) -> np.ndarray:
+    """Reconstruct the 96-point normalized linear input axis from 9 segment exponents."""
+    return (build_gamma_axis_codes(exponents).astype(np.float64) * 256.0) / (128.0 * 16383.0)
+
+
+def resample_gamma_g0s1(src_y96, dst_exponents=G0S1_EXPONENTS, src_exponents=DEFAULT_EXPONENTS) -> np.ndarray:
+    """Bit-exact Python equivalent of stub_fl4.c::resample_gamma (sub0 -> sub1 integer interpolation)."""
+    src_x = build_gamma_axis_codes(src_exponents)
+    dst_x = build_gamma_axis_codes(dst_exponents)
+    src_y = np.asarray(src_y96, dtype=np.int32)
+    if src_y.shape != (96,):
+        raise ValueError(f"expected 96-point gamma curve, got {src_y.shape}")
+    dst_y = np.empty(96, dtype=np.int32)
+    j = 0
+    prev = 0
+    for i in range(96):
+        x = int(dst_x[i])
+        while j + 1 < 96 and int(src_x[j]) < x:
+            j += 1
+        if x <= int(src_x[0]):
+            y = int(src_y[0])
+        elif x >= int(src_x[95]):
+            y = int(src_y[95])
+        elif int(src_x[j]) == x:
+            y = int(src_y[j])
+        else:
+            x0, x1 = int(src_x[j - 1]), int(src_x[j])
+            y0, y1 = int(src_y[j - 1]), int(src_y[j])
+            dx = x1 - x0
+            y = (y0 + ((y1 - y0) * (x - x0) + (dx >> 1)) // dx) if dx else y1
+        if y < prev:
+            y = prev
+        if y > 1023:
+            y = 1023
+        dst_y[i] = y
+        prev = y
+    return dst_y
 
 
 DEFAULT_GAMMA_AXIS = build_gamma_axis(DEFAULT_EXPONENTS)
+G0S1_GAMMA_AXIS = build_gamma_axis(G0S1_EXPONENTS)
+STOCK_GAMMA_SUB1 = resample_gamma_g0s1(STOCK_GAMMA)
 
 
 def load_reference_calibration(path: Path | None = None) -> dict:
@@ -153,25 +200,40 @@ def hsv_to_rgb(hsv: np.ndarray) -> np.ndarray:
 # --------------------------------------------------------------------------- 4-stage primitives
 
 def apply_gamma96(linear: np.ndarray, gamma96: np.ndarray, axis: np.ndarray = DEFAULT_GAMMA_AXIS) -> np.ndarray:
-    """Signed odd-symmetric per-channel piecewise-linear 96-point Gamma."""
+    """Hardware-verified unsigned per-channel piecewise-linear 96-point Gamma (negative matrix outputs clamp to 0)."""
     x = np.r_[0.0, np.asarray(axis, dtype=np.float64)]
     y = np.r_[0.0, np.asarray(gamma96, dtype=np.float64) / 1023.0]
-    return np.sign(linear) * np.interp(np.abs(linear), x, y)
+    return np.interp(np.maximum(linear, 0.0), x, y)
+
+
+# Hardware CC1 register order (b3 + 0x36 / .zvelook coef8) -> SR2 0x7841 permutation:
+# SR2 stores [c3*4, c0*4, c1*4, c2*4, c7*8, c4*8, c5*8, c6*8].
+CC1_TO_SR2_ORDER = (3, 0, 1, 2, 7, 4, 5, 6)
+SR2_TO_CC1_ORDER = (1, 2, 3, 0, 5, 6, 7, 4)
+
+_CHROMA_OUT_MAT = np.array([
+    [1.0, 1.402, 0.0],
+    [1.0, -0.7141, -0.3441],
+    [1.0, 0.0, 1.772],
+], dtype=np.float64)
+_CHROMA_OUT_INV = np.linalg.inv(_CHROMA_OUT_MAT)
 
 
 def apply_chroma_continuous(rgb: np.ndarray, shear: np.ndarray, gains: np.ndarray,
                             luma: np.ndarray = DEFAULT_LUMA) -> np.ndarray:
-    """Sony's native (R-G, B-G) 4-shear + 4-gain chroma stage with [19, 38, 7]/64 luma weights.
+    """Sony's native (R-G, B-G) 4-shear + 4-gain chroma stage in hardware CC1 register order.
 
-    Validated by same-source RAW blind testing against stock ST / VV / PT (0.73 / 0.83 / 0.86 dE00).
+    Hardware register order (b3 + 0x36 / .zvelook) maps via CC1_TO_SR2_ORDER = (3,0,1,2, 7,4,5,6)
+    to Sony's SR2 0x7841 tag, verified against ZV-E10 live ARW/JPEG captures (DSC02826..02833
+    and DSC03324..03329). Mathematical RGB identity is [-86, -42, -86, -42, 64, 64, 64, 64].
     """
     lum = rgb @ (np.asarray(luma, dtype=np.float64) / 64.0)
     rg = rgb[:, 0] - rgb[:, 1]
     bg = rgb[:, 2] - rgb[:, 1]
-    cr = rg + np.where(bg < 0.0, shear[2], shear[0]) * bg
-    cb = bg + np.where(rg < 0.0, shear[3], shear[1]) * rg
-    cr = np.clip(cr * np.where(cr < 0.0, gains[3], gains[1]), -0.5, 0.5)
-    cb = np.clip(cb * np.where(cb < 0.0, gains[2], gains[0]), -0.5, 0.5)
+    cr = rg + np.where(bg < 0.0, shear[1], shear[3]) * bg
+    cb = bg + np.where(rg < 0.0, shear[2], shear[0]) * rg
+    cr = np.clip(cr * np.where(cr < 0.0, gains[2], gains[0]), -0.5, 0.5)
+    cb = np.clip(cb * np.where(cb < 0.0, gains[1], gains[3]), -0.5, 0.5)
     return np.clip(
         lum[:, None] + np.column_stack((1.402 * cr, -0.7141 * cr - 0.3441 * cb, 1.772 * cb)),
         0.0,
@@ -180,11 +242,64 @@ def apply_chroma_continuous(rgb: np.ndarray, shear: np.ndarray, gains: np.ndarra
 
 
 def apply_chroma_quantized(rgb: np.ndarray, coef8: np.ndarray, luma: np.ndarray = DEFAULT_LUMA) -> np.ndarray:
-    """Quantized 8-term chroma stage matching zve10-look/1 coef encoding."""
+    """Quantized 8-term chroma stage matching hardware b3+0x36 / .zvelook encoding."""
     c = np.asarray(coef8, dtype=np.int64)
     shear = c[:4].astype(np.float64) / 256.0
     gains = c[4:].astype(np.float64) / 128.0
     return apply_chroma_continuous(rgb, shear, gains, luma)
+
+
+def invert_chroma(rgb_out: np.ndarray, coef8: np.ndarray,
+                  luma: np.ndarray = DEFAULT_LUMA, polish_iters: int = 4) -> np.ndarray:
+    """Piecewise-analytic 4-quadrant inverse of apply_chroma_quantized with boundary polish."""
+    y = np.clip(np.asarray(rgb_out, dtype=np.float64), 0.0, 1.0)
+    c = np.asarray(coef8, dtype=np.float64)
+    shear = c[:4] / 256.0
+    gains = np.maximum(c[4:] / 128.0, 1e-4)
+    w = np.asarray(luma, dtype=np.float64) / 64.0
+
+    lcc = y @ _CHROMA_OUT_INV.T
+    lum, cr_out, cb_out = lcc[:, 0], lcc[:, 1], lcc[:, 2]
+    cr_pre = cr_out / np.where(cr_out < 0.0, gains[2], gains[0])
+    cb_pre = cb_out / np.where(cb_out < 0.0, gains[1], gains[3])
+
+    best_x = y.copy()
+    best_err = np.full(len(y), np.inf, dtype=np.float64)
+    best_qmatch = np.full(len(y), -1, dtype=np.int32)
+    for ai, sr in enumerate((shear[0], shear[2])):
+        for bi, sb in enumerate((shear[3], shear[1])):
+            det = 1.0 - sr * sb
+            if abs(det) < 1e-6:
+                det = 1e-6 if det >= 0.0 else -1e-6
+            rg = (cr_pre - sb * cb_pre) / det
+            bg = (cb_pre - sr * cr_pre) / det
+            g = lum - w[0] * rg - w[2] * bg
+            cand = np.clip(np.column_stack((g + rg, g, g + bg)), 0.0, 1.0)
+            c_rg = cand[:, 0] - cand[:, 1]
+            c_bg = cand[:, 2] - cand[:, 1]
+            qmatch = (((c_rg >= 0.0) if ai == 0 else (c_rg < 0.0)).astype(np.int32) +
+                      ((c_bg >= 0.0) if bi == 0 else (c_bg < 0.0)).astype(np.int32))
+            pred = apply_chroma_continuous(cand, shear, c[4:] / 128.0, luma)
+            err = np.sum((pred - y) ** 2, axis=1)
+            better = (err + 1e-12 < best_err) | ((np.abs(err - best_err) <= 1e-12) & (qmatch > best_qmatch))
+            if np.any(better):
+                best_x[better] = cand[better]
+                best_err[better] = err[better]
+                best_qmatch[better] = qmatch[better]
+
+    # Gentle residual polish for pixels clipped at the [0, 1] or +/-0.5 chroma boundary.
+    need = best_err > 1e-10
+    if np.any(need) and polish_iters > 0:
+        x_sub = best_x[need]
+        y_sub = y[need]
+        for _ in range(polish_iters):
+            pred = apply_chroma_continuous(x_sub, shear, c[4:] / 128.0, luma)
+            x_sub = np.clip(x_sub + 0.55 * (y_sub - pred), 0.0, 1.0)
+        pred = apply_chroma_continuous(x_sub, shear, c[4:] / 128.0, luma)
+        improved = np.sum((pred - y_sub) ** 2, axis=1) < best_err[need]
+        idx = np.flatnonzero(need)[improved]
+        best_x[idx] = x_sub[improved]
+    return best_x
 
 
 def build_trilinear_matrix(ycc: np.ndarray) -> csr_matrix:
@@ -316,12 +431,15 @@ def apply_grid(rgb: np.ndarray, grid_405x3: np.ndarray,
 
 
 def invert_grid(rgb: np.ndarray, grid_405x3: np.ndarray,
-                grid_model: str = DEFAULT_GRID_MODEL, iterations: int = 12) -> np.ndarray:
+                grid_model: str = DEFAULT_GRID_MODEL, iterations: int = 12,
+                *, return_unclipped: bool = False):
     """Invert a 405x3 residual grid via fixed-point iteration in the working YCbCr domain."""
     _validate_grid_model(grid_model)
     grid = np.asarray(grid_405x3, dtype=np.float64)
     if not np.any(grid != 0):
-        return np.clip(np.asarray(rgb, dtype=np.float64), 0.0, 1.0)
+        raw_arr = np.asarray(rgb, dtype=np.float64)
+        clipped = np.clip(raw_arr, 0.0, 1.0)
+        return (clipped, raw_arr) if return_unclipped else clipped
     ycc_out = np.clip(np.asarray(rgb, dtype=np.float64), 0.0, 1.0) @ M_RGB2YCC.T
     z_out = compress_ycc(ycc_out) if grid_model == "nonlinear" else ycc_out
     z_cur = z_out.copy()
@@ -329,7 +447,9 @@ def invert_grid(rgb: np.ndarray, grid_405x3: np.ndarray,
         delta = (build_grid_design(z_cur, grid_model=grid_model) @ grid) / 256.0
         z_cur = z_out - delta
     ycc_in = expand_ycc(z_cur) if grid_model == "nonlinear" else z_cur
-    return np.clip(ycc_in @ M_YCC2RGB.T, 0.0, 1.0)
+    rgb_unclipped = ycc_in @ M_YCC2RGB.T
+    rgb_clipped = np.clip(rgb_unclipped, 0.0, 1.0)
+    return (rgb_clipped, rgb_unclipped) if return_unclipped else rgb_clipped
 
 
 def grid_smoothness_metrics(grid_405x3: np.ndarray) -> dict:
@@ -339,15 +459,21 @@ def grid_smoothness_metrics(grid_405x3: np.ndarray) -> dict:
     d2 = float(np.mean([np.abs(np.diff(vol, n=2, axis=a)).mean() for a in (0, 1, 2)]))
     rms = float(np.sqrt(np.mean(vol ** 2)))
     max_abs = float(np.max(np.abs(vol)))
-    clip_nodes = int(np.sum((vol <= -63.5) | (vol >= 62.5)))
+    clipped_mask = (vol <= -63.5) | (vol >= 62.5)
+    clip_components = int(np.sum(clipped_mask))
+    clip_nodes = int(np.sum(np.any(clipped_mask, axis=-1)))
     gray_chroma_max = float(np.max(np.abs(vol[:, 4, 4, 1:])))
+    gray_luma_0 = float(vol[0, 4, 4, 0])
     return {
         "d1_mean": round(d1, 3),
         "d2_mean": round(d2, 3),
+        "d2_raw": d2,
         "rms": round(rms, 3),
         "max_abs": round(max_abs, 1),
         "clip_nodes": clip_nodes,
+        "clip_components": clip_components,
         "gray_chroma_max": round(gray_chroma_max, 1),
+        "gray_luma_shadow_node": round(gray_luma_0, 1),
     }
 
 
@@ -403,19 +529,234 @@ def forward_four_stage(base_rgb: np.ndarray, matrix_q10, coef8, gamma96,
     return rgb
 
 
-def reference_coef8(recipe: dict) -> np.ndarray:
-    """Return effective chroma at the model's zero-delta reference state."""
+def effective_coef8(recipe: dict, w1_q10: int = DAYLIGHT_W1_Q10, w2_q10: int = 0,
+                    ref_t=REFERENCE_T_CC1) -> np.ndarray:
+    """Return effective hardware 8-term chroma at arbitrary Q10 dynamic weights (w1_q10, w2_q10)."""
     if "coef24" in recipe:
-        correction = [-32] * 4 + [128] * 4
-        return np.clip(np.asarray(recipe["coef24"][:8]) + correction, [-256] * 4 + [0] * 4, 255)
-    return np.asarray(recipe["coef"])
+        t = np.asarray(ref_t, dtype=int)
+        c24 = np.asarray(recipe["coef24"], dtype=int)
+        p0 = c24[:8] + t
+        delta = (c24[8:16] * int(w1_q10) + c24[16:24] * int(w2_q10)) >> 10
+        return np.clip(p0 + delta, [-256] * 4 + [0] * 4, 255)
+    return np.asarray(recipe["coef"], dtype=int)
+
+
+def reference_coef8(recipe: dict) -> np.ndarray:
+    """Return effective chroma at the 3200K zero-delta reference endpoint (P0 = B + T, w1=0, w2=0)."""
+    return effective_coef8(recipe, w1_q10=0, w2_q10=0)
+
+
+def daylight_coef8(recipe: dict, w1_q10: int = DAYLIGHT_W1_Q10) -> np.ndarray:
+    """Return effective chroma at the measured D65 Daylight state (P0 + ((w1_q10 * D1) >> 10))."""
+    return effective_coef8(recipe, w1_q10=int(w1_q10), w2_q10=0)
+
+
+def _validate_c_entry_text(buf: bytes, field_name: str) -> str:
+    """Mirror look_bundle.h::zvc_entry_text (non-empty printable UTF-8, strictly NUL-padded tail)."""
+    nul_pos = buf.find(b"\x00")
+    if nul_pos <= 0:
+        raise ValueError(f"{field_name} must be non-empty NUL-terminated UTF-8")
+    if any(b != 0 for b in buf[nul_pos:]):
+        raise ValueError(f"{field_name} has non-zero bytes after NUL terminator")
+    raw_txt = buf[:nul_pos]
+    i = 0
+    n_len = len(raw_txt)
+    while i < n_len:
+        first = raw_txt[i]
+        width = (
+            1 if (0x20 <= first < 0x7F) else
+            2 if (0xC2 <= first <= 0xDF) else
+            3 if (0xE0 <= first <= 0xEF) else
+            4 if (0xF0 <= first <= 0xF4) else 0
+        )
+        if width == 0 or i + width > n_len:
+            raise ValueError(f"{field_name} contains invalid byte or control character at {i}")
+        for j in range(1, width):
+            if (raw_txt[i + j] & 0xC0) != 0x80:
+                raise ValueError(f"{field_name} contains invalid UTF-8 continuation byte")
+        if ((first == 0xE0 and raw_txt[i + 1] < 0xA0)
+                or (first == 0xED and raw_txt[i + 1] >= 0xA0)
+                or (first == 0xF0 and raw_txt[i + 1] < 0x90)
+                or (first == 0xF4 and raw_txt[i + 1] >= 0x90)):
+            raise ValueError(f"{field_name} contains overlong/surrogate/out-of-range UTF-8 sequence")
+        i += width
+    return raw_txt.decode("utf-8")
+
+
+def unpack_bundle_bytes(raw: bytes, *, require_v2: bool = False) -> list[dict]:
+    """Strictly validate and unpack a ZVLOOK01 v1/v2 binary bundle, mirroring look_bundle.h::zvc_parse_bundle.
+
+    When `require_v2=True` (camera SD loader & release build mode), v1 8-coefficient bundles are
+    rejected just like `zvc_parse_bundle` returns `ZVC_BUNDLE_NEEDS_24 (-93)`.
+    """
+    if len(raw) < 24:
+        raise ValueError(f"bundle too short ({len(raw)} bytes)")
+    magic, version, count, stride = struct.unpack_from("<8sIII", raw, 0)
+    if magic != b"ZVLOOK01":
+        raise ValueError(f"invalid bundle magic: {magic!r}")
+    expected_stride = 2204 if version == 2 else (2156 if version == 1 else -1)
+    if stride != expected_stride or not (1 <= count <= 18):
+        raise ValueError(f"invalid bundle header (version={version}, count={count}, stride={stride})")
+    if len(raw) != 24 + count * stride:
+        raise ValueError(f"bundle length mismatch ({len(raw)} != {24 + count * stride})")
+    bundle_crc_calc = zlib.crc32(raw[:-4]) & 0xFFFFFFFF
+    bundle_crc_stored, = struct.unpack_from("<I", raw, len(raw) - 4)
+    if bundle_crc_calc != bundle_crc_stored:
+        raise ValueError(f"bundle CRC32 mismatch ({bundle_crc_calc:#010x} != {bundle_crc_stored:#010x})")
+    if require_v2 and version != 2:
+        raise ValueError(f"camera loader requires v2 24-coefficient bundle (-93), got version={version}")
+
+    entries: list[dict] = []
+    seen_ids: set[str] = set()
+    for i in range(count):
+        off = 20 + i * stride
+        entry = raw[off:off + stride]
+        entry_crc_calc = zlib.crc32(entry[:-4]) & 0xFFFFFFFF
+        entry_crc_stored, = struct.unpack_from("<I", entry, stride - 4)
+        if entry_crc_calc != entry_crc_stored:
+            raise ValueError(f"entry {i} CRC32 mismatch ({entry_crc_calc:#010x} != {entry_crc_stored:#010x})")
+        id_b, name_b, rev, flags, con, hlt, shd, sat, fade, str10, pad110, pad111 = struct.unpack_from(
+            "<32s64sIIbbbbBBBB", entry, 0
+        )
+        look_id = _validate_c_entry_text(id_b, f"entry {i} id")
+        name = _validate_c_entry_text(name_b, f"entry {i} name")
+        if look_id in seen_ids:
+            raise ValueError(f"duplicate look id {look_id!r} at entry {i}")
+        seen_ids.add(look_id)
+        if rev == 0:
+            raise ValueError(f"entry {i} revision must be non-zero")
+        if flags > 3:
+            raise ValueError(f"entry {i} has unsupported reserved flags: {flags:#x}")
+        if version == 2 and not (flags & 2):
+            raise ValueError(f"entry {i} in v2 bundle missing required 24-coef flag bit (flags={flags:#x})")
+        if version == 1 and (flags & 2):
+            raise ValueError(f"entry {i} in v1 bundle must not set 24-coef flag bit")
+        pad130, pad131 = entry[130], entry[131]
+        if pad110 or pad111 or pad130 or pad131:
+            raise ValueError(f"entry {i} has non-zero reserved padding bytes")
+        if not (-9 <= con <= 9 and -9 <= hlt <= 9 and -9 <= shd <= 9 and -9 <= sat <= 9
+                and 0 <= fade <= 9 and 1 <= str10 <= 10):
+            raise ValueError(f"entry {i} slider defaults out of C loader range")
+        mat = list(struct.unpack_from("<9h", entry, 112))
+        if any(m < -4096 or m > 4096 for m in mat):
+            raise ValueError(f"entry {i} matrix element outside [-4096, 4096]")
+        coef8_v1 = list(struct.unpack_from("<8h", entry, 132))
+        gamma96 = list(struct.unpack_from("<96I", entry, 148))
+        for j, g_val in enumerate(gamma96):
+            if g_val > 1023 or (j > 0 and g_val < gamma96[j - 1]):
+                raise ValueError(f"entry {i} gamma96[{j}]={g_val} invalid or non-monotonic")
+        grid_1620 = list(struct.unpack_from("<405I", entry, 532))
+        grid_enabled = bool(flags & 1)
+        for j, w in enumerate(grid_1620):
+            if (w & ~0x007F7F7F) != 0 or ((not grid_enabled) and w != 0):
+                raise ValueError(f"entry {i} grid_1620[{j}]={w:#x} violates reserved-bit or disabled-zero rule")
+        rec = {
+            "schema": "zve10-look/2" if version == 2 else "zve10-look/1",
+            "id": look_id,
+            "name": name,
+            "revision": int(rev),
+            "flags": int(flags),
+            "matrix": mat,
+            "gamma96": gamma96,
+            "grid_enabled": grid_enabled,
+            "grid_1620": grid_1620 if grid_enabled else [],
+            "defaults": {
+                "contrast": int(con), "highlights": int(hlt), "shadows": int(shd),
+                "saturation": int(sat), "fade": int(fade), "strength10": int(str10),
+            },
+        }
+        if version == 2:
+            c24 = list(struct.unpack_from("<24h", entry, 2152))
+            for j in range(8):
+                lo_c, hi_c = (-32640, 32640) if j < 4 else (-32768, 32512)
+                b_val = c24[j]
+                if any(not (lo_c <= ep <= hi_c) for ep in (b_val, b_val + c24[8 + j], b_val + c24[16 + j])):
+                    raise ValueError(f"entry {i} coef24 channel {j} overflows C endpoint bounds")
+            rec["coef24"] = c24
+        else:
+            for j, cv in enumerate(coef8_v1):
+                lo_c, hi_c = (-256, 255) if j < 4 else (0, 255)
+                if not (lo_c <= cv <= hi_c):
+                    raise ValueError(f"entry {i} v1 coef[{j}]={cv} out of bounds")
+            rec["coef"] = coef8_v1
+        entries.append(rec)
+    return entries
 
 
 def forward_recipe(base_rgb: np.ndarray, recipe: dict,
-                   axis: np.ndarray = DEFAULT_GAMMA_AXIS,
                    luma: np.ndarray = DEFAULT_LUMA,
-                   grid_model: str = DEFAULT_GRID_MODEL) -> np.ndarray:
-    """Evaluate a v1 or v2 recipe on pre-style linear RGB at the reference state."""
-    grid = decode_grid_u32(recipe["grid_1620"]) if recipe.get("grid_enabled") else None
-    return forward_four_stage(base_rgb, recipe["matrix"], reference_coef8(recipe), recipe["gamma96"],
-                              grid_405x3=grid, axis=axis, luma=luma, grid_model=grid_model)
+                   grid_model: str = DEFAULT_GRID_MODEL,
+                   *,
+                   w1_q10: int = DAYLIGHT_W1_Q10,
+                   w2_q10: int = 0,
+                   use_g0s1_axis: bool = True,
+                   gamma_slot: str | None = None,
+                   strength10: int = 10,
+                   saturation: int = 0) -> np.ndarray:
+    """Evaluate a v1 or v2 recipe on pre-style linear RGB using exact C-kernel blending & g0s1 resampling."""
+    if not (1 <= int(strength10) <= 10):
+        raise ValueError(f"strength10 must be in 1..10, got {strength10}")
+    if not (-9 <= int(saturation) <= 9):
+        raise ValueError(f"saturation must be in -9..9, got {saturation}")
+    slot = gamma_slot if gamma_slot is not None else ("still_sub1" if use_g0s1_axis else "sub0")
+    if slot not in ("still_sub1", "sub0"):
+        raise ValueError(f"unsupported gamma_slot {slot!r} (expected 'still_sub1' or 'sub0')")
+
+    s10 = int(strength10)
+    sat = int(saturation)
+    blend = (s10 * 52429 + 256) >> 9
+    mat_raw = np.asarray(recipe["matrix"], dtype=np.int32)
+    eye_q10 = np.array([1024, 0, 0, 0, 1024, 0, 0, 0, 1024], dtype=np.int32)
+    mat_blended = (eye_q10 + (((mat_raw - eye_q10) * blend + 512) >> 10)) if s10 < 10 else mat_raw
+    if sat != 0:
+        # Exact C integer saturation mixing from module_fl4.c::build_color
+        weights = (306, 601, 117)
+        gain_m = 1024 + sat * 64
+        mat_eff = np.empty(9, dtype=np.int32)
+        for row in range(3):
+            for col in range(3):
+                acc = 0
+                for k in range(3):
+                    mix = ((1024 - gain_m) * weights[k]) >> 10
+                    if row == k:
+                        mix += gain_m
+                    acc += mix * int(mat_blended[k * 3 + col])
+                mat_eff[row * 3 + col] = (acc + 512) >> 10
+    else:
+        mat_eff = mat_blended
+
+    gamma_sub0 = np.asarray(recipe["gamma96"], dtype=np.int32)
+    if s10 < 10:
+        gamma_sub0 = np.maximum.accumulate(
+            np.clip(STOCK_GAMMA + (((gamma_sub0 - STOCK_GAMMA) * blend + 512) >> 10), 0, 1023)
+        )
+    if slot == "still_sub1":
+        gamma_eval = resample_gamma_g0s1(gamma_sub0)
+        axis_eval = G0S1_GAMMA_AXIS
+    else:
+        gamma_eval = gamma_sub0
+        axis_eval = DEFAULT_GAMMA_AXIS
+
+    coef8_full = effective_coef8(recipe, w1_q10=w1_q10, w2_q10=w2_q10)
+    if s10 < 10 or sat != 0:
+        # Exact C integer blending & saturation gain from stub_fl4.c::submit_chroma / build_color
+        c_base = np.array([0, 0, 0, 0, 128, 128, 128, 128], dtype=np.int32)
+        val = c_base + (((coef8_full - c_base) * blend + 512) >> 10)
+        if sat != 0:
+            gain_c = 1024 + sat * 48
+            val[4:] = (val[4:] * gain_c + 512) >> 10
+        low_c = np.array([-256, -256, -256, -256, 0, 0, 0, 0], dtype=np.int32)
+        coef8 = np.clip(val, low_c, 255)
+    else:
+        coef8 = coef8_full
+
+    grid = None
+    if recipe.get("grid_enabled"):
+        grid = decode_grid_u32(recipe["grid_1620"])
+        if s10 < 10:
+            abs_g = np.abs(grid)
+            scaled = (abs_g * blend + 512) >> 10
+            grid = np.clip(np.where(grid < 0, -scaled, scaled), -64, 63)
+
+    return forward_four_stage(base_rgb, mat_eff, coef8, gamma_eval,
+                              grid_405x3=grid, axis=axis_eval, luma=luma, grid_model=grid_model)

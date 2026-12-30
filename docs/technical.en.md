@@ -83,3 +83,21 @@ The training CLI runs on pure NumPy / SciPy (with a built-in pure-Python 14-bit 
 | Ricoh GR III (7) | Official same-body `.dcp` pairs | `0.22 – 2.35` |
 | Fujifilm Digital Sims (12) | Fujifilm RFCEX 17,343 patches (11 color) | `1.23 – 2.19` |
 | Sony Creative Looks (11) | Official same-body `.dcp` pairs + FX2 donor merge | `0.28 – 2.65` |
+
+---
+
+## `v0.7.0` Hardware Probing & Training Pipeline Overhaul
+
+In `v0.7.0`, the four-stage ISP model and look trainer were recalibrated against 27 matched FW 2.03 ARW/JPG probe pairs (96 color patches + 256-step grayscale ramps) and independent verification:
+
+1. **`still_sub1` Still-Photo Gamma Axis & Kernel `STOCK_GAMMA` Alignment**
+   - Confirmed the still-JPEG hardware axis (`still_sub1`) and added compile-time ARM ELF constant gates (`STOCK_GAMMA` 96/96, `FL_SEG` & `G0S1_SEG` 9/9) plus a kernel undefined-symbol allowlist in `build_release.py` so offline training and on-camera replay match bit-for-bit.
+2. **Pre-Gamma Negative-Matrix Clamp-to-Zero Verification**
+   - Holding incident RAW calibration fixed across 96-patch probe frames, clamping negative matrix outputs before Gamma $\Gamma(\max(x, 0))$ consistently outperformed odd-symmetric continuation at default saturation (MAE `1.05 – 5.48` vs `3.73 – 9.49` 8-bit codes), aligning the forward simulator with measured hardware behavior.
+3. **Dynamic Chroma Fixed-Point Verification Across 54,150 Combinations**
+   - Real-camera `0x7841`/`0x7848` tags at 6500K and 3200K (strength 10 and 5) confirmed fixed-point integer blending toward `(0, 0, 0, 0, 128, 128, 128, 128)`; C and Python integer replay matched across all **54,150 combinations** (95 looks × strength `1..10` × saturation `-9..+9` × 3 WB weights) with zero singular quadrant matrices.
+4. **Four-Quadrant `Carrier3D` Monochrome Solver & Full-Range Achromatic Gating**
+   - Eliminated high-saturation (e.g. `+9`) residual color tint on monochrome recipes via a balanced four-quadrant `Carrier3D` solver gated across all strength `1..10` × saturation `-9..+9` combinations (max residual chroma `0.141` code across 24,880,481 full-saturation test points, zero grayscale monotonicity inversions).
+5. **Input Parser Fixes & Strict Holdout Isolation**
+   - Fixed DNG 1.4 `.dcp` V-channel encoding and non-convex gamut retraction, `XMP` color-managed decoding, dynamic chroma inversion, `S-Log3` matrix, tiled 16-bit TIFF error guards, and `--cube-space flog2-zve10` cinema LUT adaptation.
+   - Separated train/tune/holdout splits (`--blind-holdout`); label-poisoning rebuild tests (normal, inverted, randomized holdout labels) produced byte-identical SHA-256 hashes across all 11 brand packs.

@@ -180,6 +180,14 @@ def main():
     if any(struct.unpack_from("<I", bundle, 20 + slot * stride + 100)[0] not in (2, 3)
            for slot in range(count)):
         parser.error("all filters must include 24 coefficients; mixed bundles are unsupported")
+    training_dir = BASE.parent / "training"
+    if str(training_dir) not in sys.path:
+        sys.path.insert(0, str(training_dir))
+    import pipeline_model as _pm_bundle
+    try:
+        _pm_bundle.unpack_bundle_bytes(bundle, require_v2=True)
+    except ValueError as exc:
+        parser.error(f"bundle failed C-semantic v2 verification: {exc}")
     if version == 2 and not args.reuse_prebuilt_module:
         manifest = json.loads((module_dir / "kmod-manifest.json").read_text(encoding="utf-8"))
         if ("-DZVC_ENABLE_DYNAMIC_CHROMA=1" not in manifest["extra_cflags"] or
@@ -226,6 +234,7 @@ def main():
          HERE / "libzvc_preload.c", HERE / "sd_update.c", HERE / "pack_store.c",
          HERE / "lcd_cal.c", HERE / "lcd_cal_store.c", HERE / "lcd_cal_runtime.c",
          HERE / "menu_touch_loader.c", HERE / "focus_bracket.c", HERE / "osd_hud.c", HERE / "lut_exif.c",
+         HERE / "dual_hud.c",
          BASE / "lut_view/lut_view.c",
          BASE / "lut_view/lcd_ui_loader.c", "-o", preload_so])
 
@@ -360,11 +369,13 @@ def main():
         cfg += f"static const uint8_t touch_gates[] = {{ {tg_bytes} }};\n"
     (out / "boot_cfg.h").write_text(cfg, encoding="utf-8")
 
-    # 1) Build freestanding static ARM zvc_boot.elf
+    # 1) Build freestanding static ARM zvc_boot.elf (0-log in release; /tmp/zvc_boot.log only under --flight-diag)
     boot_elf = out / "zvc_boot.elf"
+    boot_diag = ["-DZVC_FLIGHT_DIAG"] if args.flight_diag else []
     run([arm_tool("gcc"), "-march=armv7-a", "-marm", "-Os", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-nostdlib", "-static", "-Wl,-e,_start",
-         "-Wl,--build-id=none", "-DZVC_BOOT_STORAGE", "-DZVC_SHARED_CRC", "-I", out, HERE / "zvc_boot.c",
+         "-Wl,--build-id=none", "-DZVC_BOOT_STORAGE", "-DZVC_SHARED_CRC", *boot_diag,
+         "-I", out, HERE / "zvc_boot.c",
          HERE / "pack_store.c", "-o", boot_elf])
 
     files["zvc_boot.elf"] = boot_elf.read_bytes()

@@ -20,7 +20,7 @@
   <a href="#-getting-started">Getting started</a> ·
   <a href="docs/install.en.md">Installation</a> ·
   <a href="docs/usage.en.md">Usage guide</a> ·
-  <a href="looks/README.en.md">11 preset bundles</a> ·
+  <a href="looks/README.en.md">14 preset bundles</a> ·
   <a href="docs/changelog.en.md">Changelog</a> ·
   <a href="docs/recovery.en.md">Recovery</a>
 </p>
@@ -32,8 +32,8 @@
 
 - **🎛️ Native 7th menu tab · Multi-language UI**: Integrates directly into Sony's main menu with automatic English / Simplified Chinese / Traditional Chinese UI.
 - **🎨 4-Pipeline hardware LUTs · EXIF & playback badge**: WYSIWYG live view and SOOC JPEGs across 18 looks, 7 sliders, and dynamic short-code icons; optional photo EXIF tags and Histogram playback badge.
-- **📦 11 preset brand bundles · SD hot-swap**: Pre-installs 11 packs (112 film & digital looks), plus SD `ZVC/` import (up to 18 internal packs).
-- **🖥️ 6-level LCD calibration**: Display-only color calibration (never alters photos or video) with 4 presets, 6 independent brightness profiles, and live preview.
+- **📦 11 default brand packs + 3 optional add-on packs · SD hot-swap**: Pre-installs 11 core brand packs by default; during install you can opt in to 3 add-on packs (2 spectral darkroom print packs + 1 official Fujifilm GFX Eterna 55 cinema LUT pack, 14 packs / 137 unique looks total), plus SD `ZVC/` import (up to 18 internal packs).
+- **🖥️ 6-level LCD calibration & Dual HUD (Level + Histogram)**: Display-only color calibration (6 independent brightness profiles, live preview), plus native simultaneous **Level + Histogram** overlay in Stills and Movie/S&Q with dial-hint avoidance.
 - **👆 Menu, Fn & playback touch**: Touch navigation across main-menu tabs 1–7, paging, popups, Fn 12-tile grid, and single-finger playback swipe.
 - **🎞️ 24MP Double Exposure**: Live-view ghost framing across all 4 aspect ratios (`3:2`, `16:9`, `4:3`, `1:1`), 7 blend modes, optional continuous mode, and full-res SOOC JPEG output.
 - **🎯 Focus Bracketing**: `A->B Range (Step)`, `A->B Range (Shots)`, and `Standard (to Inf)` with live-view two-point picking, auto-return to `A`, and one-press shutter execution.
@@ -49,7 +49,7 @@
 | `libzvc_preload.so` | Resident base: starts the loader, hosts LUT/SD/LCD calibration, EXIF writer & playback badge, Focus Bracketing engine, synchronous OSD HUD, and module loaders |
 | `zvc_boot.elf` | Startup loader: verifies payload integrity, then loads the imaging module, custom menu, and dormant gates in RAM |
 | `zvc_fl4.ko` | Imaging module: applies the active look's parameters to live view and still JPEGs, and hosts the multi-aspect 24MP hardware double-exposure engine |
-| `style_menu.bin` | Menu module: adds the seventh main-menu tab (`Custom LUT` + `Display & Touch` + `Double Exposure` + `Focus Bracket` + `Zoom Lever`) |
+| `style_menu.bin` | Menu module: adds the seventh main-menu tab (`Custom LUT` + `Display & Touch` + `Double Exposure` + `Focus Bracket` + `Extra Tools`) |
 | `lut_view.bin` | Adjustment UI: provides the look selector, live preview, and seven per-look sliders |
 | `zvc_lcd_ui.bin` | LCD UI module: View 32 2-page 8-axis calibration renderer and live backlight preview |
 | `zvc_lcd_icons.bin` | Icon module: 6-level View 32 calibration icons + 1:1 stock-sized dynamic Custom LUT short-code icons (including `OFF`) |
@@ -60,11 +60,11 @@
 
 ## 🆕 Recent updates
 
-- **`v0.6.5`**: Fixed the Double Exposure and Focus Bracketing top-left OSD HUD occasionally staying hidden after certain menu transitions due to a sticky native status bit (`getSettingMenuExistenceForCommonShootingSetting`, Bit 6); upgraded **Focus Bracketing to the V2 paced linear-gain controller** (`18 ms` linear pacing, `60 ms` true settle polling, `80,000 uD/step` gain ceiling, and monotonic anti-oscillation) to eliminate close-range overshoot/pullback and post-shutter drift.
-- **`v0.6.4`**: Fixed wrapping right from Tab 7 Page 5 (`Zoom Lever`) back to Tab 1 Page 1 skipping Sony's native page-item refresh and showing unqueried defaults/grey-outs.
-- **`v0.6.3`**: Fixed touch tab/page-dot jumps skipping Sony's native page-item refresh and showing unqueried default values/grey-outs.
+- **`v0.7.0`**: Added native **Level + Histogram Dual HUD** (Tab 7 Page 5 `Extra Tools` Row 3, covering Stills and Movie/S&Q with dial-hint avoidance, [#22](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/22)) and read-only **Plugin Version** display ([#17](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/17)); overhauled the 4-pipeline hardware model and trainer (`still_sub1` Gamma axis & kernel `STOCK_GAMMA` alignment, DNG 1.4 gamut retraction, XMP color management, full-range `1..10` × `-9..+9` monochrome chroma gating) and retrained all **11 brand bundles**; added **2 Spectral Darkroom bundles (32 looks, `spektrafilm` `CC BY-SA 4.0`)** and **1 official Fujifilm GFX Eterna 55 cinema LUT add-on bundle (10 looks)**; fixed the **1080p 120fps 60 Hz horizontal scanline** when LUT is active, **Double Exposure Shot 1 ghost truncation & re-entry stalls** ([#23](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/23)), and same-slot-count bundle content digests, CJK digest commands, legacy pack migration & 18-pack cap, Focus Bracketing/Double Exposure mutual exclusion, and 32-slot lock-free EXIF queuing ([#24](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/24), [#25](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/25)).
+- **`v0.6.6`**: Added Double Exposure preference persistence (Blend Mode and Continuous Shooting); fixed Focus Bracketing `A->B` picker Bit 6 mask and upgraded `fb.cfg` / `exif.cfg` to power-loss-safe atomic writes.
+- **`v0.6.5`**: Fixed the Double Exposure and Focus Bracketing top-left OSD HUD occasionally staying hidden after certain menu transitions due to a sticky native status bit (Bit 6); upgraded **Focus Bracketing to the V2 paced linear-gain controller** to eliminate close-range overshoot/pullback and post-shutter drift.
 
-> Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments). See the **[full changelog (v0.2.0 – v0.6.5)](docs/changelog.en.md)**.
+> Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments). See the **[full changelog (v0.2.0 – v0.7.0)](docs/changelog.en.md)**.
 
 ## 🚀 Getting started
 
@@ -88,10 +88,10 @@ The installer scripts handle verification and backups automatically; users unfam
 | [In-Camera Usage Guide & Notes](docs/usage.en.md) | Detailed controls, mode prerequisites, touch scope, coexistence, and color expectations |
 | [Installation guide](docs/install.en.md) | Step-by-step backup, installation, and cold-boot verification for 2.02 / 2.03 |
 | [SD card hot import and bundle packing](docs/sd-update.en.md) | Hot-swap bundles from an SD card and pack your own `.zvelook` recipes |
-| [Preset look bundles](looks/README.en.md) | Look lists, standalone downloads, and fit sources for all 11 preset bundles |
+| [Preset look bundles](looks/README.en.md) | Look lists, standalone downloads, and fit sources for all 14 preset bundles |
 | [Warm Boot Image (WBI) guide](docs/wbi.en.md) | Standalone WBI check & invalidation if the 7th tab does not appear after reboot |
 | [Disable, uninstall, and recover](docs/recovery.en.md) | Disable while keeping user data, remove preload, and `boot.guard` behavior |
-| [Full changelog](docs/changelog.en.md) | Complete release history from `v0.2.0` to `v0.6.5` |
+| [Full changelog](docs/changelog.en.md) | Complete release history from `v0.2.0` to `v0.7.0` |
 
 ### For color-science enthusiasts and developers
 
@@ -130,6 +130,7 @@ Each project above is independently maintained by its respective author.
 | Desktop imaging & matrices | [Jannchie/llr](https://github.com/Jannchie/llr) | A7 IV desktop imaging and hue-sector matrices |
 | Gen-3 menu & ecosystem | [PCIEARIA/A6400-Extra-Menu](https://github.com/PCIEARIA/A6400-Extra-Menu) | A6400 (BIONZ X) native seventh main-menu tab extension and UI injection reference |
 | Native menu & Fn touch | Prism (`MTF2`, license in [PRISM-LICENSE.txt](src/menu_touch/PRISM-LICENSE.txt)) | Early ZV-E10 native menu & Fn touch prototype reference; reworked here into a boot-preloaded module adding Tab 7, custom popups, playback swipe, and zoom-lever remapping, and fixing native subpage reboots ([#16](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/16)), popup confirmation mismatch, and unrefreshed live values/grey-outs on tab/page jumps |
-| Community testing & feedback | [@hlpers9183-bit](https://github.com/hlpers9183-bit) | Hardware calibration of the 5×9×9 `Cb/Cr` nonlinear companding response used for look retraining ([#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)), Auto HDR reboot report ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)), and non-`3:2` Double Exposure live-view ghost report ([#20](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/20)) |
+| Spectral film & print model | [andreavolpato/spektrafilm](https://github.com/andreavolpato/spektrafilm) (Andrea Volpato, [CC BY-SA 4.0](looks/bundles/SPEKTRAFILM_LICENSE.txt)) | Physical film emulsion, darkroom print paper, and reversal slide spectral simulation source for the 2 Spectral Darkroom bundles (packs 12 & 13) |
+| Community testing & feedback | [@hlpers9183-bit](https://github.com/hlpers9183-bit) | Hardware calibration of the 5×9×9 `Cb/Cr` nonlinear companding response used for look retraining ([#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)), Auto HDR reboot report ([#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)), non-`3:2` Double Exposure live-view ghost report ([#20](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/20)), and comprehensive offline repro reports covering legacy pack upgrades, Double Exposure, Focus Bracketing, and the LUT training pipeline ([#24](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/24), [#25](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/25)) |
 
 See [LICENSE](LICENSE) and [third-party notices](licenses/). Fitting target sources are listed in the [default bundle catalog](looks/README.en.md).

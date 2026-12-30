@@ -42,6 +42,37 @@ class Cube:
             out += w[:, None] * self.data[at[:, 0], at[:, 1], at[:, 2]]
         return out
 
+    def sample_tetrahedral(self, rgb):
+        """Cinema-grade 4-vertex tetrahedral interpolation matching standard 3D LUT engines."""
+        rgb = np.atleast_2d(np.asarray(rgb, dtype=np.float64))
+        if not np.isfinite(rgb).all():
+            raise ValueError('non-finite sample request')
+        clipped = np.clip(rgb, self.domain_min, self.domain_max)
+        pos = (clipped - self.domain_min) / (self.domain_max - self.domain_min) * (self.size - 1)
+        lo = np.minimum(pos.astype(np.int32), self.size - 2)
+        frac = pos - lo
+        x, y, z = frac[:, 0], frac[:, 1], frac[:, 2]
+        x_ge_y = x >= y
+        x_le_y = x <= y
+        largest = np.where(x_ge_y, np.where(x >= z, 0, 2), np.where(y >= z, 1, 2))
+        smallest = np.where(x_le_y, np.where(x <= z, 0, 2), np.where(y <= z, 1, 2))
+        a = np.maximum(np.maximum(x, y), z)
+        c = np.minimum(np.minimum(x, y), z)
+        b = np.maximum(np.minimum(x, y), np.minimum(np.maximum(x, y), z))
+        s = self.size
+        flat = self.data.reshape(-1, 3)
+        sx, sy, sz = s * s, s, 1
+        base = lo[:, 0] * sx + lo[:, 1] * sy + lo[:, 2]
+        top = base + sx + sy + sz
+        m1 = base + np.where(largest == 0, sx, np.where(largest == 1, sy, sz))
+        m2 = top - np.where(smallest == 0, sx, np.where(smallest == 1, sy, sz))
+        return (
+            (1.0 - a)[:, None] * flat[base]
+            + (a - b)[:, None] * flat[m1]
+            + (b - c)[:, None] * flat[m2]
+            + c[:, None] * flat[top]
+        )
+
 
 def parse_cube(path):
     title = ''

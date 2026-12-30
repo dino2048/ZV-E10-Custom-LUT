@@ -32,7 +32,8 @@
 #define EXIF_VIEW_CS_PB_RESUME   0x0081f901u /* Thumb */
 
 #define EXIF_PATH_MAX            96u
-#define EXIF_WRITE_SLOTS         4u
+#define EXIF_WRITE_SLOTS         32u
+#define EXIF_STEM_SLOTS          8u
 
 typedef int (*fn_fsys_open_t)(const char *path, int *out_fh, int mode);
 typedef int (*fn_fsys_read_t)(int fh, void *buf, uint32_t size);
@@ -43,24 +44,38 @@ typedef int (*fn_fsys_close_t)(int fh);
 typedef struct {
     char path[EXIF_PATH_MAX];
     char tag[56];
+    int  fh;
+    uint32_t enq_tick;
+    uint32_t retries;
+    volatile uint32_t closed;
     volatile uint32_t ready;
 } ExifWriteJob;
+
+typedef struct {
+    char stem[EXIF_PATH_MAX];
+    uint8_t mask;
+    uint32_t age;
+} ExifStemEntry;
 
 static uint32_t g_exif_lo;
 static uint32_t g_exif_vb;
 static volatile uint32_t g_exif_inited;
+static volatile uint32_t g_exif_hook_ok;
 static volatile uint32_t g_exif_cfg_loaded;
 static volatile uint32_t g_exif_enabled = 1u;
 static volatile uint32_t g_pb_hist_active;
 static volatile uint32_t g_pb_seq;
 static volatile uint32_t g_pb_sync_seq;
 static volatile uint32_t g_photo_write_seq;
+static volatile uint32_t g_exif_drop_cnt;
+static volatile uint32_t g_exif_worker_tick;
 static volatile uint32_t g_pb_lock;
 static volatile uint32_t g_hdr_lock;
 static char g_pb_path[EXIF_PATH_MAX];
 static char g_pb_cached_tag[40];
 
-static fn_fsys_open_t g_real_fsys_open;
+static fn_fsys_open_t  g_real_fsys_open;
+static fn_fsys_close_t g_real_fsys_close;
 static ExifWriteJob g_jobs[EXIF_WRITE_SLOTS];
 static volatile uint32_t g_job_head;
 static uint8_t g_exif_hdr_buf[65536]; /* Single worker-only header buffer in BSS */
@@ -287,9 +302,74 @@ static int exif_build_current_lut_tag(char out[56])
 static uint32_t g_exif_enq_log;
 static uint32_t g_exif_pb_log;
 #endif
-static volatile uint32_t g_stem_lock;
-static char g_last_write_stem[EXIF_PATH_MAX];
-static int  g_last_write_is_arw;
+static volatile unsigned char g_stem_lock;
+static ExifStemEntry g_stem_table[EXIF_STEM_SLOTS];
+static uint32_t g_stem_age_seq;
+
+/* Deduplicate RAW+JPEG pairs across up to EXIF_STEM_SLOTS interleaved stems (e.g. A.ARW, B.ARW, A.JPG, B.JPG)
+ * under an atomic spinlock so g_photo_write_seq increments strictly once per physical shutter shot. */
+static int exif_register_shot_stem(const char *path, int is_arw)
+{
+    uint32_t plen = 0u;
+    while (path[plen] && plen < EXIF_PATH_MAX - 1u) plen++;
+    uint32_t slen = (plen > 4u) ? (plen - 4u) : plen;
+    uint8_t ext_bit = is_arw ? 2u : 1u;
+    int is_pair_second = 0;
+
+    while (__atomic_test_and_set(&g_stem_lock, __ATOMIC_ACQUIRE)) {}
+    for (uint32_t s = 0u; s < EXIF_STEM_SLOTS; s++) {
+        if (g_stem_table[s].mask != 0u && (g_stem_table[s].mask & ext_bit) == 0u) {
+            uint32_t k = 0u;
+            while (k < slen && g_stem_table[s].stem[k] == exif_upper(path[k])) k++;
+            if (k == slen && g_stem_table[s].stem[k] == '\0') {
+                g_stem_table[s].stem[0] = '\0';
+                g_stem_table[s].mask = 0u;
+                g_stem_table[s].age = 0u;
+                is_pair_second = 1;
+                break;
+            }
+        }
+    }
+    if (!is_pair_second) {
+        uint32_t target = 0u;
+        uint32_t oldest = 0xffffffffu;
+        for (uint32_t s = 0u; s < EXIF_STEM_SLOTS; s++) {
+            if (g_stem_table[s].mask == 0u) {
+                target = s;
+                break;
+            }
+            if (g_stem_table[s].age < oldest) {
+                oldest = g_stem_table[s].age;
+                target = s;
+            }
+        }
+        for (uint32_t k = 0u; k < slen; k++)
+            g_stem_table[target].stem[k] = exif_upper(path[k]);
+        g_stem_table[target].stem[slen] = '\0';
+        g_stem_table[target].mask = ext_bit;
+        g_stem_table[target].age = ++g_stem_age_seq;
+    }
+    __atomic_clear(&g_stem_lock, __ATOMIC_RELEASE);
+    return is_pair_second;
+}
+
+static int lut_exif_fsys_close(int fh)
+{
+    fn_fsys_close_t real_close = g_real_fsys_close;
+    if (!real_close) {
+        real_close = (fn_fsys_close_t)exif_plt(g_exif_lo, EXIF_LIBOBJ_FSYS_CLOSE);
+    }
+    int rc = real_close(fh);
+    if (fh >= 0) {
+        for (uint32_t s = 0u; s < EXIF_WRITE_SLOTS; s++) {
+            if (__atomic_load_n(&g_jobs[s].ready, __ATOMIC_ACQUIRE) == 1u &&
+                g_jobs[s].fh == fh) {
+                __atomic_store_n(&g_jobs[s].closed, 1u, __ATOMIC_RELEASE);
+            }
+        }
+    }
+    return rc;
+}
 
 /* ---- Fsys_Open GOT Hook (zero-blocking!) ---- */
 static int lut_exif_fsys_open(const char *path, int *out_fh, int mode)
@@ -301,29 +381,7 @@ static int lut_exif_fsys_open(const char *path, int *out_fh, int mode)
         int is_arw = 0;
         if (exif_is_dcim_photo(path, &is_arw)) {
             if (mode & 2) {
-                /* Deduplicate RAW+JPEG pairs (same stem, opposite .ARW/.JPG ext) so
-                 * g_photo_write_seq increments strictly once per physical shutter shot. */
-                uint32_t plen = 0u;
-                while (path[plen] && plen < EXIF_PATH_MAX - 1u) plen++;
-                uint32_t slen = (plen > 4u) ? (plen - 4u) : plen;
-                int is_pair_second = 0;
-                if (__sync_lock_test_and_set(&g_stem_lock, 1u) == 0u) {
-                    if (g_last_write_stem[0] && is_arw != g_last_write_is_arw) {
-                        uint32_t k = 0u;
-                        while (k < slen && g_last_write_stem[k] == exif_upper(path[k])) k++;
-                        if (k == slen && g_last_write_stem[k] == '\0') {
-                            is_pair_second = 1;
-                            g_last_write_stem[0] = '\0';
-                        }
-                    }
-                    if (!is_pair_second) {
-                        for (uint32_t k = 0u; k < slen; k++) g_last_write_stem[k] = exif_upper(path[k]);
-                        g_last_write_stem[slen] = '\0';
-                        g_last_write_is_arw = is_arw;
-                    }
-                    __sync_lock_release(&g_stem_lock);
-                }
-                if (!is_pair_second) {
+                if (!exif_register_shot_stem(path, is_arw)) {
                     __atomic_fetch_add(&g_photo_write_seq, 1u, __ATOMIC_RELEASE);
                 }
                 /* Photo opened for writing -> enqueue in-place EXIF UserComment tag */
@@ -337,13 +395,33 @@ static int lut_exif_fsys_open(const char *path, int *out_fh, int mode)
                     }
 #endif
                     if (has_tag) {
-                        uint32_t slot = __atomic_fetch_add(&g_job_head, 1u, __ATOMIC_RELAXED) % EXIF_WRITE_SLOTS;
-                        if (__atomic_load_n(&g_jobs[slot].ready, __ATOMIC_ACQUIRE) == 0u) {
-                            uint32_t i = 0u;
-                            while (path[i] && i < EXIF_PATH_MAX - 1u) { g_jobs[slot].path[i] = path[i]; i++; }
-                            g_jobs[slot].path[i] = '\0';
-                            for (uint32_t j = 0; j < 56u; j++) g_jobs[slot].tag[j] = tag[j];
-                            __atomic_store_n(&g_jobs[slot].ready, 1u, __ATOMIC_RELEASE);
+                        uint32_t start = __atomic_load_n(&g_job_head, __ATOMIC_RELAXED);
+                        int enqueued = 0;
+                        int opened_fh = out_fh ? *out_fh : -1;
+                        uint32_t now_tick = __atomic_load_n(&g_exif_worker_tick, __ATOMIC_RELAXED);
+                        for (uint32_t k = 0u; k < EXIF_WRITE_SLOTS; k++) {
+                            uint32_t slot = (start + k) % EXIF_WRITE_SLOTS;
+                            uint32_t expected = 0u;
+                            if (__atomic_compare_exchange_n(&g_jobs[slot].ready, &expected, 2u, 0,
+                                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                                __atomic_store_n(&g_job_head, slot + 1u, __ATOMIC_RELAXED);
+                                uint32_t i = 0u;
+                                while (path[i] && i < EXIF_PATH_MAX - 1u) { g_jobs[slot].path[i] = path[i]; i++; }
+                                g_jobs[slot].path[i] = '\0';
+                                for (uint32_t j = 0; j < 56u; j++) g_jobs[slot].tag[j] = tag[j];
+                                g_jobs[slot].fh = opened_fh;
+                                g_jobs[slot].enq_tick = now_tick;
+                                g_jobs[slot].retries = 0u;
+                                __atomic_store_n(&g_jobs[slot].closed, 0u, __ATOMIC_RELAXED);
+                                __atomic_store_n(&g_jobs[slot].ready, 1u, __ATOMIC_RELEASE);
+                                enqueued = 1;
+                                break;
+                            }
+                        }
+                        if (!enqueued) {
+                            __atomic_fetch_add(&g_exif_drop_cnt, 1u, __ATOMIC_RELAXED);
+                            exif_diag_log("exif_q_full", EXIF_WRITE_SLOTS,
+                                          __atomic_load_n(&g_exif_drop_cnt, __ATOMIC_RELAXED), 0);
                         }
                     }
                 }
@@ -487,6 +565,7 @@ static int exif_hook_got_fsys_open(uint32_t elf_base, int do_patch)
     if (strtab < elf_base) strtab += elf_base;
 
     uint32_t nrel = pltrelsz / 8u;
+    int found_open = 0;
     for (uint32_t i = 0; i < nrel; i++) {
         const uint32_t *rel = (const uint32_t *)(uintptr_t)(jmprel + i * 8u);
         uint32_t r_off = rel[0];
@@ -510,10 +589,22 @@ static int exif_hook_got_fsys_open(uint32_t elf_base, int do_patch)
                 exif_diag_log("exif_got_ok", elf_base, (uint32_t)(uintptr_t)got,
                               (int32_t)(uint32_t)(uintptr_t)g_real_fsys_open);
             }
-            return 0;
+            found_open = 1;
+        } else if (exif_str_eq(name, "Fsys_Close")) {
+            volatile uint32_t *got = (volatile uint32_t *)(uintptr_t)(elf_base + r_off);
+            uint32_t orig = *got;
+            int is_real = (orig != 0u) &&
+                          (orig != (uint32_t)(uintptr_t)&lut_exif_fsys_close) &&
+                          (orig < elf_base || orig >= elf_base + img_end);
+            if (!g_real_fsys_close && is_real) {
+                g_real_fsys_close = (fn_fsys_close_t)(uintptr_t)orig;
+            }
+            if (do_patch && g_real_fsys_close) {
+                *got = (uint32_t)(uintptr_t)&lut_exif_fsys_close;
+            }
         }
     }
-    return -5;
+    return found_open ? 0 : -5;
 }
 
 static uint32_t exif_find_so_base(const char *needle)
@@ -633,17 +724,18 @@ static uint32_t exif_find_user_comment(const uint8_t *buf, uint32_t len, int is_
     return 0u;
 }
 
-static void exif_process_write_job(const ExifWriteJob *job)
+/* Returns 1 when terminal (written or permanent skip), 0 when transient (file still flushing -> retry). */
+static int exif_process_write_job(const ExifWriteJob *job)
 {
     int is_arw = 0;
-    if (!exif_is_dcim_photo(job->path, &is_arw) || !g_real_fsys_open) return;
+    if (!exif_is_dcim_photo(job->path, &is_arw) || !g_real_fsys_open) return 1;
 
     fn_fsys_read_t  f_read  = (void *)exif_plt(g_exif_lo, EXIF_LIBOBJ_FSYS_READ);
     fn_fsys_write_t f_write = (void *)exif_plt(g_exif_lo, EXIF_LIBOBJ_FSYS_WRITE);
     fn_fsys_seek_t  f_seek  = (void *)exif_plt(g_exif_lo, EXIF_LIBOBJ_FSYS_SEEK);
-    fn_fsys_close_t f_close = (void *)exif_plt(g_exif_lo, EXIF_LIBOBJ_FSYS_CLOSE);
+    fn_fsys_close_t f_close = g_real_fsys_close ? g_real_fsys_close : (void *)exif_plt(g_exif_lo, EXIF_LIBOBJ_FSYS_CLOSE);
 
-    if (__sync_lock_test_and_set(&g_hdr_lock, 1u) != 0u) return;
+    if (__sync_lock_test_and_set(&g_hdr_lock, 1u) != 0u) return 0;
 
     /* Step 1: Open RO (mode=0, verified on ZV-E10) to locate & verify all-zero UserComment */
     int fh = -1;
@@ -651,7 +743,7 @@ static void exif_process_write_job(const ExifWriteJob *job)
     if (orc != 0 || fh < 0) {
         __sync_lock_release(&g_hdr_lock);
         exif_diag_log("exif_ro_fail", (uint32_t)is_arw, (uint32_t)fh, orc);
-        return;
+        return 0;
     }
 
     int rd = f_read(fh, g_exif_hdr_buf, sizeof(g_exif_hdr_buf));
@@ -659,21 +751,21 @@ static void exif_process_write_job(const ExifWriteJob *job)
     if (rd <= 256) {
         __sync_lock_release(&g_hdr_lock);
         exif_diag_log("exif_rd_short", (uint32_t)is_arw, 0u, rd);
-        return;
+        return 0;
     }
 
     uint32_t uoff = exif_find_user_comment(g_exif_hdr_buf, (uint32_t)rd, is_arw);
     if (!uoff) {
         __sync_lock_release(&g_hdr_lock);
         exif_diag_log("exif_no_tag", (uint32_t)rd, (uint32_t)is_arw, 0);
-        return;
+        return 0;
     }
     for (uint32_t k = 0; k < 64u; k++) {
         if (g_exif_hdr_buf[uoff + k] != 0u) {
             uint32_t b0 = (uint32_t)g_exif_hdr_buf[uoff];
             __sync_lock_release(&g_hdr_lock);
             exif_diag_log("exif_nonzero", uoff, b0, 0);
-            return;
+            return 1;
         }
     }
     __sync_lock_release(&g_hdr_lock);
@@ -695,18 +787,21 @@ static void exif_process_write_job(const ExifWriteJob *job)
     }
     if (orc != 0 || fh < 0) {
         exif_diag_log("exif_wo_fail", uoff, (uint32_t)is_arw, orc);
-        return;
+        return 0;
     }
 
     int64_t pos = 0;
     int src = f_seek(fh, (int64_t)uoff, 0 /* SEEK_SET */, &pos);
+    int done = 0;
     if (src == 0) {
         int wr = f_write(fh, payload, 64u);
+        done = (wr == 64) ? 1 : 0;
         exif_diag_log("exif_wrote", uoff, (uint32_t)is_arw, wr);
     } else {
         exif_diag_log("exif_seek_fail", uoff, (uint32_t)is_arw, src);
     }
     f_close(fh);
+    return done;
 }
 
 static int exif_read_pb_lut_tag(const char *path, char out[40])
@@ -715,7 +810,7 @@ static int exif_read_pb_lut_tag(const char *path, char out[40])
     if (!exif_is_dcim_photo(path, &is_arw) || !g_real_fsys_open) return 0;
 
     fn_fsys_read_t  f_read  = (void *)exif_plt(g_exif_lo, EXIF_LIBOBJ_FSYS_READ);
-    fn_fsys_close_t f_close = (void *)exif_plt(g_exif_lo, EXIF_LIBOBJ_FSYS_CLOSE);
+    fn_fsys_close_t f_close = g_real_fsys_close ? g_real_fsys_close : (void *)exif_plt(g_exif_lo, EXIF_LIBOBJ_FSYS_CLOSE);
 
     int fh = -1;
     if (g_real_fsys_open(path, &fh, 0 /* RO */) != 0 || fh < 0) return 0;
@@ -809,12 +904,21 @@ static void *exif_worker(void *arg)
     cached_pb_tag[0] = '\0';
 
     for (;;) {
-        /* 1. Drain any pending post-capture EXIF write jobs */
+        uint32_t tick = __atomic_add_fetch(&g_exif_worker_tick, 1u, __ATOMIC_RELAXED);
+        int pending = 0;
+        /* 1. Drain ready post-capture EXIF jobs without per-job 400ms serial sleeps:
+         *    process immediately once Fsys_Close fired or after a 100ms settle window,
+         *    retrying transiently-flushing files across ticks (>50 files/sec throughput). */
         for (uint32_t i = 0; i < EXIF_WRITE_SLOTS; i++) {
-            if (__atomic_load_n(&g_jobs[i].ready, __ATOMIC_ACQUIRE)) {
-                uslp(400000u); /* Let Sony finish flushing & closing the file */
-                exif_process_write_job(&g_jobs[i]);
-                __atomic_store_n(&g_jobs[i].ready, 0u, __ATOMIC_RELEASE);
+            if (__atomic_load_n(&g_jobs[i].ready, __ATOMIC_ACQUIRE) == 1u) {
+                pending = 1;
+                int is_closed = (__atomic_load_n(&g_jobs[i].closed, __ATOMIC_ACQUIRE) != 0u);
+                uint32_t age = tick - g_jobs[i].enq_tick;
+                if (is_closed || age >= 4u) {
+                    if (exif_process_write_job(&g_jobs[i]) || ++g_jobs[i].retries >= 24u) {
+                        __atomic_store_n(&g_jobs[i].ready, 0u, __ATOMIC_RELEASE);
+                    }
+                }
             }
         }
 
@@ -851,7 +955,7 @@ static void *exif_worker(void *arg)
         }
         (void)last_pb_seq;
         (void)cached_pb_tag;
-        uslp(100000u);
+        uslp(pending ? 25000u : 80000u);
     }
     return (void *)0;
 }
@@ -893,6 +997,16 @@ uint32_t zvc_lut_exif_photo_seq(void)
     return __atomic_load_n(&g_photo_write_seq, __ATOMIC_ACQUIRE);
 }
 
+int zvc_lut_exif_hook_ready(void)
+{
+    return __atomic_load_n(&g_exif_hook_ok, __ATOMIC_ACQUIRE) != 0u;
+}
+
+uint32_t zvc_lut_exif_drop_count(void)
+{
+    return __atomic_load_n(&g_exif_drop_cnt, __ATOMIC_ACQUIRE);
+}
+
 void zvc_lut_exif_init(uint32_t libobj_base, uint32_t view_base)
 {
     if (!libobj_base || !view_base) return;
@@ -917,6 +1031,7 @@ void zvc_lut_exif_init(uint32_t libobj_base, uint32_t view_base)
     }
     if (mpr_base) exif_hook_got_fsys_open(mpr_base, 1);
     exif_hook_got_fsys_open(libobj_base, 1);
+    __atomic_store_n(&g_exif_hook_ok, 1u, __ATOMIC_RELEASE);
     exif_hook_cs_pb(view_base);
 
     uint32_t tid = 0u;

@@ -62,6 +62,9 @@ class MemoryCamera:
                 if k.startswith(f"{DEVICE_DIR}/backup-"):
                     if Path(k).name in ("style_menu.bin", "lut_view.bin"):
                         self.files.pop(k, None)
+        if cmd.startswith(f"ls -1 {DEVICE_DIR}/packs"):
+            prefix = f"{DEVICE_DIR}/packs/"
+            return "\n".join(sorted(k[len(prefix):] for k in self.files if k.startswith(prefix)))
         return "yes" if cmd.startswith("if [ -x ") else ""
 
     def digest(self, path):
@@ -432,6 +435,41 @@ class FastUploadTest(unittest.TestCase):
             (bad_dir / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "generation"):
                 read_diagnostic_payloads(ROOT / "prebuilt", bad_dir)
+
+    def test_issue24_legacy_migration_18pack_cap_and_cjk_digest_len(self):
+        from install import seed_preset_packs, stored_pack
+        # 1. CJK filename command length must stay <= 200 ASCII chars (#24-3)
+        cam_real = Camera(None)
+        seen_cmds = []
+        def _fake_shell(cmd):
+            self.assertTrue(cmd.isascii() and len(cmd) <= 200, f"cmd len {len(cmd)} > 200: {cmd}")
+            seen_cmds.append(cmd)
+            return "-"
+        cam_real.shell = _fake_shell
+        p_cjk, chk_cjk = stored_pack(cam_real, "夜景胶片.bin")
+        self.assertIsNotNone(p_cjk)
+        self.assertIsNone(chk_cjk)
+        self.assertTrue(seen_cmds and len(seen_cmds[0]) <= 200)
+
+        # 2. Legacy v0.3 active 24-coef bundle migrated into empty packs/ BEFORE seeding presets (#24-1)
+        cam1 = MemoryCamera()
+        legacy_data = cam1.bundled[BUNDLE]
+        body = legacy_data[:12] + struct.pack("<I", 1) + legacy_data[16:20 + 2204]
+        legacy_single = body + struct.pack("<I", zlib.crc32(body))
+        cam1.files[f"{DEVICE_DIR}/{BUNDLE}"] = legacy_single
+        cam1.files[f"{DEVICE_DIR}/last-sd-lut"] = b"my-old-v03.bin"
+        seed_preset_packs(cam1, ROOT / "looks" / "bundles")
+        self.assertEqual(cam1.files.get(f"{DEVICE_DIR}/packs/my-old-v03.bin"), legacy_single)
+
+        # 3. Existing 8 user packs + 11 presets capped at 18 total so no user pack disappears (#24-2)
+        cam2 = MemoryCamera()
+        for i in range(1, 9):
+            cam2.files[f"{DEVICE_DIR}/packs/User{i}.bin"] = legacy_single
+        seed_preset_packs(cam2, ROOT / "looks" / "bundles")
+        stored_names = [k for k in cam2.files if k.startswith(f"{DEVICE_DIR}/packs/") and k.endswith(".bin")]
+        self.assertLessEqual(len(stored_names), 18)
+        for i in range(1, 9):
+            self.assertIn(f"{DEVICE_DIR}/packs/User{i}.bin", cam2.files)
 
 
 if __name__ == "__main__":

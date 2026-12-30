@@ -20,7 +20,7 @@
   <a href="#-快速开始">快速开始</a> ·
   <a href="docs/install.md">安装指南</a> ·
   <a href="docs/usage.md">使用指南与须知</a> ·
-  <a href="looks/README.md">11 套预置滤镜包</a> ·
+  <a href="looks/README.md">14 套预置滤镜包</a> ·
   <a href="docs/changelog.md">更新日志</a> ·
   <a href="docs/recovery.md">停用与恢复</a>
 </p>
@@ -32,8 +32,8 @@
 
 - **🎛️ 原厂第 7 标签 · 多语言适配**：直接融入索尼主菜单，支持简中 / 繁中 / 英文实时切换。
 - **🎨 硬件四管道 LUT · EXIF 与回放徽章**：取景与 JPEG 直出所见即所得，支持 18 款滤镜、7 项微调与动态短码图标；可选写入 EXIF 并在回放直方图页显示滤镜短码。
-- **📦 11 套品牌预置包 · SD 卡热切换**：开箱内置 11 套共 112 款经典风格，支持从 SD 卡 `ZVC/` 导入扩展（机内最多存 18 包）。
-- **🖥️ 6 档独立屏幕校色**：仅作用于机背 LCD（不影响照片与视频），内置 4 套预设，支持 6 档亮度独立记忆与实时预览。
+- **📦 11 套默认品牌包 + 3 套可选扩展包 · SD 卡热切换**：默认预装 11 套经典品牌包（留足用户自建空间），安装时可自选加装 3 套扩展包（2 套光谱暗房相纸 + 1 套富士官方 GFX Eterna 55 补充包，共 14 套 / 137 款独立风格），支持从 SD 卡 `ZVC/` 随时热导入（机内最多存 18 包）。
+- **🖥️ 6 档独立屏幕校色与水平仪叠加直方图**：校色仅作用于机背 LCD（6 档亮度独立记忆与实时预览）；扩展工具内置原生**水平仪叠加直方图**（拍照与视频/S&Q 通用，拨轮提示自动避让）。
 - **👆 菜单、Fn 与回看全触控**：补全主菜单 1–7 标签、翻页、二级弹窗、Fn 12 宫格与照片回放左右滑图触控。
 - **🎞️ 2400 万像素双重曝光**：支持 `3:2` / `16:9` / `4:3` / `1:1` 全画幅取景实时叠影、7 种原厂混合模式与连续叠加，直出全像素合成 JPEG。
 - **🎯 机内对焦包围**：支持 `A→B 按步长`、`A→B 按张数`、`标准拍至 ∞`，取景两点打点自动归位，一键按快门拍完整组。
@@ -49,7 +49,7 @@
 | `libzvc_preload.so` | 常驻底座：启动加载器、LUT 选择/微调、EXIF 原位记录与回放徽章、对焦包围引擎、同步 OSD 浮窗、SD 卡换包、6 档屏幕校色引擎与模块加载 |
 | `zvc_boot.elf` | 启动加载器：核对文件完整后，在内存中加载成像模块、自定义菜单与休眠门禁 |
 | `zvc_fl4.ko` | 成像模块：把选中的滤镜参数应用到实时取景与直出 JPEG，并承载全纵横比 24MP 硬件双重曝光引擎 |
-| `style_menu.bin` | 菜单模块：在主菜单里加上第 7 个「自定义」标签（LUT + 屏幕校色与触控 + 双重曝光 + 对焦包围 + 变焦拨杆） |
+| `style_menu.bin` | 菜单模块：在主菜单里加上第 7 个「自定义」标签（LUT + 屏幕校色与触控 + 双重曝光 + 对焦包围 + 扩展工具） |
 | `lut_view.bin` | 交互面板：提供滤镜选择、实时预览和七项微调界面 |
 | `zvc_lcd_ui.bin` | 校色界面模块：View 32 双页 8 项校色渲染与切档实时背光预览 |
 | `zvc_lcd_icons.bin` | 图标模块：View 32 左侧 6 档校色图标 + 自定义 LUT 1:1 原厂尺寸动态短码图标（含 `OFF`） |
@@ -60,11 +60,11 @@
 
 ## 🆕 近期更新
 
-- **`v0.6.5`**：修复双重曝光与对焦包围左上角 OSD 浮窗在部分菜单切换后因原厂粘滞状态位（Bit 6）被误屏蔽的问题；升级**对焦包围 V2 线性步进控制模型**（`18 ms` 恒增益节拍 + `60 ms` 真停稳判据 + `K` 上限放宽至 `80,000 uD/步` + 单调防回拉），彻底消除近距/跨距拍摄的过冲回拉与焦点漂移。
-- **`v0.6.4`**：修复从第 7 标签第 5 页（变焦拨杆）向右循环绕回第 1 标签第 1 页时，未触发原厂页面刷新导致显示默认占位值与灰显异常的问题。
-- **`v0.6.3`**：修复触控直接点击顶部原生标签（1–6）或页码圆点时未刷新页面实时设置与灰显状态的问题。
+- **`v0.7.0`**：新增原生**「水平仪叠加直方图」**（第 7 标签第 5 页「扩展工具」第 3 行，支持拍照与视频/S&Q 且自动避让拨轮提示，[#22](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/22)）与只读**插件版本号**显示（[#17](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/17)）；基于实机标定的 `still_sub1` Gamma 轴与全档位单色消色门禁全面升级训练器并重训全部 **11 套品牌包**，同时新增 **2 套光谱暗房相纸包（32 款，`spektrafilm` CC BY-SA 4.0）** 与 **1 套富士官方 GFX Eterna 55 补充包（10 款）**；修复 **1080p 120fps 开 LUT 偶发 60Hz 横线**、**双重曝光高细节无叠影与二次进入卡死**（[#23](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/23)），以及同槽数包内容指纹识别、中文包名校验、老版用户包迁移与 18 包上限防挤占、对焦包围/双重曝光互斥及 32 槽 EXIF 并发队列等稳定性问题（[#24](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/24)、[#25](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/25)）。
+- **`v0.6.6`**：新增双重曝光设置持久化（自动记住混合模式与连续拍摄开关）；修复对焦包围 `A→B` 选点向导 Bit 6 掩码，并将 `fb.cfg` / `exif.cfg` 升级为断电安全原子写入。
+- **`v0.6.5`**：修复双重曝光与对焦包围左上角 OSD 浮窗在部分菜单切换后因原厂粘滞状态位（Bit 6）被误屏蔽的问题；升级**对焦包围 V2 线性步进控制模型**，彻底消除近距/跨距拍摄的过冲回拉与焦点漂移。
 
-> 从 `v0.3.0+` 升级只需重跑 `tools/install.py`（自动保留现有滤镜包、屏幕校色与微调）。完整历史见 **[更新日志（v0.2.0 – v0.6.5）](docs/changelog.md)**。
+> 从 `v0.3.0+` 升级只需重跑 `tools/install.py`（自动保留现有滤镜包、屏幕校色与微调）。完整历史见 **[更新日志（v0.2.0 – v0.7.0）](docs/changelog.md)**。
 
 ## 🚀 快速开始
 
@@ -88,10 +88,10 @@
 | [机内操作指南与使用须知](docs/usage.md) | 第 7 标签全部功能的操作步骤、模式前提、触控范围、兼容共存与色彩预期 |
 | [安装指南](docs/install.md) | 2.02 / 2.03 环境准备、备份、安装与冷启动验收步骤 |
 | [SD 卡热更新与自由拼包](docs/sd-update.md) | 用 SD 卡多包热切换滤镜，以及用 `.zvelook` 打包自己的滤镜包 |
-| [预置滤镜包](looks/README.md) | 查看 11 套预置滤镜包清单、单独下载及拟合来源 |
+| [预置滤镜包](looks/README.md) | 查看 14 套预置滤镜包清单、单独下载及拟合来源 |
 | [暖启动镜像（WBI）处理](docs/wbi.md) | 装完重启未出现「自定义」标签时的独立 WBI 检查与失效步骤 |
 | [停用、卸载与恢复](docs/recovery.md) | 保留数据停用插件、移除预加载配置与 `boot.guard` 启动保护说明 |
-| [完整更新日志](docs/changelog.md) | `v0.2.0` 至 `v0.6.5` 历次功能新增与问题修复记录 |
+| [完整更新日志](docs/changelog.md) | `v0.2.0` 至 `v0.7.0` 历次功能新增与问题修复记录 |
 
 ### 给色彩科学爱好者与开发者
 
@@ -130,6 +130,7 @@
 | 桌面成像与矩阵 | [Jannchie/llr](https://github.com/Jannchie/llr) | A7 IV 桌面成像及分区矩阵研究 |
 | 三代机菜单与生态 | [PCIEARIA/A6400-Extra-Menu](https://github.com/PCIEARIA/A6400-Extra-Menu) | A6400（BIONZ X）原生主菜单第 7 标签扩展与 UI 注入参考 |
 | 原生菜单与 Fn 触控 | Prism（`MTF2`，许可见 [PRISM-LICENSE.txt](src/menu_touch/PRISM-LICENSE.txt)） | ZV-E10 原厂菜单与 Fn 触控早期原型参考；本项目在此基础上重构为开机预加载模块，适配第 7 标签与自定义弹窗，新增照片回看滑动与变焦拨杆重映射，并修复原生子页重启（[#16](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/16)）、弹窗确认错位及切页未刷新实时值/灰显等问题 |
-| 社区实测与反馈 | [@hlpers9183-bit](https://github.com/hlpers9183-bit) | 实测标定 5×9×9 网格 `Cb/Cr` 非线性压扩模型用于滤镜重训（[#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)），并反馈自动 HDR 合成重启（[#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)）与非 `3:2` 纵横比双重曝光取景叠影问题（[#20](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/20)） |
+| 光谱胶片与暗房模型 | [andreavolpato/spektrafilm](https://github.com/andreavolpato/spektrafilm)（Andrea Volpato，[CC BY-SA 4.0](looks/bundles/SPEKTRAFILM_LICENSE.txt)） | 12 / 13 两套光谱暗房相纸扩展包的物理乳剂、相纸印相与反转片直扫光谱模拟来源 |
+| 社区实测与反馈 | [@hlpers9183-bit](https://github.com/hlpers9183-bit) | 实测标定 5×9×9 网格 `Cb/Cr` 非线性压扩模型用于滤镜重训（[#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)），反馈自动 HDR 合成重启（[#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)）与非 `3:2` 纵横比双重曝光取景叠影问题（[#20](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/20)），并系统梳理了旧版包迁移、双重曝光、对焦包围与训练链路问题清单（[#24](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/24)、[#25](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/25)） |
 
 项目代码许可和第三方声明见 [LICENSE](LICENSE) 与 [licenses/](licenses/)。拟合目标来源见[默认滤镜清单](looks/README.md)。

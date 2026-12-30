@@ -1916,7 +1916,11 @@ class SdUpdateTest(unittest.TestCase):
         self.assertEqual(cam.labels(), ["包围模式", "设定对焦区间", "步进宽度", "高级设置"])
         cam.right()
         self.assertEqual(cam.page_indicator(), "5/5")
-        self.assertEqual(cam.labels(), ["变焦拨杆 W", "变焦拨杆 T"])
+        self.assertEqual(cam.labels(), ["变焦拨杆 W", "变焦拨杆 T", "水平仪叠加直方图", "插件版本"])
+        self.assertEqual(cam.value(3), "v0.7.0")
+        cam.select(3)
+        self.assertEqual(cam.page_indicator(), "5/5")
+        cam.set_cursor(0)
         # Virtual 5/5 page resets cached page index (0x1F4=5 -> 1) before Up/Down so Down never jumps to tab bar.
         put32(cam.u, OBJECT + 0x1F4, 5)
         cam.press(1, 2)
@@ -2060,6 +2064,33 @@ class SdUpdateTest(unittest.TestCase):
         cam2.select(5)  # FB_OPEN_ADV
         self.assertEqual(cam2.value(0), "关")
         self.assertEqual(cam2.value(2), "开")
+
+    def test_dual_hud_toggle_atomic_persistence_and_reboot(self):
+        cam = Camera(pack_bundle(self.recipes[:1]), None)
+        cam.redraw()
+        for _ in range(4):
+            cam.right()  # 5/5 Extra Tools (Zoom Lever + Dual HUD)
+        self.assertEqual(cam.page_indicator(), "5/5")
+        self.assertEqual(cam.labels()[2], "水平仪叠加直方图")
+        self.assertEqual(cam.value(2), "关")
+        # Toggle ON via native radio popup -> atomic write to dual_hud.cfg.
+        cam.events.clear()
+        cam.select_radio(2, 1)
+        self.assertEqual(cam.files.get(DATA + "dual_hud.cfg"), b"dual_hud=1\n")
+        self.assertIn(("rename", DATA + "dual_hud.cfg.tmp", DATA + "dual_hud.cfg"), cam.events)
+        self.assertEqual(cam.value(2), "开")
+
+        # Simulated cold reboot: verify dual_hud.cfg restores ON cleanly.
+        saved_cfg = cam.files[DATA + "dual_hud.cfg"]
+        cam2 = Camera(pack_bundle(self.recipes[:1]), None, storage={DATA + "dual_hud.cfg": saved_cfg})
+        cam2.redraw()
+        for _ in range(4):
+            cam2.right()
+        self.assertEqual(cam2.value(2), "开")
+        # Toggle back OFF.
+        cam2.select_radio(2, 0)
+        self.assertEqual(cam2.files.get(DATA + "dual_hud.cfg"), b"dual_hud=0\n")
+        self.assertEqual(cam2.value(2), "关")
 
 
 if __name__ == "__main__":

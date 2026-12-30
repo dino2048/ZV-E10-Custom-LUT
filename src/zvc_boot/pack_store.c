@@ -366,6 +366,8 @@ int zvc_validate_pack(const uint8_t *bytes, int size)
 }
 
 #ifdef ZVC_BOOT_STORAGE
+u32 zvc_prior_bundle_digest;
+int zvc_prior_bundle_valid;
 static uint8_t probe[BUNDLE_MAX];
 
 static int first_pack(long dir, const char *name, void *arg)
@@ -380,6 +382,7 @@ static int first_pack(long dir, const char *name, void *arg)
 int zvc_prepare_pack(uint8_t *bytes, int *legacy, int *recovered,
                      LvState *view, u32 *digest)
 {
+    zvc_prior_bundle_valid = 0;
     int size = zvc_read_all(CALL(5, ZVC_LOOK_PATH, O_NOFOLLOW | O_NONBLOCK, 0), bytes, BUNDLE_MAX);
     int dir = zvc_open_pack_store(0);
     if (dir < 0 && dir != -2)
@@ -410,8 +413,12 @@ activate:
     /* Each independent copy is read once. The parsed named copy is valid
      * for the active bytes only after equality or successful recovery. */
     if (size != named_size || !zvc_bytes_equal(bytes, probe, (u32)size)) {
+        u32 prior = 0;
+        int had_prior = !zvc_bundle_digest(bytes, size, &prior);
         if (zvc_replace_file(ZVC_LOOK_PATH, ZVC_LOOK_TMP, probe, (u32)named_size))
             goto fallback;
+        zvc_prior_bundle_digest = prior;
+        zvc_prior_bundle_valid = had_prior;
         *recovered = 1;
         size = named_size;
         zvc_copy(bytes, probe, (u32)size);
