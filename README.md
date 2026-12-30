@@ -17,6 +17,13 @@
 </p>
 
 <p align="center">
+  <a href="https://dino2048.github.io/ZV-E10-Custom-LUT/">
+    <img alt="在线预览 14 套机内滤镜" src="https://img.shields.io/badge/%F0%9F%8E%A8_%E7%AB%8B%E5%8D%B3%E5%9C%A8%E7%BA%BF%E9%A2%84%E8%A7%88_14_%E5%A5%97%E6%9C%BA%E5%86%85%E6%BB%A4%E9%95%9C_%26_%E8%87%AA%E9%80%89%E6%8B%BC%E5%8C%85-f59e0b?style=for-the-badge&logoColor=white">
+  </a><br>
+  <sub>装机前先试效果：拖入你的 ZV-E10 照片（JPG / ARW），浏览器本地 1:1 模拟机内四管道直出（不上传服务器）</sub>
+</p>
+
+<p align="center">
   <a href="#-快速开始">快速开始</a> ·
   <a href="docs/install.md">安装指南</a> ·
   <a href="docs/usage.md">使用指南与须知</a> ·
@@ -25,6 +32,9 @@
   <a href="docs/changelog.md">更新日志</a> ·
   <a href="docs/recovery.md">停用与恢复</a>
 </p>
+
+> [!TIP]
+> **装机前先在线试滤镜**：直接打开 **[ZV-E10 在线四管道滤镜预览器](https://dino2048.github.io/ZV-E10-Custom-LUT/)**，拖入你的 ZV-E10 照片（支持 `ST` JPG 与 `ARW` 自动识别 EXIF），即可实时预览全部 **14 套 / 137 款**机内滤镜、调节 6 项机内滑块，并把喜欢的风格自由拼成 `.bin` 滤镜包拷入 SD 卡使用。
 
 > [!IMPORTANT]
 > 本项目**免费开源**，与索尼无隶属关系，作者不提供有偿代刷服务，也未授权任何个人或商家以作者或索尼名义收费、宣传或担保。仅适用于一代 ZV-E10（固件 2.02 / 2.03），安装前请先阅读[安装指南](docs/install.md)与[停用与恢复](docs/recovery.md)。

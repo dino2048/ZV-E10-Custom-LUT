@@ -17,6 +17,13 @@
 </p>
 
 <p align="center">
+  <a href="https://dino2048.github.io/ZV-E10-Custom-LUT/">
+    <img alt="Try Online Look Previewer" src="https://img.shields.io/badge/%F0%9F%8E%A8_Try_All_14_Packs_Online_%26_Build_Custom_Bundle-f59e0b?style=for-the-badge&logoColor=white">
+  </a><br>
+  <sub>Preview before installing: drop your ZV-E10 photo (JPG / ARW) for 100% local 4-stage ISP simulation (zero uploads)</sub>
+</p>
+
+<p align="center">
   <a href="#-getting-started">Getting started</a> ·
   <a href="docs/install.en.md">Installation</a> ·
   <a href="docs/usage.en.md">Usage guide</a> ·
@@ -25,6 +32,9 @@
   <a href="docs/changelog.en.md">Changelog</a> ·
   <a href="docs/recovery.en.md">Recovery</a>
 </p>
+
+> [!TIP]
+> **Try every look in your browser first**: Open the **[ZV-E10 Online 4-Stage ISP Previewer](https://dino2048.github.io/ZV-E10-Custom-LUT/)** and drop a ZV-E10 photo (`ST` JPG or `ARW` with automatic EXIF/Creative Style detection) to test all **14 packs / 137 looks**, tweak all 6 in-camera sliders, and export your own custom `.bin` pack for SD card import.
 
 > [!IMPORTANT]
 > This project is **free and open-source** and unaffiliated with Sony. The author does not offer paid installation services and has not authorized anyone to charge fees, advertise, or provide warranties on behalf of the author or Sony. Supports first-generation ZV-E10 (FW 2.02 / 2.03) only; review the [installation guide](docs/install.en.md) and [recovery guide](docs/recovery.en.md) before installing.
