@@ -142,7 +142,8 @@ struct mt_full_state {
     uint16_t pinch_target_ratio, pinch_last_sent;
     uint16_t pb_cur_ratio, pb_max_ratio;
     uint16_t pinch_widest_d, pinch_last_span;
-    uint8_t pinch_pending, pinch_opening, pinch_pad0, pinch_pad1;
+    uint8_t pinch_pending, pinch_opening;
+    uint16_t pinch_last_dist;
     uint32_t pinch_send_ms, pinch_f_ms[2];
 #ifdef ZVC_FLIGHT_DIAG
     uint32_t diag_spinal_sig;
@@ -1652,17 +1653,17 @@ uint32_t zvt_mfm_handle(void *ev)
         int dy = (int)s->pinch_y[1] - (int)s->pinch_y[0];
         uint32_t dist = mt_isqrt((uint32_t)(dx * dx + dy * dy));
         if (!s->pinch_active) {
-            if (dist >= 20u) {
+            if (dist >= 28u) {
                 s->pinch_active = 1u;
                 s->pinch_anchor_d = (uint16_t)dist;
                 s->pinch_widest_d = (uint16_t)dist;
                 s->pinch_last_span = (uint16_t)dist;
+                s->pinch_last_dist = (uint16_t)dist;
                 uint16_t base_r = in_single ? 100u :
                     ((s->pb_cur_ratio >= 100u && s->pb_cur_ratio <= 2500u) ? s->pb_cur_ratio : 110u);
                 s->pinch_base_ratio = base_r;
                 s->pinch_last_sent = base_r;
                 s->pinch_pending = 0u;
-                s->pinch_pad0 = 0u;
                 s->press_valid = 0u;
                 /* Cleanly release first finger in stock MFM using its actual hardware ID. */
                 uint32_t rel_ev[6];
@@ -1675,6 +1676,21 @@ uint32_t zvt_mfm_handle(void *ev)
             }
             return 0u;
         }
+
+        /* Guard against touchscreen driver 2->1 finger-ID renumbering collisions at screen
+         * edges (remaining finger renumbered onto fid=0 before departed finger emits UP,
+         * collapsing both slots onto the same point in a single frame). */
+        if (dist < 20u || (dist < 48u && s->pinch_last_dist >= dist + 80u)) {
+            s->pinch_active = 0u;
+            s->pinch_id[0] = 0xffu;
+            s->pinch_id[1] = 0xffu;
+            s->pinch_last_dist = 0u;
+            s->press_valid = 0u;
+            if (!s->pinch_pending)
+                s->pinch_target_ratio = 0u;
+            return 0u;
+        }
+        s->pinch_last_dist = (uint16_t)dist;
 
         if (dist > s->pinch_widest_d)
             s->pinch_widest_d = (uint16_t)dist;

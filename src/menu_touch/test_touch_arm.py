@@ -1418,6 +1418,31 @@ class MenuTouchArm(unittest.TestCase):
         r.mfm(245, 240, 0, fid=1)
         r.mfm(100, 240, 0, fid=0)
 
+        # 3b. Hardware driver 2->1 finger-ID renumbering collision at screen edge:
+        #     While zooming in wide (dist=100 -> 529, target ~5.82x), driver renumbers remaining
+        #     finger onto fid=0 (x0=596, x1=594 -> dist=2) before emitting UP for departed finger.
+        #     Must abort pinch cleanly: ZERO ENTER exit, ZERO zoom-out, preserves in-flight ratio!
+        r.keys.clear()
+        r.mfm(200, 240, 1, fid=0)
+        r.mfm(300, 240, 1, fid=1)  # anchor dist=100, base_ratio=100
+        r.mfm(594, 172, 0x80000001, fid=1)  # wide spread (dist=399 -> zoom in)
+        self.assertEqual(r.keys, [(0x150101e2, 4), (0x150101e2, 2)])
+        run_zoom_ratio_hook()  # completes zoom in at 399% (3.99x), clears pending
+        self.assertEqual(struct.unpack("<H", r.u.mem_read(frame_r7 + 142, 2))[0], 399)
+        r.keys.clear()
+        r.mfm(596, 172, 0x80000001, fid=0)  # collision! fid=0 teleports to fid=1 -> dist=2 px
+        self.assertEqual(r.keys, [])  # MUST NOT send ENTER or Zoom Out!
+        r.mfm(596, 172, 0, fid=0)  # remaining finger lifts cleanly
+        # Next pinch starts fresh from preserved 3.99x without stale state:
+        r.mfm(200, 240, 1, fid=0)
+        r.mfm(300, 240, 1, fid=1)
+        r.mfm(350, 240, 0x80000001, fid=1)  # dist=150 -> 3.99x * 1.5 = 5.99x (exact 1:1!)
+        self.assertEqual(r.keys, [(0x150101e2, 4), (0x150101e2, 2)])
+        run_zoom_ratio_hook()
+        self.assertEqual(struct.unpack("<H", r.u.mem_read(frame_r7 + 142, 2))[0], 599)
+        r.mfm(350, 240, 0, fid=1)
+        r.mfm(200, 240, 0, fid=0)
+
         # 4. Non-playback view passes 2-finger events straight through to stock MFM.
         put32(r.u, photo, VIEW + 0xba7f38)
         r.keys.clear()
