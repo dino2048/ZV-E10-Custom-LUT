@@ -723,7 +723,7 @@ def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
         assert (0x3011573e, name + 0x1D8, "Fixture 18") in called
         assert (0x3011573e, strength + 0x1D8, "100%") in called
         assert (0x301157D2, strength + 0x1D8, 3) in called
-        assert (0x3061372C, strength, 100) in called
+        assert (0x3061372C, strength, 255) in called
         boxes = list(widgets.values())[:7]
         for index, widget in enumerate(boxes):
             scale_x, scale_y = struct.unpack("<ff", u.mem_read(widget + 0x54, 8))
@@ -854,7 +854,7 @@ def verify_ui(boot, manifest, kernel=None, *, cold_shortcut=False):
         called.clear()
         action(6)
         assert focus() == 6
-        assert (0x3061372C, strength, 100) in called
+        assert (0x3061372C, strength, 255) in called
         assert (0x301157D2, strength + 0x1D8, 3) in called
         action(6)
         assert focus() == 5

@@ -238,7 +238,7 @@ static void render_strength(u32 label, u32 y, u32 selected, u32 value, u32 norma
     set_pos(text, text_position);
     LABEL_SIZE(text, 0x428C0000u, 0x42000000u); /* Text stays inside the 78x56 tile. */
     LABEL_FONT(text, selected ? g_lv.strength_style : normal_style);
-    WIDGET_ALPHA(label, selected ? 255u : 100u); /* Same focus opacity as native tiles. */
+    WIDGET_ALPHA(label, 255u); /* Crisp white when unselected, bright orange when selected. */
 
     char *pct = g_lv.strength_tile;
     if (value == 10u) {
