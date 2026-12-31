@@ -358,12 +358,13 @@ def main():
         tg_syms = nm_syms(tg_elf)
         run([arm_tool("objcopy"), "-O", "binary", "-j", ".text", tg_elf, tg_bin])
         tg_data = tg_bin.read_bytes()
-        if not 0 < len(tg_data) <= 256:
+        if not 0 < len(tg_data) <= 288:
             raise SystemExit("Touch gates exceed the reserved cave")
         cfg += f"#define TOUCH_BRIDGE_SO {preload_syms['zvc_touch_bridge']:#x}u\n"
         for name in ("gate_press", "gate_release", "gate_create_event", "gate_spinal_zoom",
+                     "gate_mfm_handle", "gate_zoom_ratio",
                      "bridge_ptr", "resume_press", "resume_release", "resume_create_event",
-                     "resume_spinal_zoom", "spinal_got_off"):
+                     "resume_spinal_zoom", "spinal_got_off", "resume_mfm_handle", "resume_zoom_ratio"):
             cfg += f"#define TOUCH_{name.upper()} {tg_syms['zvt_' + name] & ~1:#x}u\n"
         tg_bytes = ", ".join(hex(byte) for byte in tg_data)
         cfg += f"static const uint8_t touch_gates[] = {{ {tg_bytes} }};\n"

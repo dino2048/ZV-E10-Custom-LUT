@@ -136,8 +136,17 @@ struct mt_full_state {
     uint32_t press_mouse, press_fn;
     uint32_t zoom_bridge, zoom_w_down, zoom_t_down, spinal_zoom_dir;
     uint32_t zoom_stale5, zoom_ui_seq, spinal_zoom_seq;
+    uint8_t pinch_active, pinch_id[2], pinch_last_view;
+    int16_t pinch_x[2], pinch_y[2];
+    uint16_t pinch_anchor_d, pinch_base_ratio;
+    uint16_t pinch_target_ratio, pinch_last_sent;
+    uint16_t pb_cur_ratio, pb_max_ratio;
+    uint16_t pinch_widest_d, pinch_last_span;
+    uint8_t pinch_pending, pinch_opening, pinch_pad0, pinch_pad1;
+    uint32_t pinch_send_ms, pinch_f_ms[2];
 #ifdef ZVC_FLIGHT_DIAG
     uint32_t diag_spinal_sig;
+    uint32_t diag_mfm_cnt;
 #endif
     struct mt_full_event events[MT_EVENT_CAP];
 };
@@ -149,6 +158,7 @@ extern uint32_t zvt_stock_press(void *, void *);
 extern uint32_t zvt_stock_release(void *, void *);
 extern void *zvt_stock_create_event(void *, uint32_t, uint8_t);
 extern void zvt_stock_spinal_zoom(int, void *);
+extern uint32_t zvt_stock_mfm_handle(void *);
 
 static inline uint32_t mt_original_release(void *a, void *b) { return zvt_stock_release(a, b); }
 static inline uint32_t mt_original_press(void *a, void *b) { return zvt_stock_press(a, b); }
@@ -989,11 +999,25 @@ static void handle_playback_swipe(volatile struct mt_full_state *s, uint32_t mou
     get_pos(s->lib_base + MT_SYSTEM_ADDR, mouse, &x, &y);
     int dx = (int)x - (int)s->press_x;
     int dy = (int)y - (int)s->press_y;
+    uint32_t top = s->press_view;
     s->press_valid = 0u;
     if (x == 32767 || y == 32767) return;
-    if (iabs(dx) >= 48 && iabs(dx) > 2 * iabs(dy)) {
-        push_key_click(s, dx < 0 ? MT_EVT_KEY_LEFT : MT_EVT_KEY_RIGHT);
-        record_event(s, MT_ACT_SWIPE_PAGE, dx < 0 ? 3u : 4u, x, y, 0u, 0u, 0u);
+    /* ViewSinglePb caches the live applied display rotation (0=0deg, 1=90deg, 2=180deg, 3=270deg)
+     * at top + 0x16c (updates in real time when Display Rotation is Auto; 0 when Off). */
+    uint32_t disp_rot = is_valid_ptr(top) ? rd32(top, 0x16cu) : 0u;
+    if (disp_rot > 3u) disp_rot = 0u;
+    if (disp_rot == 1u || disp_rot == 3u) {
+        if (iabs(dy) >= 48 && iabs(dy) > 2 * iabs(dx)) {
+            int next = (disp_rot == 1u) ? (dy > 0) : (dy < 0);
+            push_key_click(s, next ? MT_EVT_KEY_RIGHT : MT_EVT_KEY_LEFT);
+            record_event(s, MT_ACT_SWIPE_PAGE, next ? 5u : 6u, x, y, disp_rot, 0u, 0u);
+        }
+    } else {
+        if (iabs(dx) >= 48 && iabs(dx) > 2 * iabs(dy)) {
+            int next = (disp_rot == 2u) ? (dx < 0) : (dx > 0);
+            push_key_click(s, next ? MT_EVT_KEY_RIGHT : MT_EVT_KEY_LEFT);
+            record_event(s, MT_ACT_SWIPE_PAGE, next ? 4u : 3u, x, y, disp_rot, 0u, 0u);
+        }
     }
 }
 
@@ -1074,6 +1098,9 @@ int zvt_prepare(ZvtState *raw_state, const ZvtHost *host, const char *config, ui
     s->zoom_stale5 = 0u;
     s->zoom_ui_seq = 0u;
     s->spinal_zoom_seq = 0u;
+    s->pinch_id[0] = 0xffu;
+    s->pinch_id[1] = 0xffu;
+    s->pinch_last_view = 0u;
 #ifdef ZVC_FLIGHT_DIAG
     s->diag_spinal_sig = 0xffffffffu;
 #endif
@@ -1396,4 +1423,328 @@ void zvt_spinal_zoom(int id, void *ev_ptr)
 #endif
     if (pass)
         zvt_stock_spinal_zoom(id, ev_ptr);
+}
+
+static uint32_t mt_now_ms(void)
+{
+    uint32_t ts[2] = {0u, 0u};
+    mt_sc3(263, 1, (long)ts, 0); /* clock_gettime(CLOCK_MONOTONIC) */
+    return ts[0] * 1000u + (ts[1] >> 20);
+}
+
+static uint32_t mt_isqrt(uint32_t n)
+{
+    uint32_t res = 0u;
+    uint32_t bit = 1u << 30;
+    while (bit > n)
+        bit >>= 2;
+    while (bit != 0u) {
+        if (n >= res + bit) {
+            n -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    return res;
+}
+
+static uint32_t mt_udiv(uint32_t num, uint32_t den)
+{
+    if (!den) return 0u;
+    uint32_t q = 0u, bit = 1u;
+    while (den < num && !(den & 0x80000000u)) {
+        den <<= 1;
+        bit <<= 1;
+    }
+    while (bit) {
+        if (num >= den) {
+            num -= den;
+            q |= bit;
+        }
+        den >>= 1;
+        bit >>= 1;
+    }
+    return q;
+}
+
+static uint8_t nearest_zoom_step(uint32_t percent, uint32_t base_min, uint8_t max_step)
+{
+    /* calcNextZoomStatus uses base_min * 1.1^step; find nearest step without FP or div. */
+    if (base_min < 100u) base_min = 100u;
+    uint32_t val = base_min * 100u;
+    uint8_t step = 0u;
+    while (step < max_step && val * 105u < percent * 10000u) {
+        val = val + mt_udiv(val, 10u);
+        ++step;
+    }
+    return step;
+}
+
+/* Hook at libObj.so + 0x1c4f72 right after calcNextZoomStatus(this, ZoomStatus*, ...):
+ * ZoomStatus (18 B): +0 mode, +2 initial, +4 ref, +6 max, +8 min, +10 cur, +12 steps, +13 index, +16 first.
+ * Enforces one-in-flight handshake: applies latest pinch_target_ratio, computes index from real min,
+ * clamps index >= 2 while pinching above 1.03x so check ZOOM Cancel (0x1bb44c) never fires prematurely. */
+void zvt_zoom_ratio_c(uint8_t *st)
+{
+    volatile struct mt_full_state *s = get_state();
+    if (!s || s->magic != MT_FULL_MAGIC || s->version != MT_FULL_VERSION ||
+        s->enabled != 2u || !is_valid_ptr((uint32_t)(uintptr_t)st))
+        return;
+    uint16_t cur = *(const uint16_t *)(st + 10u);
+    uint16_t max_r = *(const uint16_t *)(st + 6u);
+    uint16_t min_r = *(const uint16_t *)(st + 8u);
+    if (max_r < 200u || max_r > 2500u)
+        max_r = 800u;
+    s->pb_max_ratio = max_r;
+    uint16_t target = s->pinch_target_ratio;
+    if (!target) {
+        if (cur >= 100u && cur <= 2500u)
+            s->pb_cur_ratio = cur;
+        s->pinch_pending = 0u;
+        s->pinch_opening = 0u;
+        return;
+    }
+    if (target < 100u) target = 100u;
+    if (target > max_r) target = max_r;
+    int was_opening = (s->pinch_opening != 0u);
+    if (was_opening || (*(const uint16_t *)(st + 16u) == cur && *(const uint16_t *)(st + 2u) == cur)) {
+        *(uint16_t *)(st + 16u) = target; /* first */
+        s->pinch_opening = 0u;
+    }
+    *(uint16_t *)(st + 10u) = target; /* current */
+    uint8_t step_num = st[12];
+    if (step_num < 4u || step_num > 48u) step_num = 16u;
+    uint8_t idx = nearest_zoom_step(target, min_r, step_num);
+    if (idx < 2u && step_num >= 2u)
+        idx = 2u; /* keep ViewZoomPb open down to 1.00x; exit only on explicit over-pinch ENTER */
+    st[13] = idx;
+    s->pb_cur_ratio = target;
+    s->pinch_pending = 0u;
+    if (!s->pinch_active)
+        s->pinch_target_ratio = 0u;
+#ifdef ZVC_FLIGHT_DIAG
+    if (was_opening)
+        record_event(s, 0x7au, target, cur, min_r, max_r, step_num, idx);
+#endif
+}
+
+static __attribute__((noinline)) void clear_pinch(volatile struct mt_full_state *s, int all_fingers)
+{
+    s->pinch_active = 0u;
+    s->pinch_target_ratio = 0u;
+    s->pinch_pending = 0u;
+    s->pinch_opening = 0u;
+    if (all_fingers) {
+        s->pinch_id[0] = 0xffu;
+        s->pinch_id[1] = 0xffu;
+    }
+}
+
+static void set_pinch_goal(volatile struct mt_full_state *s, uint32_t goal, uint32_t dist)
+{
+    s->pinch_target_ratio = (uint16_t)goal;
+    s->pinch_last_sent = (uint16_t)goal;
+    s->pinch_last_span = (uint16_t)dist;
+}
+
+static void send_pinch_key(volatile struct mt_full_state *s, uint32_t key, uint32_t now_ms)
+{
+    s->pinch_pending = 1u;
+    s->pinch_send_ms = now_ms;
+    push_key_click(s, key);
+}
+
+/* MultiFingerManager::handleEvent(Event *ev) @ libObj.so + 0x145178.
+ * Implements continuous proportional 2-finger pinch-to-zoom in ViewSinglePb & ViewZoomPb
+ * with a strict 1-in-flight handshake so Sony's zoom queue never backs up or runs away. */
+uint32_t zvt_mfm_handle(void *ev)
+{
+    volatile struct mt_full_state *s = get_state();
+    uint32_t ea = (uint32_t)(uintptr_t)ev;
+    if (!s || s->magic != MT_FULL_MAGIC || s->version != MT_FULL_VERSION ||
+        s->enabled != 2u || !is_valid_ptr(s->view_base) || !is_valid_ptr(ea)) {
+        return zvt_stock_mfm_handle(ev);
+    }
+
+    uint32_t top = foreground_view(s);
+    uint32_t vtv = is_valid_ptr(top) ? rd32(top, 0u) : 0u;
+    int in_single = (vtv == s->view_base + MT_OFFSET_VTV_SINGLE_PB);
+    int in_zoom   = (vtv == s->view_base + MT_OFFSET_VTV_ZOOM_PB);
+    uint32_t now_ms = mt_now_ms();
+    if (s->pinch_opening && (now_ms - s->pinch_send_ms) >= 1500u)
+        clear_pinch(s, 0);
+
+    if (!in_single && !in_zoom) {
+        /* Preserve 1.10x opening target across ViewSinglePb -> ViewZoomPb transition,
+         * never blocking Menu or Shooting views. */
+        if (s->pinch_opening &&
+            vtv != s->view_base + MT_OFFSET_VTV_SETTING_MENU &&
+            vtv != s->view_base + MT_OFFSET_VTV_STLREC) {
+            return 0u;
+        }
+        s->pinch_last_view = 0u;
+        clear_pinch(s, 1);
+        return zvt_stock_mfm_handle(ev);
+    }
+
+    /* ViewZoomPb teardown calls MultiFingerManager::resetAllFingers (0x14528c) directly
+     * without routing UP events through handleEvent. Mirror that reset on zoom->single exit. */
+    uint8_t cur_view = in_zoom ? 2u : 1u;
+    if (s->pinch_last_view == 2u && cur_view == 1u)
+        clear_pinch(s, 1);
+    s->pinch_last_view = cur_view;
+
+    uint32_t vptr = rd32(ea, 0u);
+    if (vptr == 0x17005002u) {
+        /* Sony emits 0x17005002 (touch suspend/resume) during ViewSinglePb -> ViewZoomPb
+         * transition BEFORE zvt_zoom_ratio_c runs. Preserve live finger slots and the
+         * pending 1.10x opening target while opening; fully reset otherwise. */
+        s->pinch_active = 0u;
+        if (!s->pinch_opening)
+            clear_pinch(s, 1);
+        return zvt_stock_mfm_handle(ev);
+    }
+
+    uint32_t xy = rd32(ea, 4u);
+    int16_t y = (int16_t)(xy & 0xffffu);
+    int16_t x = (int16_t)(xy >> 16);
+    uint32_t st = rd32(ea, 8u);
+    uint32_t flags = rd32(ea, 16u);
+    uint8_t hwid = (uint8_t)(flags & 0xfu);
+
+    /* Match Sony's 0x1451c2: flags & 0xf is a 4-bit hardware touch ID (0..15). */
+    int slot = -1;
+    if (s->pinch_id[0] == hwid) slot = 0;
+    else if (s->pinch_id[1] == hwid) slot = 1;
+    if (st == 0u) {
+        if (slot >= 0)
+            s->pinch_id[slot] = 0xffu;
+    } else {
+        if (slot < 0) {
+            if (s->pinch_id[0] == 0xffu) slot = 0;
+            else if (s->pinch_id[1] == 0xffu) slot = 1;
+        }
+        if (slot >= 0) {
+            int other = slot ^ 1;
+            if (st == 1u && s->pinch_id[other] != 0xffu && (now_ms - s->pinch_f_ms[other]) > 350u) {
+                s->pinch_id[other] = 0xffu;
+                if (!s->pinch_opening)
+                    clear_pinch(s, 0);
+            }
+            s->pinch_id[slot] = hwid;
+            s->pinch_x[slot] = x;
+            s->pinch_y[slot] = y;
+            s->pinch_f_ms[slot] = now_ms;
+            if (st == 1u && s->pinch_id[other] == 0xffu && s->pinch_active && !s->pinch_opening)
+                clear_pinch(s, 0);
+        }
+    }
+
+    /* Wait for the 1.10x opening frame to complete before anchoring in-zoom 1:1 tracking,
+     * so finger motion during the 0.5s 24MP decode never causes an initial jump. */
+    if (s->pinch_opening)
+        return 0u;
+
+    if (s->pinch_id[0] != 0xffu && s->pinch_id[1] != 0xffu) {
+        int dx = (int)s->pinch_x[1] - (int)s->pinch_x[0];
+        int dy = (int)s->pinch_y[1] - (int)s->pinch_y[0];
+        uint32_t dist = mt_isqrt((uint32_t)(dx * dx + dy * dy));
+        if (!s->pinch_active) {
+            if (dist >= 20u) {
+                s->pinch_active = 1u;
+                s->pinch_anchor_d = (uint16_t)dist;
+                s->pinch_widest_d = (uint16_t)dist;
+                s->pinch_last_span = (uint16_t)dist;
+                uint16_t base_r = in_single ? 100u :
+                    ((s->pb_cur_ratio >= 100u && s->pb_cur_ratio <= 2500u) ? s->pb_cur_ratio : 110u);
+                s->pinch_base_ratio = base_r;
+                s->pinch_last_sent = base_r;
+                s->pinch_pending = 0u;
+                s->pinch_pad0 = 0u;
+                s->press_valid = 0u;
+                /* Cleanly release first finger in stock MFM using its actual hardware ID. */
+                uint32_t rel_ev[6];
+                for (unsigned i = 0; i < 6u; ++i)
+                    rel_ev[i] = rd32(ea, i * 4u);
+                rel_ev[1] = ((uint32_t)(uint16_t)s->pinch_x[0] << 16) | (uint32_t)(uint16_t)s->pinch_y[0];
+                rel_ev[2] = 0u; /* UP */
+                rel_ev[4] = (flags & ~0xfu) | (uint32_t)s->pinch_id[0];
+                zvt_stock_mfm_handle(rel_ev);
+            }
+            return 0u;
+        }
+
+        if (dist > s->pinch_widest_d)
+            s->pinch_widest_d = (uint16_t)dist;
+        uint32_t max_r = (s->pb_max_ratio >= 200u && s->pb_max_ratio <= 2500u) ? s->pb_max_ratio : 800u;
+        uint32_t anchor = s->pinch_anchor_d ? (uint32_t)s->pinch_anchor_d : 1u;
+        uint32_t raw_goal = mt_udiv((uint32_t)s->pinch_base_ratio * dist + (anchor >> 1), anchor);
+        uint32_t goal = raw_goal;
+        if (goal < 100u) goal = 100u;
+        if (goal > max_r) goal = max_r;
+
+        if (in_single) {
+            if (raw_goal >= 108u) {
+                /* Open ViewZoomPb deterministically at 1.10x (matching Sony's 0x8c9a5c gentle-start
+                 * constant), then seamlessly anchor 1:1 tracking once the 24MP decode finishes. */
+                s->pinch_active = 0u;
+                set_pinch_goal(s, 110u, dist);
+                s->pb_cur_ratio = 110u;
+                s->pinch_opening = 1u;
+                send_pinch_key(s, 0x15010202u, now_ms);
+            }
+        } else {
+            int want_exit = (s->pinch_base_ratio <= 125u)
+                ? (raw_goal <= 82u && (uint32_t)s->pinch_widest_d >= dist + 28u)
+                : (raw_goal <= 65u && dist < 90u && (uint32_t)s->pinch_widest_d >= dist + 40u);
+            if (s->pinch_pending) {
+                /* Latest-value mailbox while 1 zoom frame is in flight. If ViewZoomPb dropped
+                 * an early key during entry decode (>160ms with no zvt_zoom_ratio_c callback),
+                 * auto-clear pending so rapid pinch-out resumes immediately without stalling. */
+                if ((now_ms - s->pinch_send_ms) < 160u) {
+                    if (s->pinch_target_ratio && !want_exit)
+                        set_pinch_goal(s, goal, dist);
+                    return 0u;
+                }
+                s->pinch_pending = 0u;
+                s->pinch_opening = 0u;
+                s->pinch_last_sent = s->pb_cur_ratio ? s->pb_cur_ratio : 100u;
+                s->pinch_last_span = 0u;
+            }
+            if (want_exit) {
+                s->pinch_target_ratio = 0u;
+                s->pinch_last_sent = 100u;
+                send_pinch_key(s, MT_EVT_KEY_ENTER, now_ms);
+                return 0u;
+            }
+            uint32_t cur_r = s->pinch_last_sent ? (uint32_t)s->pinch_last_sent : 100u;
+            uint32_t diff = (uint32_t)iabs((int)goal - (int)cur_r);
+            if (!diff)
+                return 0u;
+            if (goal != 100u && goal != max_r &&
+                (diff < 2u || iabs((int)dist - (int)s->pinch_last_span) < 1))
+                return 0u;
+            set_pinch_goal(s, goal, dist);
+            /* ViewZoomPb action 40 (0x150101e2) = Zoom In, action 4 (0x150200b2) = Zoom Out */
+            send_pinch_key(s, (goal > cur_r) ? 0x150101e2u : 0x150200b2u, now_ms);
+        }
+        return 0u;
+    }
+
+    if (s->pinch_active) {
+        /* Swallow remaining events until BOTH fingers have lifted cleanly.
+         * Keep pinch_target_ratio intact if 1 frame is still in flight so it finishes
+         * at the exact final pinch ratio instead of running as stock zoom! */
+        if (s->pinch_id[0] == 0xffu && s->pinch_id[1] == 0xffu) {
+            s->pinch_active = 0u;
+            if (!s->pinch_pending)
+                s->pinch_target_ratio = 0u;
+            s->press_valid = 0u;
+        }
+        return 0u;
+    }
+
+    return zvt_stock_mfm_handle(ev);
 }

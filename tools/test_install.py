@@ -62,6 +62,11 @@ class MemoryCamera:
                 if k.startswith(f"{DEVICE_DIR}/backup-"):
                     if Path(k).name in ("style_menu.bin", "lut_view.bin"):
                         self.files.pop(k, None)
+        if cmd.startswith(f"ls -1 {DEVICE_DIR}/backup-*/"):
+            return "\n".join(sorted(
+                k for k in self.files
+                if k.startswith(f"{DEVICE_DIR}/backup-") and Path(k).name in (BUNDLE, "stored-pack.bin")
+            ))
         if cmd.startswith(f"ls -1 {DEVICE_DIR}/packs"):
             prefix = f"{DEVICE_DIR}/packs/"
             return "\n".join(sorted(k[len(prefix):] for k in self.files if k.startswith(prefix)))
@@ -192,6 +197,8 @@ class PublicInstallTest(unittest.TestCase):
         camera.files[f"{DEVICE_DIR}/backup-old2/zvc_boot.elf"] = b"old boot"
         camera.files[f"{DEVICE_DIR}/backup-old2/style_menu.bin"] = b"old menu"
         camera.files[f"{DEVICE_DIR}/backup-old3/{BUNDLE}"] = b"old user bundle"
+        official_sample = (ROOT / "looks" / "bundles" / "01-default-18.bin").read_bytes()
+        camera.files[f"{DEVICE_DIR}/backup-old4/{BUNDLE}"] = official_sample
         camera.files[f"{DEVICE_DIR}/{BUNDLE}"] = camera.bundled[BUNDLE]
         install(camera, camera.bundled)
         leftover = [p for p in camera.files if p.startswith(f"{DEVICE_DIR}/backup-")]
@@ -508,10 +515,21 @@ class FastUploadTest(unittest.TestCase):
         # User custom pack -> MUST NOT be touched
         cam.files[f"{DEVICE_DIR}/packs/my-custom.bin"] = user_custom_pack
 
+        # Explicit opt-out (refresh_official=False) must leave outdated official packs untouched.
         _seed_preset_packs_locked(
             cam, core,
             all_available_packs=core + extras,
-            refresh_official=True,
+            refresh_official=False,
+            official_history=fake_history,
+        )
+        self.assertEqual(cam.files[f"{DEVICE_DIR}/packs/03-fuji-digital-12.bin"], old_fuji)
+        self.assertEqual(cam.files[f"{DEVICE_DIR}/{BUNDLE}"], old_renamed_kodak)
+
+        # Default non-interactive (refresh_official=None) upgrades unmodified official packs automatically.
+        _seed_preset_packs_locked(
+            cam, core,
+            all_available_packs=core + extras,
+            refresh_official=None,
             official_history=fake_history,
         )
 

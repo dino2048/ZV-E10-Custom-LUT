@@ -45,7 +45,7 @@
 - **🎨 4-Pipeline hardware LUTs · EXIF & playback badge**: WYSIWYG live view and SOOC JPEGs across 18 looks, 7 sliders, and dynamic short-code icons; optional photo EXIF tags and Histogram playback badge.
 - **📦 11 default brand packs + 3 optional add-on packs · SD hot-swap**: Pre-installs 11 core brand packs by default; during install you can opt in to 3 add-on packs (2 spectral darkroom print packs + 1 official Fujifilm GFX Eterna 55 cinema LUT pack, 14 packs / 137 unique looks total), plus SD `ZVC/` import (up to 18 internal packs).
 - **🖥️ 6-level LCD calibration & Dual HUD (Level + Histogram)**: Display-only color calibration (6 independent brightness profiles, live preview), plus native simultaneous **Level + Histogram** overlay in Stills and Movie/S&Q with dial-hint avoidance.
-- **👆 Menu, Fn & playback touch**: Touch navigation across main-menu tabs 1–7, paging, popups, Fn 12-tile grid, and single-finger playback swipe.
+- **👆 Menu, Fn & playback touch**: Touch navigation across main-menu tabs 1–7, paging, popups, Fn 12-tile grid, **4-angle rotation-aware playback swipe**, and **continuous two-finger pinch-to-zoom**.
 - **🎞️ 24MP Double Exposure**: Live-view ghost framing across all 4 aspect ratios (`3:2`, `16:9`, `4:3`, `1:1`), 7 blend modes, optional continuous mode, and full-res SOOC JPEG output.
 - **🎯 Focus Bracketing**: `A->B Range (Step)`, `A->B Range (Shots)`, and `Standard (to Inf)` with live-view two-point picking, auto-return to `A`, and one-press shutter execution.
 - **🎚️ Zoom lever guard & custom shortcuts**: Set W and T independently to Stock Zoom, Disabled during shooting (zoom preserved in playback), or 58 native shortcuts.
@@ -64,18 +64,20 @@
 | `lut_view.bin` | Adjustment UI: provides the look selector, live preview, and seven per-look sliders |
 | `zvc_lcd_ui.bin` | LCD UI module: View 32 2-page 8-axis calibration renderer and live backlight preview |
 | `zvc_lcd_icons.bin` | Icon module: 6-level View 32 calibration icons + 1:1 stock-sized dynamic Custom LUT short-code icons (including `OFF`) |
-| `zvc_menu_touch.bin` | Menu touch & zoom lever module: native tabs 1–7, popups, Fn 12-tile, playback swipe touch, and W/T zoom lever disable & shortcut remapping |
+| `zvc_menu_touch.bin` | Menu touch & zoom lever module: native tabs 1–7, popups, Fn 12-tile, 4-angle playback swipe & two-finger pinch-to-zoom, and W/T zoom lever disable & shortcut remapping |
 | `zve10_looks.bin` | Look bundle: stores the 18 default looks included on first install |
 
 </details>
 
 ## 🆕 Recent updates
 
+- **`v0.7.2`**: Added playback **continuous two-finger pinch-to-zoom** (`1.10×` gentle entry, 1:1 proportional tracking, damped over-pinch exit, and clean reset on exit) and **4-angle rotation-aware playback swipe** (0°/90°/180°/270° always matching visual left/right); added **2-layer hash-verified official look upgrades** in `tools/install.py` (refreshing unmodified official packs and swapping outdated official look cores inside custom-assembled packs while preserving names/order/self-trained looks, plus automatic cleanup of obsolete official-pack backups); added **BIONZ X (CXD90045) SA-DSP microarchitecture whitepaper & offline disassembler** ([sa-dsp-architecture.en.md](docs/sa-dsp-architecture.en.md)).
+- **`v0.7.1`**: Fixed rapid photo deletion triggering "Recovering Database" and reboot; fixed low-strength (`1..9`) LUT blending to interpolate strictly from native Standard (`ST`) across all 4 ISP stages.
 - **`v0.7.0`**: Added native **Level + Histogram Dual HUD** (Tab 7 Page 5 `Extra Tools` Row 3, covering Stills and Movie/S&Q with dial-hint avoidance, [#22](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/22)) and read-only **Plugin Version** display ([#17](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/17)); overhauled the 4-pipeline hardware model and trainer (`still_sub1` Gamma axis & kernel `STOCK_GAMMA` alignment, DNG 1.4 gamut retraction, XMP color management, full-range `1..10` × `-9..+9` monochrome chroma gating) and retrained all **11 brand bundles**; added **2 Spectral Darkroom bundles (32 looks, `spektrafilm` `CC BY-SA 4.0`)** and **1 official Fujifilm GFX Eterna 55 cinema LUT add-on bundle (10 looks)**; fixed the **1080p 120fps 60 Hz horizontal scanline** when LUT is active, **Double Exposure Shot 1 ghost truncation & re-entry stalls** ([#23](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/23)), and same-slot-count bundle content digests, CJK digest commands, legacy pack migration & 18-pack cap, Focus Bracketing/Double Exposure mutual exclusion, and 32-slot lock-free EXIF queuing ([#24](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/24), [#25](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/25)).
 - **`v0.6.6`**: Added Double Exposure preference persistence (Blend Mode and Continuous Shooting); fixed Focus Bracketing `A->B` picker Bit 6 mask and upgraded `fb.cfg` / `exif.cfg` to power-loss-safe atomic writes.
 - **`v0.6.5`**: Fixed the Double Exposure and Focus Bracketing top-left OSD HUD occasionally staying hidden after certain menu transitions due to a sticky native status bit (Bit 6); upgraded **Focus Bracketing to the V2 paced linear-gain controller** to eliminate close-range overshoot/pullback and post-shutter drift.
 
-> Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments). See the **[full changelog (v0.2.0 – v0.7.0)](docs/changelog.en.md)**.
+> Upgrading from `v0.3.0+` only requires re-running `tools/install.py` (preserves existing bundles, LCD calibration, and adjustments). See the **[full changelog (v0.2.0 – v0.7.2)](docs/changelog.en.md)**.
 
 ## 🚀 Getting started
 
@@ -103,7 +105,7 @@ The installer scripts handle verification and backups automatically; users unfam
 | [Preset look bundles](looks/README.en.md) | Look lists, standalone downloads, and fit sources for all 14 preset bundles |
 | [Warm Boot Image (WBI) guide](docs/wbi.en.md) | Standalone WBI check & invalidation if the 7th tab does not appear after reboot |
 | [Disable, uninstall, and recover](docs/recovery.en.md) | Disable while keeping user data, remove preload, and `boot.guard` behavior |
-| [Full changelog](docs/changelog.en.md) | Complete release history from `v0.2.0` to `v0.7.1` |
+| [Full changelog](docs/changelog.en.md) | Complete release history from `v0.2.0` to `v0.7.2` |
 
 ### For color-science enthusiasts and developers
 

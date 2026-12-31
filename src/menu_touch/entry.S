@@ -59,6 +59,39 @@ zvt_spinal_got_off:
     .word 0
 
 .balign 4
+.global zvt_stock_mfm_handle
+.hidden zvt_stock_mfm_handle
+.thumb_func
+zvt_stock_mfm_handle:
+    push.w {r3-r11, lr}
+    add r7, sp, #0
+    mov r8, r0
+    ldr.w pc, 1f
+.balign 4
+.global zvt_resume_mfm_handle
+zvt_resume_mfm_handle:
+1:  .word 0
+
+.balign 4
+.global zvt_zoom_ratio
+.hidden zvt_zoom_ratio
+.thumb_func
+zvt_zoom_ratio:
+    push {r0, r1, r2, r3, r12, lr}
+    mov r0, r8
+    bl zvt_zoom_ratio_c
+    pop {r0, r1, r2, r3, r12, lr}
+    ldrh.w r3, [r7, #142]
+    str r3, [r7, #24]
+    ldmia r5!, {r0, r1, r2, r3}
+    stmia r6!, {r0, r1, r2, r3}
+    ldr.w pc, 1f
+.balign 4
+.global zvt_resume_zoom_ratio
+zvt_resume_zoom_ratio:
+1:  .word 0
+
+.balign 4
 .global zvt_bound_state
 .hidden zvt_bound_state
 .thumb_func

@@ -15,9 +15,9 @@ OUT = HERE / "build"
 sys.path.insert(0, str(HERE.parent))
 from arm_toolchain import arm_tool
 
-ENTRY_NAMES = ("prepare", "press", "release", "create_event", "spinal_zoom")
+ENTRY_NAMES = ("prepare", "press", "release", "create_event", "spinal_zoom", "mfm_handle", "zoom_ratio")
 BIND_NAMES = ("state_slot", "resume_press", "resume_release", "resume_create_event",
-              "resume_spinal_zoom", "spinal_got_off")
+              "resume_spinal_zoom", "spinal_got_off", "resume_mfm_handle", "resume_zoom_ratio")
 LINK = """SECTIONS {
     .text 0 : { *(.text*) *(.rodata*) }
     .other : { *(.data*) *(.bss*) *(COMMON) *(.got*) }
@@ -65,7 +65,7 @@ def build():
         if any(offset % 4 or image[offset:offset + 4] != bytes(4) for offset in slots.values()):
             raise ValueError("invalid binding slot")
         manifest = {
-            "abi": 3,
+            "abi": 5,
             "bytes": len(image),
             "sha256": hashlib.sha256(image).hexdigest(),
             "entries_thumb": entries,
@@ -74,11 +74,13 @@ def build():
         }
         if args.framed or args.out is not None:
             tbody = struct.pack(
-                "<11I",
+                "<15I",
                 entries["prepare"], entries["press"], entries["release"],
-                entries["create_event"], entries["spinal_zoom"],
+                entries["create_event"], entries["spinal_zoom"], entries["mfm_handle"],
+                entries["zoom_ratio"],
                 slots["state_slot"], slots["resume_press"], slots["resume_release"],
                 slots["resume_create_event"], slots["resume_spinal_zoom"], slots["spinal_got_off"],
+                slots["resume_mfm_handle"], slots["resume_zoom_ratio"],
             ) + image
             framed = struct.pack("<4sIII", b"ZVMT", manifest["abi"], len(tbody), zlib.crc32(tbody)) + tbody
             target = args.out if args.out is not None else (OUT / "zvc_menu_touch.zvmt.bin")

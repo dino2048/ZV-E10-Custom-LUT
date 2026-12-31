@@ -79,13 +79,38 @@ def active_stored_pack(camera, protected):
     return (path, checksum) if checksum is not None else None
 
 
-def cleanup_binary_backups(camera, current_backup, saved):
-    """Remove obsolete plugin binary backups after verified install, keeping only replaced user LUT bundles."""
+def _known_official_pack_md5s(extra_bytes=()):
+    known = set()
+    for data in extra_bytes:
+        if data:
+            known.add(md5(data))
+    packs_hist, _ = _load_official_pack_history()
+    known.update(packs_hist.keys())
+    bundles_dir = ROOT / "looks" / "bundles"
+    if bundles_dir.is_dir():
+        for p in bundles_dir.glob("*.bin"):
+            try:
+                known.add(md5(p.read_bytes()))
+            except OSError:
+                pass
+    return known
+
+
+def cleanup_binary_backups(camera, current_backup, saved, official_md5s=None):
+    """Remove obsolete plugin binary and official-pack backups after verified install, keeping only user LUT bundles."""
     keep_names = {BUNDLE, "stored-pack.bin"}
+    known = _known_official_pack_md5s() if official_md5s is None else set(official_md5s)
     kept_any = False
     for path, bak in saved.items():
         if Path(bak).name in keep_names:
-            kept_any = True
+            bak_chk = camera.digest(bak)
+            if bak_chk is not None and bak_chk in known:
+                try:
+                    camera.remove(bak)
+                except CameraError:
+                    kept_any = True
+            else:
+                kept_any = True
         else:
             try:
                 camera.remove(bak)
@@ -100,9 +125,24 @@ def cleanup_binary_backups(camera, current_backup, saved):
             f"{DEVICE_DIR}/backup-*/ld.so.preload"
         )
         camera.shell(
-            f"busybox rm -f {DEVICE_DIR}/backup-*/style_menu.bin {DEVICE_DIR}/backup-*/lut_view.bin; "
-            f"busybox rmdir {DEVICE_DIR}/backup-* 2>/dev/null || true"
+            f"busybox rm -f {DEVICE_DIR}/backup-*/style_menu.bin {DEVICE_DIR}/backup-*/lut_view.bin"
         )
+        # Reclaim historical backup-*/zve10_looks.bin and stored-pack.bin if they are known unmodified official packs.
+        if known:
+            out = camera.shell(
+                f"ls -1 {DEVICE_DIR}/backup-*/{BUNDLE} {DEVICE_DIR}/backup-*/stored-pack.bin 2>/dev/null || true"
+            )
+            for line in out.splitlines():
+                bak_path = line.strip()
+                if not bak_path.startswith(f"{DEVICE_DIR}/backup-"):
+                    continue
+                bak_chk = camera.digest(bak_path)
+                if bak_chk is not None and bak_chk in known:
+                    try:
+                        camera.remove(bak_path)
+                    except CameraError:
+                        pass
+        camera.shell(f"busybox rmdir {DEVICE_DIR}/backup-* 2>/dev/null || true")
     except CameraError:
         pass
 
@@ -425,8 +465,10 @@ def _seed_preset_packs_locked(camera, packs, *, all_available_packs=None,
     existing_packs = _migrate_legacy_active_pack(camera, existing_packs, preset_by_md5)
 
     # Refresh unmodified historical official packs in-place (never touch user-created/modified packs).
+    # When refresh_official is None, ask interactively (or print a tip non-interactively) so the user stays in control.
     refreshed = 0
-    if refresh_official and history:
+    if refresh_official is not False and history:
+        official_plan = []  # (kind, src_path, src_name, canonical, dest_path, new_data, new_digest, remove_only)
         for fname in list(existing_packs):
             fpath = f"{DEVICE_DIR}/packs/{fname}"
             chk = camera.digest(fpath)
@@ -447,18 +489,10 @@ def _seed_preset_packs_locked(camera, packs, *, all_available_packs=None,
                     # A user-modified pack occupies the canonical name; never overwrite it.
                     continue
                 if target_existing == new_digest:
-                    # Latest canonical pack already exists; remove obsolete renamed official pack.
-                    camera.remove(fpath)
-                    _update_last_sd_lut_if_matches(camera, fname, canonical)
-                    refreshed += 1
+                    official_plan.append(("pack", fpath, fname, canonical, target_dest, new_data, new_digest, True))
                     continue
-            _atomic_write_pack(camera, target_dest, new_data, new_digest)
-            if fname != canonical:
-                camera.remove(fpath)
-                _update_last_sd_lut_if_matches(camera, fname, canonical)
-            refreshed += 1
+            official_plan.append(("pack", fpath, fname, canonical, target_dest, new_data, new_digest, False))
 
-        # Also refresh the active bundle if it is an unmodified historical official bundle.
         active = f"{DEVICE_DIR}/{BUNDLE}"
         active_chk = camera.digest(active)
         if active_chk is not None and active_chk in history:
@@ -467,8 +501,43 @@ def _seed_preset_packs_locked(camera, packs, *, all_available_packs=None,
             if target_entry is not None:
                 new_data, new_digest = target_entry
                 if new_digest != active_chk:
-                    _atomic_write_pack(camera, active, new_data, new_digest)
-                    print(f"Refreshed active official bundle {active} -> {canonical}.")
+                    official_plan.append(("active", active, BUNDLE, canonical, active, new_data, new_digest, False))
+
+        if official_plan:
+            do_refresh = False
+            labels = [canonical for kind, _, _, canonical, _, _, _, _ in official_plan if kind == "pack"]
+            if not labels:
+                labels = [canonical for _, _, _, canonical, _, _, _, _ in official_plan]
+            if refresh_official is True:
+                do_refresh = True
+            elif refresh_official is None and sys.stdin is not None and sys.stdin.isatty():
+                shown = ", ".join(labels[:5]) + ("..." if len(labels) > 5 else "")
+                try:
+                    ans = input(
+                        f"Found {len(official_plan)} outdated official look pack(s) on camera ({shown}). "
+                        f"Upgrade them to the latest official versions (user packs untouched)? [Y/n] "
+                        f"(检测到机内有 {len(official_plan)} 个旧版官方滤镜包，是否升级到最新官方版，不动任何自建包？默认 Y): "
+                    ).strip().lower()
+                except EOFError:
+                    ans = ""
+                do_refresh = ans in ("", "y", "yes")
+            else:
+                # Non-interactive default: upgrade unmodified official packs unless --no-refresh-official is passed.
+                do_refresh = True
+
+            if do_refresh:
+                for kind, fpath, fname, canonical, target_dest, new_data, new_digest, remove_only in official_plan:
+                    if kind == "active":
+                        _atomic_write_pack(camera, active, new_data, new_digest)
+                        print(f"Refreshed active official bundle {active} -> {canonical}.")
+                    elif remove_only:
+                        camera.remove(fpath)
+                        _update_last_sd_lut_if_matches(camera, fname, canonical)
+                    else:
+                        _atomic_write_pack(camera, target_dest, new_data, new_digest)
+                        if fname != canonical:
+                            camera.remove(fpath)
+                            _update_last_sd_lut_if_matches(camera, fname, canonical)
                     refreshed += 1
 
         if refreshed:
@@ -477,7 +546,7 @@ def _seed_preset_packs_locked(camera, packs, *, all_available_packs=None,
             print(f"Refreshed {refreshed} unmodified historical official pack(s) (user packs untouched).")
 
     # Layer 2: inspect non-official (user-assembled / renamed) packs for old official looks by color-core MD5.
-    if refresh_official and look_hist and upgrade_custom_packs is not False:
+    if refresh_official is not False and look_hist and upgrade_custom_packs is not False:
         current_pack_md5s = {d for _, d in available_by_name.values()}
         latest_entries_by_id, current_pmd5s = _index_official_v2_entries(available_by_name)
         custom_candidates = []  # (path, display_label, old_md5, updated_bytes, upgraded_cnt)
@@ -534,10 +603,8 @@ def _seed_preset_packs_locked(camera, packs, *, all_available_packs=None,
                     ans = ""
                 do_upgrade = ans in ("", "y", "yes")
             else:
-                print(
-                    f"Tip: Found {total_slots} outdated official look(s) inside custom/assembled pack(s). "
-                    "Re-run with --upgrade-custom-packs to upgrade them in-place while keeping custom names & order."
-                )
+                # Non-interactive default: upgrade outdated official looks in-place unless --no-upgrade-custom-packs is passed.
+                do_upgrade = True
 
             if do_upgrade:
                 for path, label, _, updated, _ in custom_candidates:
@@ -620,8 +687,11 @@ def main():
     p.add_argument("--bundles-dir", type=Path, default=ROOT / "looks" / "bundles",
                    help="Directory of preset .bin packs to seed into /setting/zvc/packs/")
     p.add_argument("--no-seed-packs", action="store_true", help="Skip seeding preset packs")
-    p.add_argument("--no-refresh-official", action="store_true",
-                   help="Do not auto-refresh unmodified historical official packs already stored on camera")
+    refresh_grp = p.add_mutually_exclusive_group()
+    refresh_grp.add_argument("--refresh-official", action="store_true",
+                             help="Upgrade unmodified historical official packs already stored on camera without prompting")
+    refresh_grp.add_argument("--no-refresh-official", action="store_true",
+                             help="Do not refresh historical official packs already stored on camera")
     custom_grp = p.add_mutually_exclusive_group()
     custom_grp.add_argument("--upgrade-custom-packs", action="store_true",
                             help="Also in-place upgrade outdated official looks inside user-assembled/renamed packs without prompting")
@@ -666,6 +736,10 @@ def main():
             if not args.no_seed_packs:
                 packs, extras = _select_seed_packs(args.bundles_dir, include_extras=include_extras)
                 if packs:
+                    refresh_official = (
+                        True if args.refresh_official else
+                        False if args.no_refresh_official else None
+                    )
                     upgrade_custom = (
                         True if args.upgrade_custom_packs else
                         False if args.no_upgrade_custom_packs else None
@@ -673,7 +747,7 @@ def main():
                     _seed_preset_packs_locked(
                         camera, packs,
                         all_available_packs=packs + extras,
-                        refresh_official=not args.no_refresh_official,
+                        refresh_official=refresh_official,
                         upgrade_custom_packs=upgrade_custom,
                     )
                 if avail_extras and not include_extras:

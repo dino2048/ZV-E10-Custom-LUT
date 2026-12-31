@@ -17,7 +17,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1,
     UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5,
     UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R8, UC_ARM_REG_R9,
-    UC_ARM_REG_R10, UC_ARM_REG_SP,
+    UC_ARM_REG_R10, UC_ARM_REG_R11, UC_ARM_REG_SP,
 )
 
 IMAGE = 0x52000000
@@ -76,8 +76,11 @@ class TouchReplay:
         self.fn = False
         self.pb = False
         self.menu_open = False
+        self.orientation = 1
         self.keys = []
         self.created_events = []
+        self.pushed_events = []
+        self.mfm_events = []
         self.spinal_events = []
         self.caution = self.cam.word(self.cam.root) - 0xfab968
         old_dispatch = self.cam.dispatch
@@ -88,15 +91,15 @@ class TouchReplay:
         # the exact framed module from the selected boot kit in both modes.
         blob = (BOOT_BUILD / "zvc_menu_touch.bin").read_bytes()
         magic, abi, length, crc = struct.unpack_from("<4sIII", blob)
-        assert (magic, abi, length, crc) == (b"ZVMT", 3, len(blob) - 16, zlib.crc32(blob[16:]))
-        image = blob[60:]
-        offsets = struct.unpack_from("<11I", blob, 16)
-        self.manifest["entries_thumb"] = dict(zip(("prepare", "press", "release", "create_event", "spinal_zoom"), offsets[:5]))
-        self.manifest["binding_slots"] = dict(zip(("state_slot", "resume_press", "resume_release", "resume_create_event", "resume_spinal_zoom", "spinal_got_off"), offsets[5:]))
+        assert (magic, abi, length, crc) == (b"ZVMT", 5, len(blob) - 16, zlib.crc32(blob[16:]))
+        image = blob[76:]
+        offsets = struct.unpack_from("<15I", blob, 16)
+        self.manifest["entries_thumb"] = dict(zip(("prepare", "press", "release", "create_event", "spinal_zoom", "mfm_handle", "zoom_ratio"), offsets[:7]))
+        self.manifest["binding_slots"] = dict(zip(("state_slot", "resume_press", "resume_release", "resume_create_event", "resume_spinal_zoom", "spinal_got_off", "resume_mfm_handle", "resume_zoom_ratio"), offsets[7:]))
         if BOOT_BUILD.name != "flight-diag":
             assert hashlib.sha256(image).hexdigest() == self.manifest["sha256"]
         size = (len(image) + 4095) & ~4095
-        assert 0 < len(image) <= 8192 and self.manifest["state_bytes"] <= HOST - STATE
+        assert 0 < len(image) <= 12288 and self.manifest["state_bytes"] <= HOST - STATE
         self.u.mem_map(IMAGE, size)
         self.u.mem_map(STATE, 0x4000)
         self.u.mem_map(V4, 0x400000)
@@ -110,15 +113,19 @@ class TouchReplay:
                             ("resume_release", LIBOBJ + RELEASE + 13),
                             ("resume_create_event", LIBOBJ + CREATE_EVENT + 11),
                             ("resume_spinal_zoom", LIBOBJ + SPINAL_ZOOM + 11),
-                            ("spinal_got_off", self.spinal_got_off)):
+                            ("spinal_got_off", self.spinal_got_off),
+                            ("resume_mfm_handle", LIBOBJ + 0x145178 + 9),
+                            ("resume_zoom_ratio", LIBOBJ + 0x1c4f72 + 11)):
             put32(self.u, IMAGE + self.manifest["binding_slots"][name], value)
         self.u.mem_protect(IMAGE, size, UC_PROT_READ | UC_PROT_EXEC)
         self.u.mem_protect(STATE, 0x1000, 3)  # RW, no execute.
-        self.u.mem_write(HOST, words(3, 36, 1, self.firmware, LIBOBJ, 0x135d000, BASES, 0, 0))
+        self.u.mem_write(HOST, words(5, 36, 1, self.firmware, LIBOBJ, 0x135d000, BASES, 0, 0))
         self.u.mem_write(BASES, words(VIEW, self.caution, OBJECT, BRIDGE))
-        self.u.mem_write(BRIDGE, words(0, 0, 0, 0, 0x3154565a, 0, 0, 0))
+        self.u.mem_write(BRIDGE, words(0, 0, 0, 0, 0x3154565a, 0, 0, 0, 0))
         self.u.mem_write(LIBOBJ + 0x11c000, LIBOBJ_ORIGINAL[0x11c000:0x11d000])
         assert self.u.mem_read(LIBOBJ + CREATE_EVENT, 10) == bytes.fromhex(CREATE_EVENT_SIG)
+        self.u.mem_write(LIBOBJ + 0x145000, LIBOBJ_ORIGINAL[0x145000:0x146000])
+        assert self.u.mem_read(LIBOBJ + 0x145178, 8) == bytes.fromhex("2de9f84f00af8046")
         self.u.mem_map(LIBOBJ + 0xa85000, 0x1000)
         self.u.mem_write(LIBOBJ + 0xa85000, LIBOBJ_ORIGINAL[0xa85000:0xa86000])
         assert self.u.mem_read(LIBOBJ + SPINAL_ZOOM, 10) == bytes.fromhex(SPINAL_ZOOM_SIG)
@@ -135,8 +142,10 @@ class TouchReplay:
         put32(self.u, STATE + 0x800, WIDGET_SYSTEM)
         for address in (UNIT, CACHE, LIBOBJ + PRESS + 12, LIBOBJ + RELEASE + 12,
                         LIBOBJ + CREATE_EVENT + 10, LIBOBJ + SPINAL_ZOOM + 10,
+                        LIBOBJ + 0x145178 + 8, LIBOBJ + 0x12c714,
                         VIEW + 0x2f5f64, VIEW + 0x2f77f4,
-                        VIEW + 0x590bb4, VIEW + 0x591370, VIEW + 0x59140c, LIBOBJ + 0x5f05ae, LIBOBJ + 0x613bd0,
+                        VIEW + 0x590bb4, VIEW + 0x591370, VIEW + 0x59140c, VIEW + 0x5b9584,
+                        VIEW + 0x24ce24, VIEW + 0x21dad4, LIBOBJ + 0x5f05ae, LIBOBJ + 0x613bd0,
                         self.caution + 0xb8e126, self.caution + 0xb8e0ca,
                         self.caution + 0xb8e5ea, LIBOBJ + 0x12c650, V4 + 0x23249e):
             self.u.hook_add(UC_HOOK_CODE, self.native, begin=address, end=address)
@@ -244,6 +253,10 @@ class TouchReplay:
             pass
         elif address == VIEW + 0x590bb4:
             result = int(self.menu_open)
+        elif address == VIEW + 0x5b9584:
+            result = int(self.orientation)
+        elif address in (VIEW + 0x24ce24, VIEW + 0x21dad4):
+            result = 0
         elif address == LIBOBJ + 0x5f05ae:
             put32(u, r3, self.lookup_error)
             result = 0 if self.lookup_error else OBJECT
@@ -264,6 +277,24 @@ class TouchReplay:
             self.cam.select_index(r0, r1)
         elif address == LIBOBJ + 0x12c650:
             self.keys.append((r0, r1))
+            result = 0
+        elif address == LIBOBJ + 0x12c714:
+            self.pushed_events.append(r0)
+            result = 0
+        elif address == LIBOBJ + 0x145178 + 8:
+            ev_ptr = u.reg_read(UC_ARM_REG_R8)
+            vptr, xy, st, _, flags = struct.unpack("<5I", u.mem_read(ev_ptr, 20))
+            y = struct.unpack("<h", struct.pack("<H", xy & 0xffff))[0]
+            x = struct.unpack("<h", struct.pack("<H", (xy >> 16) & 0xffff))[0]
+            self.mfm_events.append((x, y, st, flags & 0xf))
+            sp = u.reg_read(UC_ARM_REG_SP)
+            frame = struct.unpack("<10I", u.mem_read(sp, 40))
+            for reg, saved in zip((UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5,
+                                   UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R8,
+                                   UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_R11,
+                                   UC_ARM_REG_LR), frame):
+                u.reg_write(reg, saved)
+            u.reg_write(UC_ARM_REG_SP, sp + 40)
             result = 0
         elif address == V4 + 0x23249e:
             assert r0 == FN
@@ -333,6 +364,15 @@ class TouchReplay:
         sz_entry = IMAGE + self.manifest["entries_thumb"]["spinal_zoom"]
         self.u.mem_write(LIBOBJ + SPINAL_ZOOM, bytes.fromhex("dff800f0") + words(sz_entry) + bytes.fromhex("00bf"))
         self.u.ctl_remove_cache(LIBOBJ + SPINAL_ZOOM, LIBOBJ + SPINAL_ZOOM + 10)
+        mfm_entry = IMAGE + self.manifest["entries_thumb"]["mfm_handle"]
+        self.u.mem_write(LIBOBJ + 0x145178, bytes.fromhex("dff800f0") + words(mfm_entry))
+        self.u.ctl_remove_cache(LIBOBJ + 0x145178, LIBOBJ + 0x145178 + 8)
+
+    def mfm(self, x, y, st, fid=0, vptr=0x11111111):
+        ev_addr = STATE + 0x940
+        xy = ((x & 0xffff) << 16) | (y & 0xffff)
+        self.u.mem_write(ev_addr, words(vptr, xy, st, 0, fid, 0))
+        return self.cam.call((LIBOBJ + 0x145178) | 1, ev_addr)
 
     def create_event(self, ev_id, flag=4):
         return self.cam.call((LIBOBJ + CREATE_EVENT) | 1, 0x12340000, ev_id, flag)
@@ -687,6 +727,11 @@ class MenuTouchArm(unittest.TestCase):
         # Site validation now belongs to the boot loader, not zvt_prepare.
         from test_boot_arm import Boot, DATA
         image = (BOOT_BUILD / "zvc_menu_touch.bin").read_bytes()
+        # Positive boot gate check: valid image installs all 6 touch gates cleanly.
+        ok_boot = Boot(pack_bundle(fixture_recipes()[:1]))
+        ok_boot.files[DATA + "zvc_menu_touch.bin"] = image
+        self.assertEqual(ok_boot.run(), 0)
+        self.assertIn(b"menu touch gates installed", ok_boot.logs)
         for offset in (PRESS, RELEASE):
             boot = Boot(pack_bundle(fixture_recipes()[:1]))
             boot.files[DATA + "zvc_menu_touch.bin"] = image
@@ -1271,6 +1316,116 @@ class MenuTouchArm(unittest.TestCase):
                 (7, 0x800001f3, 0x0002),
             ],
         )
+
+    def test_playback_pinch_zoom_and_vertical_swipe(self):
+        r = self.r
+        r.install()
+        vm, photo = STATE + 0x3800, STATE + 0x3900
+        put32(r.u, vm, 2)
+        r.u.mem_write(photo, words(VIEW + 0xba68a8, 1))  # ViewSinglePb
+        put32(r.u, vm + 0x74, photo)
+
+        # 1. Rotation-aware swipe in ViewSinglePb (reads top + 0x16c: 0=0deg, 1=90deg, 2=180deg, 3=270deg):
+        #    disp_rot=3 (270deg): vertical swipe up (dy<0) -> RIGHT (0x15010082), down (dy>0) -> LEFT (0x15010072).
+        put32(r.u, photo + 0x16c, 3)
+        r.keys.clear()
+        r.event(True, 300, 300)
+        r.event(False, 302, 230)
+        self.assertEqual(r.keys, [(0x15010082, 4), (0x15010082, 2)])
+        r.keys.clear()
+        r.event(True, 300, 200)
+        r.event(False, 298, 270)
+        self.assertEqual(r.keys, [(0x15010072, 4), (0x15010072, 2)])
+        #    disp_rot=1 (90deg): inverted! down (dy>0) -> RIGHT (0x15010082), up (dy<0) -> LEFT (0x15010072).
+        put32(r.u, photo + 0x16c, 1)
+        r.keys.clear()
+        r.event(True, 300, 200)
+        r.event(False, 298, 270)
+        self.assertEqual(r.keys, [(0x15010082, 4), (0x15010082, 2)])
+        r.keys.clear()
+        r.event(True, 300, 300)
+        r.event(False, 302, 230)
+        self.assertEqual(r.keys, [(0x15010072, 4), (0x15010072, 2)])
+        #    disp_rot=2 (180deg): horizontal swipe inverted! dx<0 -> RIGHT, dx>0 -> LEFT.
+        put32(r.u, photo + 0x16c, 2)
+        r.keys.clear()
+        r.event(True, 300, 200)
+        r.event(False, 200, 202)
+        self.assertEqual(r.keys, [(0x15010082, 4), (0x15010082, 2)])
+        put32(r.u, photo + 0x16c, 0)
+
+        # 2. Deterministic 1.10x pinch-open from ViewSinglePb (surviving 0x17005002 suspend):
+        #    dist=100 -> dist=140 (>=1.08x) => locks opening target=110 (1.10x) -> enters ViewZoomPb via 0x15010202.
+        r.mfm_events.clear()
+        r.keys.clear()
+        r.mfm(200, 240, 1, fid=0)
+        self.assertEqual(r.mfm_events, [(200, 240, 1, 0)])
+        r.mfm(300, 240, 1, fid=1)
+        self.assertEqual(r.mfm_events[-1], (200, 240, 0, 0))  # synthetic fid=0 UP
+        r.mfm(340, 240, 0x80000001, fid=1)  # dist=140 -> locks 110 (1.10x) -> enter ViewZoomPb
+        self.assertEqual(r.keys, [(0x15010202, 4), (0x15010202, 2)])
+
+        #    Emit 0x17005002 (touch transition suspend) BEFORE zvt_zoom_ratio runs: must preserve 110 target!
+        r.mfm(0, 0, 1, fid=0, vptr=0x17005002)
+
+        #    Verify zvt_zoom_ratio hook at libObj+0x1c4f72 overrides stock curMagRatio=590 -> 110,
+        #    updates first (+16) and index (+13 >= 2), and clears pinch_opening/pinch_pending!
+        frame_r7 = STATE + 0xa00
+        src_r5 = STATE + 0xb00
+        dst_r6 = STATE + 0xb40
+        r.u.mem_write(src_r5, words(0x11, 0x22, 0x33, 0x44))
+        zs = bytearray(18)
+        struct.pack_into("<HHHHHBBHH", zs, 2, 590, 6000, 800, 250, 590, 16, 12, 0, 590)
+        r.u.mem_write(frame_r7 + 132, bytes(zs))
+        def run_zoom_ratio_hook():
+            r.u.reg_write(UC_ARM_REG_R7, frame_r7)
+            r.u.reg_write(UC_ARM_REG_R8, frame_r7 + 132)
+            r.u.reg_write(UC_ARM_REG_R5, src_r5)
+            r.u.reg_write(UC_ARM_REG_R6, dst_r6)
+            r.u.emu_start(IMAGE + r.manifest["entries_thumb"]["zoom_ratio"], LIBOBJ + 0x1c4f72 + 10, count=10000)
+
+        run_zoom_ratio_hook()
+        self.assertEqual(struct.unpack("<H", r.u.mem_read(frame_r7 + 142, 2))[0], 110)
+        self.assertEqual(struct.unpack("<H", r.u.mem_read(frame_r7 + 148, 2))[0], 110)
+        self.assertGreaterEqual(r.u.mem_read(frame_r7 + 145, 1)[0], 2)  # index >= 2 prevents check ZOOM Cancel!
+        self.assertEqual(struct.unpack("<I", r.u.mem_read(frame_r7 + 24, 4))[0], 110)
+        self.assertEqual(bytes(r.u.mem_read(dst_r6, 16)), words(0x11, 0x22, 0x33, 0x44))
+
+        # Lift both fingers -> next single-finger tap passes through to stock MFM cleanly.
+        r.mfm(340, 240, 0, fid=1)
+        r.mfm(200, 240, 0, fid=0)
+        r.mfm(150, 150, 1, fid=0)
+        self.assertEqual(r.mfm_events[-1], (150, 150, 1, 0))
+        r.mfm(150, 150, 0, fid=0)
+
+        # 3. In ViewZoomPb (0xc18cf0): pinch-in from 110% -> 100% stays in ViewZoomPb (idx>=2, no premature exit),
+        #    slight over-pinch (91%) ALSO stays in ViewZoomPb (damped!), and deliberate pinch (<=82%, >=28px) exits!
+        put32(r.u, photo, VIEW + 0xc18cf0)
+        r.keys.clear()
+        r.mfm(100, 240, 1, fid=0)
+        r.mfm(300, 240, 1, fid=1)  # dist0=200, base_ratio=110
+        r.mfm(282, 240, 0x80000001, fid=1)  # dist=182 -> raw_goal=100 -> Zoom Out to 100% (stays open!)
+        self.assertEqual(r.keys, [(0x150200b2, 4), (0x150200b2, 2)])
+        r.keys.clear()
+        r.mfm(275, 240, 0x80000001, fid=1)  # still pending -> no queue flood!
+        self.assertEqual(r.keys, [])
+        run_zoom_ratio_hook()  # renderer consumes 100% frame (idx>=2 keeps ViewZoomPb open, clears pending!)
+        self.assertGreaterEqual(r.u.mem_read(frame_r7 + 145, 1)[0], 2)
+        r.mfm(266, 240, 0x80000001, fid=1)  # dist=166 -> raw_goal=91 (>82) -> damped, NO accidental exit!
+        self.assertEqual(r.keys, [])
+        r.mfm(245, 240, 0x80000001, fid=1)  # dist=145 -> raw_goal=80 <= 82 & widest(200)>=173 -> ENTER exit!
+        self.assertEqual(r.keys, [(0x15010042, 4), (0x15010042, 2)])
+        r.mfm(245, 240, 0, fid=1)
+        r.mfm(100, 240, 0, fid=0)
+
+        # 4. Non-playback view passes 2-finger events straight through to stock MFM.
+        put32(r.u, photo, VIEW + 0xba7f38)
+        r.keys.clear()
+        r.mfm_events.clear()
+        r.mfm(100, 200, 1, fid=0)
+        r.mfm(300, 200, 1, fid=1)
+        self.assertEqual(r.keys, [])
+        self.assertEqual(r.mfm_events, [(100, 200, 1, 0), (300, 200, 1, 1)])
 
 
 if __name__ == "__main__":

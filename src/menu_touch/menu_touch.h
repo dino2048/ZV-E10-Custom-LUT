@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 enum {
-    ZVT_ABI = 3,
+    ZVT_ABI = 5,
     ZVT_RELEASE = 0x618000,
     ZVT_PRESS = 0x61810c,
     ZVT_HIT = 0x613334,
@@ -15,6 +15,10 @@ enum {
     ZVT_SPINAL_ZOOM = 0xa85b34,
     ZVT_SPINAL_ZOOM_PROLOGUE = 10,
     ZVT_SPINAL_ZOOM_GOT_OFF = 0xa85e88,
+    ZVT_MFM_HANDLE = 0x145178,
+    ZVT_MFM_PROLOGUE = 8,
+    ZVT_ZOOM_RATIO = 0x1c4f72,
+    ZVT_ZOOM_RATIO_PROLOGUE = 10,
     ZVT_ZOOM_STOCK = 0,
     ZVT_ZOOM_DISABLE = 1,
     ZVT_TAB = 1,
@@ -23,19 +27,20 @@ enum {
     ZVT_MAGIC = 0x544d565au,        /* ZVMT */
     ZVT_BRIDGE_READY = 0x3154565au, /* ZVT1 */
     ZVT_CAVE_OFFSET = 0x1200u,
-    ZVT_LIMIT = 8192u,
+    ZVT_LIMIT = 12288u,
 };
 
 typedef struct {
     uint32_t press, release, create_event, spinal_zoom, ready;
     uint32_t zoom_w_ev, zoom_t_ev, zoom_seq;
+    uint32_t mfm_handle, zoom_ratio;
 } ZvtBridge;
 
 typedef struct {
     uint32_t magic, abi, size, crc;
-    uint32_t entry_prepare, entry_press, entry_release, entry_create_event, entry_spinal_zoom;
+    uint32_t entry_prepare, entry_press, entry_release, entry_create_event, entry_spinal_zoom, entry_mfm_handle, entry_zoom_ratio;
     uint32_t slot_state, slot_resume_press, slot_resume_release, slot_resume_create_event;
-    uint32_t slot_resume_spinal_zoom, slot_spinal_got_off;
+    uint32_t slot_resume_spinal_zoom, slot_spinal_got_off, slot_resume_mfm_handle, slot_resume_zoom_ratio;
 } ZvtImageHeader;
 
 typedef struct ZvtNode {
