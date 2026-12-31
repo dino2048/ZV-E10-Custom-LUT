@@ -71,13 +71,14 @@
 
 ## 🆕 近期更新
 
+- **`v0.7.3`**：修复老富士数码包（`03-fuji-digital-12.bin` 及 `01-default-18.bin` 共享 6 款）中 10 款彩色富士因上游历史导出自带偏洋红前置白平衡误差（`W_err ≈ [1.068, 1.0, 1.025]`）导致的偏红/偏洋红问题（[#21](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/21)、[#28](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/28)），在输入侧做无泄漏白平衡逆补偿并用 `lut129` 重抛光网格，中性灰 `a*` 从 `+2.0～+4.9` 回归中性、留出测试集 ΔE00 全面下降 `0.6～0.9`，旧包支持 `tools/install.py` 一键无损升级。
 - **`v0.7.2`**：新增照片回放**双指连续缩放**（`1.10×` 温和起步、1:1 比例跟手放大缩小、防误退阻尼与退出自动重置）及**四角度实时旋转感知滑图**（0°/90°/180°/270° 始终顺着人眼看到的左右方向切图）；新增安装器**两层无损官方滤镜升级**（未改动官方包整包刷新 + 自定义拼包内官方滤镜原地换芯，保留包名/顺序/中文名与自训滤镜，并自动清理已知官方旧包备份）；新增 **BIONZ X（CXD90045）SA-DSP 微架构白皮书与离线反汇编工具**（[sa-dsp-architecture.md](docs/sa-dsp-architecture.md)）。
 - **`v0.7.1`**：修复回放连续删除多张照片触发「正在修复数据库」并重启的问题；修复自定义滤镜低强度（`1–9`）过渡起点未对齐原厂标准（`ST`）的问题。
 - **`v0.7.0`**：新增原生**「水平仪叠加直方图」**（第 7 标签第 5 页「扩展工具」第 3 行，支持拍照与视频/S&Q 且自动避让拨轮提示，[#22](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/22)）与只读**插件版本号**显示（[#17](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/17)）；基于实机标定的 `still_sub1` Gamma 轴与全档位单色消色门禁全面升级训练器并重训全部 **11 套品牌包**，同时新增 **2 套光谱暗房相纸包（32 款，`spektrafilm` CC BY-SA 4.0）** 与 **1 套富士官方 GFX Eterna 55 补充包（10 款）**；修复 **1080p 120fps 开 LUT 偶发 60Hz 横线**、**双重曝光高细节无叠影与二次进入卡死**（[#23](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/23)），以及同槽数包内容指纹识别、中文包名校验、老版用户包迁移与 18 包上限防挤占、对焦包围/双重曝光互斥及 32 槽 EXIF 并发队列等稳定性问题（[#24](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/24)、[#25](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/25)）。
 - **`v0.6.6`**：新增双重曝光设置持久化（自动记住混合模式与连续拍摄开关）；修复对焦包围 `A→B` 选点向导 Bit 6 掩码，并将 `fb.cfg` / `exif.cfg` 升级为断电安全原子写入。
 - **`v0.6.5`**：修复双重曝光与对焦包围左上角 OSD 浮窗在部分菜单切换后因原厂粘滞状态位（Bit 6）被误屏蔽的问题；升级**对焦包围 V2 线性步进控制模型**，彻底消除近距/跨距拍摄的过冲回拉与焦点漂移。
 
-> 从 `v0.3.0+` 升级只需重跑 `tools/install.py`（自动保留现有滤镜包、屏幕校色与微调）。完整历史见 **[更新日志（v0.2.0 – v0.7.2）](docs/changelog.md)**。
+> 从 `v0.3.0+` 升级只需重跑 `tools/install.py`（自动保留现有滤镜包、屏幕校色与微调）。完整历史见 **[更新日志（v0.2.0 – v0.7.3）](docs/changelog.md)**。
 
 ## 🚀 快速开始
 
@@ -105,7 +106,7 @@
 | [预置滤镜包](looks/README.md) | 查看 14 套预置滤镜包清单、单独下载及拟合来源 |
 | [暖启动镜像（WBI）处理](docs/wbi.md) | 装完重启未出现「自定义」标签时的独立 WBI 检查与失效步骤 |
 | [停用、卸载与恢复](docs/recovery.md) | 保留数据停用插件、移除预加载配置与 `boot.guard` 启动保护说明 |
-| [完整更新日志](docs/changelog.md) | `v0.2.0` 至 `v0.7.2` 历次功能新增与问题修复记录 |
+| [完整更新日志](docs/changelog.md) | `v0.2.0` 至 `v0.7.3` 历次功能新增与问题修复记录 |
 
 ### 给色彩科学爱好者与开发者
 
@@ -147,5 +148,6 @@
 | 原生菜单与 Fn 触控 | Prism（`MTF2`，许可见 [PRISM-LICENSE.txt](src/menu_touch/PRISM-LICENSE.txt)） | ZV-E10 原厂菜单与 Fn 触控早期原型参考；本项目在此基础上重构为开机预加载模块，适配第 7 标签与自定义弹窗，新增照片回看滑动与变焦拨杆重映射，并修复原生子页重启（[#16](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/16)）、弹窗确认错位及切页未刷新实时值/灰显等问题 |
 | 光谱胶片与暗房模型 | [andreavolpato/spektrafilm](https://github.com/andreavolpato/spektrafilm)（Andrea Volpato，[CC BY-SA 4.0](looks/bundles/SPEKTRAFILM_LICENSE.txt)） | 12 / 13 两套光谱暗房相纸扩展包的物理乳剂、相纸印相与反转片直扫光谱模拟来源 |
 | 社区实测与反馈 | [@hlpers9183-bit](https://github.com/hlpers9183-bit) | 实测标定 5×9×9 网格 `Cb/Cr` 非线性压扩模型用于滤镜重训（[#4](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/4)），反馈自动 HDR 合成重启（[#6](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/6)）与非 `3:2` 纵横比双重曝光取景叠影问题（[#20](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/20)），并系统梳理了旧版包迁移、双重曝光、对焦包围与训练链路问题清单（[#24](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/24)、[#25](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/25)） |
+| 社区实测与反馈 | [@2662368304](https://github.com/2662368304) | 定量排查并定位上游富士历史导出（10 款彩色模拟）的前置偏洋红白平衡误差根因，提出无测试集泄漏的输入侧白平衡逆补偿方案（[#28](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/28)） |
 
 项目代码许可和第三方声明见 [LICENSE](LICENSE) 与 [licenses/](licenses/)。拟合目标来源见[默认滤镜清单](looks/README.md)。

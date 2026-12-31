@@ -6,7 +6,7 @@
 
 | 下载 | 内容 |
 | --- | --- |
-| [01-default-18.bin](bundles/01-default-18.bin) | 按品牌排列的默认 18 款，含 Leica M9 Standard 和四款胶片风格 |
+| [01-default-18.bin](bundles/01-default-18.bin) | 按品牌排列的默认 18 款，含索尼/富士/理光/徕卡/哈苏 `HNCS X1D II` 与四款胶片风格 |
 | [02-sony-creative-11.bin](bundles/02-sony-creative-11.bin) | 索尼创意外观 11 款（`ST / PT / NT / VV / VV2 / FL / FL2 / FL3 / IN / SH / BW`） |
 | [03-fuji-digital-12.bin](bundles/03-fuji-digital-12.bin) | 富士数码胶片模拟 12 款（RFCEX 目标，二阶曲率非线性网格重训） |
 | [04-fuji-film-12.bin](bundles/04-fuji-film-12.bin) | 富士实体胶片 12 款（`F3513DI D55/D60/D65`、`Pro 400H / 160C / 800Z`、`Superia 200/800/1600`、`Reala 100`、`Velvia 50`、`Provia 100F`） |
@@ -28,9 +28,10 @@
 | 槽位 | 品牌 | 机内名称 |
 | --- | --- | --- |
 | 01–05 | 索尼 | `FL`、`FL2`、`FL3`、`IN`、`PT` |
-| 06–11 | 富士 | `Provia`、`Classic Chrome`、`Classic Neg.`、`Reala Ace`、`Nostalgic Neg.`、`Acros` |
-| 12–13 | 理光 | `GR Positive Film`、`GR Negative Film` |
-| 14 | 徕卡 | `Leica M9 Standard` |
+| 06–10 | 富士 | `Provia`、`Classic Chrome`、`Classic Neg.`、`Reala Ace`、`Nostalgic Neg.` |
+| 11–12 | 理光 | `GR Positive Film`、`GR Negative Film` |
+| 13 | 徕卡 | `Leica M9 Standard` |
+| 14 | 哈苏 | `HNCS X1D II` |
 | 15–17 | 柯达 | `Kodak Portra 400`、`Kodak Gold 200`、`Kodak 2383` |
 | 18 | CineStill | `CineStill 800T` |
 

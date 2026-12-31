@@ -15,15 +15,15 @@
     },
     "zve10_looks.bin": {
       "bytes": 39696,
-      "sha256": "5e95a9380e44241b7857e284dafd2fe414ec0cdae620a9fbf7fbdc6049048368"
+      "sha256": "5924f960c986d2725a4546dc09d9534aee45bea96aa3dc13dbfdde07bd193e0a"
     },
     "zvc_boot.elf": {
       "bytes": 37484,
-      "sha256": "a9f83a7194c672bcba60e69bada22d45fc442154abb4528bff9ccf47a9c99a52"
+      "sha256": "0bcdca1316ff2e18320ecc2dfaf0c9a767201743c8763e0936a17dcf35a43059"
     },
     "libzvc_preload.so": {
       "bytes": 117856,
-      "sha256": "8c1c04ce54bed7281092170af96e8f87558910ac5147a1a8fe2ba2e20ffbc40c"
+      "sha256": "3a7edf0cb322ee70be154192eeff2adc2421bfc5196308a829f163f2345520e7"
     },
     "zvc_lcd_ui.bin": {
       "bytes": 6564,

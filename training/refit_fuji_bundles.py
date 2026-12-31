@@ -253,7 +253,7 @@ def main():
     bundles = {name: (args.baseline_dir / name).read_bytes() for name in (default_name, fuji_name)}
     sources = {name: read_bundle(data) for name, data in bundles.items()}
     expected_fuji_ids = {f'fuji-{k}' for k in FUJI}
-    expected_shared_ids = {'fuji-provia', 'fuji-cc', 'fuji-nc', 'fuji-reala', 'fuji-nn', 'fuji-acros'}
+    expected_shared_ids = {'fuji-provia', 'fuji-cc', 'fuji-nc', 'fuji-reala', 'fuji-nn'}
     if len(sources[default_name]) != 18:
         raise RuntimeError(f'{default_name}: expected 18 slots in default bundle, got {len(sources[default_name])}')
     fuji_ids_actual = [r['id'] for r in sources[fuji_name]]

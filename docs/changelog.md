@@ -6,6 +6,10 @@
 
 ---
 
+- **`v0.7.3`**：
+  - **修复富士模拟滤镜偏红 / 偏洋红问题（[#21](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/21)、[#28](https://github.com/dino2048/ZV-E10-Custom-LUT/issues/28)，特别感谢 [@2662368304](https://github.com/2662368304) 的定量定位）**：针对上游 `M4-LUT-training-assets.zip` 中 10 款历史彩色富士导出（除受控 as-shot 白平衡的 `Classic Chrome` 与单色 `Acros` 外）自带的恒定前置偏洋红白平衡误差（`W_err ≈ [1.068, 1.0, 1.025]`），仅用训练集估计并做亮度归一化 `W_norm` 后在输入侧逆补偿、代数还原第一段 3×3 矩阵并用精确固件 `lut129` 重拟合与整数抛光 `5×9×9` 网格；全部 10 款彩色富士在 ZV-E10 标定灰轴上的 `a*` 由 `+2.0～+4.9` 回归接近 `0`（如 `Provia +3.69 → +0.42`、`Velvia +4.91 → +0.92`、`Astia +3.21 → +0.04`、`Reala Ace +2.89 → +0.23`），留出测试集 ΔE00 同步下降 `0.6～0.9`。
+  - 同步更新 `03-fuji-digital-12.bin`、`01-default-18.bin`（同时将默认 18 款中的黑白 `Acros` 替换为哈苏 `HNCS X1D II`，使默认包覆盖索尼/富士/理光/徕卡/哈苏/柯达/CineStill）、`prebuilt/zve10_looks.bin`，并将旧版整包与单款滤镜指纹登记至 `looks/official_pack_hashes.json`，老用户重跑 `tools/install.py` 即可自动无损升级（含自定义拼包原地换芯）。
+  - 机内扩展工具页面版本号同步更新为 `v0.7.3`。
 - **`v0.7.2`**：
   - **新增照片回放双指连续缩放（FW 2.02 / 2.03，`ZVT_ABI = 5`）**：挂接 `libObj.so` `MultiFingerManager::handleEvent`（`0x145178`）与 `calcNextZoomStatus` 返回点（`0x1c4f72`），支持从单张回放双指张开以 `1.10×` 温和起步（兼容 `0x17005002` 视图切换事件不回退原厂 `5.55×`）、放大界面内 1:1 比例跟手连续缩放（单帧在途锁 + 最新值邮箱零额外帧滞后）、按真实 `ZoomStatus.min` 反算步进并钳位 `index >= 2` 防止 `check ZOOM Cancel` 误弹退出、分级防误退阻尼与过捏合 `ENTER` 干净退出、退出自动镜像原厂 `resetAllFingers()` 清零，且不影响原厂双击与实体变焦杆放大（FW 2.03 实机验证通过）。
   - **新增照片回放四角度实时旋转感知滑图**：直接读取 `ViewSinglePb + 0x16c` 缓存的当前生效显示旋转角（`0° / 90° / 180° / 270°`，自动跟随机身「显示旋转」开关），横拿、倒置与左右竖握均始终顺着人眼看到的左右方向划屏切图（FW 2.03 四角度实机验证通过）。

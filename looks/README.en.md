@@ -28,9 +28,10 @@ All 14 prebuilt bundles (11 default brand packs + 3 optional add-on packs: 2 spe
 | Slots | Brand | In-camera names |
 | --- | --- | --- |
 | 01–05 | Sony | `FL`, `FL2`, `FL3`, `IN`, `PT` |
-| 06–11 | Fujifilm | `Provia`, `Classic Chrome`, `Classic Neg.`, `Reala Ace`, `Nostalgic Neg.`, `Acros` |
-| 12–13 | Ricoh | `GR Positive Film`, `GR Negative Film` |
-| 14 | Leica | `Leica M9 Standard` |
+| 06–10 | Fujifilm | `Provia`, `Classic Chrome`, `Classic Neg.`, `Reala Ace`, `Nostalgic Neg.` |
+| 11–12 | Ricoh | `GR Positive Film`, `GR Negative Film` |
+| 13 | Leica | `Leica M9 Standard` |
+| 14 | Hasselblad | `HNCS X1D II` |
 | 15–17 | Kodak | `Kodak Portra 400`, `Kodak Gold 200`, `Kodak 2383` |
 | 18 | CineStill | `CineStill 800T` |
 
