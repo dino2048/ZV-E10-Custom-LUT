@@ -112,6 +112,7 @@
 | [色彩科学、硬件四管道与插件架构](docs/technical.md) | BIONZ X 四管道原理、三代／四代机差异与 LUT 拟合误差 |
 | [四管道滤镜训练流水线](training/README.md) | `.cube` / `.dcp` / 调色图 → `.zvelook` 训练工具（纯 NumPy/SciPy） |
 | [BIONZ X 成像与菜单开发笔记](docs/bionz-x-dev-notes.md) | 固件底层实现与跨机型移植参考（A6400 / A7 III 等） |
+| [BIONZ X SA-DSP（`B4`）微架构与指令集研究](docs/sa-dsp-architecture.md) | CXD90045 SA-DSP 16-bit 标量核 ISA、ARM↔DSP MMIO 桥接、192-bit `PE_VLIW3` 与 [离线解析工具](tools/sa_dsp_inspect.py) |
 | [构建与离线验证](CONTRIBUTING.md) | 从源码编译与运行离线单测 / Unicorn ARM 仿真测试 |
 | [Agent 协作指引](AGENTS.md) | 供 AI 助手辅助安装或维护时遵守的安全规则与操作红线 |
 

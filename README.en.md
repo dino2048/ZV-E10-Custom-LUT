@@ -112,6 +112,7 @@ The installer scripts handle verification and backups automatically; users unfam
 | [Color Science, 4-Pipeline ISP, and Architecture](docs/technical.en.md) | BIONZ X 4-pipeline internals, Gen-3 vs. Gen-4 differences, and LUT fitting metrics |
 | [4-Pipeline look training & calibration](training/README.en.md) | `.cube` / `.dcp` / graded-TIFF → `.zvelook` training CLI (NumPy/SciPy) |
 | [BIONZ X imaging and menu notes](docs/bionz-x-dev-notes.en.md) | Low-level firmware & porting notes for other BIONZ X bodies (A6400, A7 III, etc.) |
+| [BIONZ X SA-DSP (`B4`) microarchitecture & ISA](docs/sa-dsp-architecture.en.md) | CXD90045 SA-DSP 16-bit Scalar ISA, ARM↔DSP MMIO bridge, 192-bit `PE_VLIW3`, and [offline inspector CLI](tools/sa_dsp_inspect.py) |
 | [Build and offline verification](CONTRIBUTING.md) | Build payloads from source and run offline unit and Unicorn ARM emulation tests |
 | [Agent instructions (Chinese)](AGENTS.md) | Safety rules and operational boundaries for AI assistants |
 
