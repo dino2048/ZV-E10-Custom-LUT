@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Install a verified Custom LUT release using a ready ZV-E10 2.02/2.03 session."""
+import json
 import struct
 import sys
 import zlib
@@ -287,7 +288,110 @@ def _migrate_legacy_active_pack(camera, existing_packs, preset_by_md5=None):
     return existing_packs
 
 
-def _seed_preset_packs_locked(camera, packs):
+OFFICIAL_HASHES_PATH = ROOT / "looks" / "official_pack_hashes.json"
+
+
+def _load_official_pack_history(hashes_path=OFFICIAL_HASHES_PATH):
+    """Return (pack_md5_to_canonical, look_payload_md5_to_id) for unmodified past official releases."""
+    if not hashes_path or not hashes_path.is_file():
+        return {}, {}
+    data = json.loads(hashes_path.read_text(encoding="utf-8"))
+    raw_packs = data.get("historical_md5_to_canonical", {})
+    raw_looks = data.get("historical_look_payload_md5_to_id", {})
+    packs = {k.lower(): v for k, v in raw_packs.items() if isinstance(k, str) and isinstance(v, str)}
+    looks = {k.lower(): v for k, v in raw_looks.items() if isinstance(k, str) and isinstance(v, str)}
+    return packs, looks
+
+
+def _v2_entry_payload_md5(entry):
+    """MD5 of pure color core (flags + matrix + coef + gamma96 + grid1620 + coef24), independent of names/order."""
+    return md5(entry[100:104] + entry[112:2200])
+
+
+def _index_official_v2_entries(available_by_name):
+    """Build (latest_entries_by_id, current_payload_md5s) from current official v2 bundles."""
+    entries_by_id = {}
+    current_pmd5s = set()
+    for _, (blob, _) in available_by_name.items():
+        if not is_24_coefficient_bundle(blob):
+            continue
+        count, stride = struct.unpack_from("<II", blob, 12)
+        if stride != 2204:
+            continue
+        for i in range(count):
+            e = blob[20 + i * stride : 20 + (i + 1) * stride]
+            lid = e[:32].rstrip(b"\0").decode("utf-8", errors="replace")
+            pmd5 = _v2_entry_payload_md5(e)
+            current_pmd5s.add(pmd5)
+            entries_by_id.setdefault(lid, e)
+    return entries_by_id, current_pmd5s
+
+
+def refresh_custom_bundle_bytes(raw, look_history, latest_entries_by_id, current_payload_md5s):
+    """In-place upgrade old official looks inside a user-assembled/renamed v2 bundle.
+
+    Preserves bundle filename, slot order, custom display_name (including CJK), and defaults;
+    only swaps revision, flags, and the 2,088-byte color payload for slots whose color-core MD5
+    matches a known historical official look. Truly self-trained looks are never modified.
+    Returns (updated_bytes, upgraded_count, self_trained_count).
+    """
+    if not is_24_coefficient_bundle(raw):
+        return raw, 0, 0
+    count, stride = struct.unpack_from("<II", raw, 12)
+    if stride != 2204:
+        return raw, 0, 0
+    new_entries = []
+    upgraded = 0
+    self_trained = 0
+    for i in range(count):
+        e = raw[20 + i * stride : 20 + (i + 1) * stride]
+        pmd5 = _v2_entry_payload_md5(e)
+        target_id = look_history.get(pmd5)
+        new_e = latest_entries_by_id.get(target_id) if target_id else None
+        if new_e is not None and _v2_entry_payload_md5(new_e) != pmd5:
+            swapped_body = e[0:96] + new_e[96:104] + e[104:112] + new_e[112:2200]
+            swapped_e = swapped_body + struct.pack("<I", zlib.crc32(swapped_body) & 0xFFFFFFFF)
+            new_entries.append(swapped_e)
+            upgraded += 1
+        else:
+            new_entries.append(e)
+            if pmd5 not in current_payload_md5s:
+                self_trained += 1
+    if not upgraded:
+        return raw, 0, self_trained
+    body = raw[:20] + b"".join(new_entries)
+    updated = body + struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
+    if not is_24_coefficient_bundle(updated):
+        raise ValueError("repacked custom bundle failed v2 validation")
+    return updated, upgraded, self_trained
+
+
+def _atomic_write_pack(camera, dest, data, expected_md5):
+    tmp = f"{dest}.tmp"
+    camera.write_stage(data, tmp)
+    camera.shell(f"busybox chmod 600 {quote(tmp)}")
+    camera.promote(tmp, dest, expected_md5)
+
+
+def _update_last_sd_lut_if_matches(camera, old_name, new_name):
+    if old_name == new_name:
+        return
+    marker = f"{DEVICE_DIR}/last-sd-lut"
+    marker_sum = camera.digest(marker)
+    if marker_sum is None:
+        return
+    try:
+        cur = camera.read(marker, marker_sum).decode("utf-8").strip()
+    except UnicodeError:
+        return
+    if cur == old_name:
+        camera.write_stage(new_name.encode("utf-8"), marker)
+        camera.shell(f"busybox chmod 600 {quote(marker)}")
+
+
+def _seed_preset_packs_locked(camera, packs, *, all_available_packs=None,
+                              refresh_official=True, official_history=None,
+                              look_history=None, upgrade_custom_packs=None):
     preset_payloads = []
     preset_by_md5 = {}
     for pack in packs:
@@ -299,9 +403,157 @@ def _seed_preset_packs_locked(camera, packs):
         preset_by_md5.setdefault(digest, pack.name)
     if not preset_payloads:
         return
+
+    available_by_name = {name: (data, digest) for name, data, digest in preset_payloads}
+    for pack in (all_available_packs or ()):
+        if pack.name in available_by_name:
+            continue
+        data = pack.read_bytes()
+        if is_24_coefficient_bundle(data):
+            available_by_name[pack.name] = (data, md5(data))
+
+    if official_history is None or look_history is None:
+        loaded_packs, loaded_looks = _load_official_pack_history()
+        history = loaded_packs if official_history is None else official_history
+        look_hist = loaded_looks if look_history is None else look_history
+    else:
+        history = official_history
+        look_hist = look_history
+
     camera.shell(f"busybox mkdir -p {DEVICE_DIR}/packs")
     existing_packs = _list_stored_packs(camera)
     existing_packs = _migrate_legacy_active_pack(camera, existing_packs, preset_by_md5)
+
+    # Refresh unmodified historical official packs in-place (never touch user-created/modified packs).
+    refreshed = 0
+    if refresh_official and history:
+        for fname in list(existing_packs):
+            fpath = f"{DEVICE_DIR}/packs/{fname}"
+            chk = camera.digest(fpath)
+            if chk is None or chk not in history:
+                continue
+            canonical = history[chk]
+            target_entry = available_by_name.get(canonical)
+            if target_entry is None:
+                continue
+            new_data, new_digest = target_entry
+            if new_digest == chk and fname == canonical:
+                continue
+            target_dest, target_existing = stored_pack(camera, canonical)
+            if target_dest is None or len(f"busybox chmod 600 {quote(target_dest)}") > 200:
+                continue
+            if fname != canonical and target_existing is not None:
+                if target_existing != new_digest and target_existing not in history:
+                    # A user-modified pack occupies the canonical name; never overwrite it.
+                    continue
+                if target_existing == new_digest:
+                    # Latest canonical pack already exists; remove obsolete renamed official pack.
+                    camera.remove(fpath)
+                    _update_last_sd_lut_if_matches(camera, fname, canonical)
+                    refreshed += 1
+                    continue
+            _atomic_write_pack(camera, target_dest, new_data, new_digest)
+            if fname != canonical:
+                camera.remove(fpath)
+                _update_last_sd_lut_if_matches(camera, fname, canonical)
+            refreshed += 1
+
+        # Also refresh the active bundle if it is an unmodified historical official bundle.
+        active = f"{DEVICE_DIR}/{BUNDLE}"
+        active_chk = camera.digest(active)
+        if active_chk is not None and active_chk in history:
+            canonical = history[active_chk]
+            target_entry = available_by_name.get(canonical)
+            if target_entry is not None:
+                new_data, new_digest = target_entry
+                if new_digest != active_chk:
+                    _atomic_write_pack(camera, active, new_data, new_digest)
+                    print(f"Refreshed active official bundle {active} -> {canonical}.")
+                    refreshed += 1
+
+        if refreshed:
+            camera.shell("sync")
+            existing_packs = _list_stored_packs(camera)
+            print(f"Refreshed {refreshed} unmodified historical official pack(s) (user packs untouched).")
+
+    # Layer 2: inspect non-official (user-assembled / renamed) packs for old official looks by color-core MD5.
+    if refresh_official and look_hist and upgrade_custom_packs is not False:
+        current_pack_md5s = {d for _, d in available_by_name.values()}
+        latest_entries_by_id, current_pmd5s = _index_official_v2_entries(available_by_name)
+        custom_candidates = []  # (path, display_label, old_md5, updated_bytes, upgraded_cnt)
+        self_trained_total = 0
+
+        active_path = f"{DEVICE_DIR}/{BUNDLE}"
+        active_chk = camera.digest(active_path)
+        scan_targets = [(f"{DEVICE_DIR}/packs/{fn}", fn) for fn in existing_packs]
+        seen_custom_md5s = {}
+
+        for path, label in scan_targets:
+            chk = camera.digest(path)
+            if chk is None or chk in current_pack_md5s:
+                continue
+            raw = camera.read(path, chk)
+            updated, up_cnt, st_cnt = refresh_custom_bundle_bytes(
+                raw, look_hist, latest_entries_by_id, current_pmd5s
+            )
+            self_trained_total += st_cnt
+            if up_cnt > 0:
+                custom_candidates.append((path, label, chk, updated, up_cnt))
+                seen_custom_md5s[chk] = (updated, up_cnt)
+
+        if active_chk is not None and active_chk not in current_pack_md5s:
+            if active_chk in seen_custom_md5s:
+                upd_act, up_cnt = seen_custom_md5s[active_chk]
+                custom_candidates.append((active_path, BUNDLE, active_chk, upd_act, up_cnt))
+            else:
+                raw_act = camera.read(active_path, active_chk)
+                upd_act, up_cnt, st_cnt = refresh_custom_bundle_bytes(
+                    raw_act, look_hist, latest_entries_by_id, current_pmd5s
+                )
+                self_trained_total += st_cnt
+                if up_cnt > 0:
+                    custom_candidates.append((active_path, BUNDLE, active_chk, upd_act, up_cnt))
+
+        if custom_candidates:
+            do_upgrade = False
+            pack_labels = [lbl for _, lbl, _, _, _ in custom_candidates if lbl != BUNDLE]
+            total_slots = sum(cnt for _, lbl, _, _, cnt in custom_candidates if lbl != BUNDLE) or sum(
+                cnt for _, _, _, _, cnt in custom_candidates
+            )
+            if upgrade_custom_packs is True:
+                do_upgrade = True
+            elif upgrade_custom_packs is None and sys.stdin is not None and sys.stdin.isatty():
+                shown = ", ".join(pack_labels[:5]) + ("..." if len(pack_labels) > 5 else "")
+                try:
+                    ans = input(
+                        f"Found {total_slots} outdated official look(s) inside custom/assembled pack(s) ({shown}). "
+                        f"Upgrade their color parameters in-place while keeping your pack names, order & custom display names? [Y/n] "
+                        f"(检测到自建/拼包中包含 {total_slots} 款旧版官方滤镜，推荐原地无损换芯升级、保留包名/顺序和中文名？默认 Y): "
+                    ).strip().lower()
+                except EOFError:
+                    ans = ""
+                do_upgrade = ans in ("", "y", "yes")
+            else:
+                print(
+                    f"Tip: Found {total_slots} outdated official look(s) inside custom/assembled pack(s). "
+                    "Re-run with --upgrade-custom-packs to upgrade them in-place while keeping custom names & order."
+                )
+
+            if do_upgrade:
+                for path, label, _, updated, _ in custom_candidates:
+                    _atomic_write_pack(camera, path, updated, md5(updated))
+                camera.shell("sync")
+                print(
+                    f"Upgraded {total_slots} official look(s) inside {len(pack_labels) or 1} custom/assembled pack(s) "
+                    "(pack names, slot order, custom display names & self-trained looks preserved)."
+                )
+
+        if self_trained_total > 0:
+            print(
+                f"Note: {self_trained_total} self-trained custom look(s) left untouched "
+                "(retrain with the latest training/fit_look.py if you want the updated pipeline)."
+            )
+
     existing_digests = set()
     for fname in existing_packs:
         chk = camera.digest(f"{DEVICE_DIR}/packs/{fname}")
@@ -344,15 +596,19 @@ def _select_seed_packs(bundles_dir, include_extras=False):
     return (core + extras if include_extras else core), extras
 
 
-def seed_preset_packs(camera, bundles_dir, include_extras=False):
-    """Install bundled brand packs into /setting/zvc/packs/ without overwriting or crowding out existing user packs."""
-    packs, _ = _select_seed_packs(bundles_dir, include_extras=include_extras)
+def seed_preset_packs(camera, bundles_dir, include_extras=False, refresh_official=True):
+    """Install bundled brand packs into /setting/zvc/packs/ and refresh unmodified historical official packs."""
+    packs, extras = _select_seed_packs(bundles_dir, include_extras=include_extras)
     if not packs:
         return
     camera.check()
     camera.shell(f"busybox mkdir -p {DEVICE_DIR}")
     with maintenance_lock(camera):
-        _seed_preset_packs_locked(camera, packs)
+        _seed_preset_packs_locked(
+            camera, packs,
+            all_available_packs=packs + extras,
+            refresh_official=refresh_official,
+        )
 
 
 def main():
@@ -364,6 +620,13 @@ def main():
     p.add_argument("--bundles-dir", type=Path, default=ROOT / "looks" / "bundles",
                    help="Directory of preset .bin packs to seed into /setting/zvc/packs/")
     p.add_argument("--no-seed-packs", action="store_true", help="Skip seeding preset packs")
+    p.add_argument("--no-refresh-official", action="store_true",
+                   help="Do not auto-refresh unmodified historical official packs already stored on camera")
+    custom_grp = p.add_mutually_exclusive_group()
+    custom_grp.add_argument("--upgrade-custom-packs", action="store_true",
+                            help="Also in-place upgrade outdated official looks inside user-assembled/renamed packs without prompting")
+    custom_grp.add_argument("--no-upgrade-custom-packs", action="store_true",
+                            help="Skip upgrading outdated official looks inside user-assembled/renamed packs")
     extras_grp = p.add_mutually_exclusive_group()
     extras_grp.add_argument("--include-extras", action="store_true",
                             help="Also seed optional add-on packs (12-14: Spectral Darkroom & Fuji GFX Eterna 55)")
@@ -401,9 +664,18 @@ def main():
         with maintenance_lock(camera):
             install_locked(camera, payloads, args.replace_bundle, args.skip_preload)
             if not args.no_seed_packs:
-                packs, _ = _select_seed_packs(args.bundles_dir, include_extras=include_extras)
+                packs, extras = _select_seed_packs(args.bundles_dir, include_extras=include_extras)
                 if packs:
-                    _seed_preset_packs_locked(camera, packs)
+                    upgrade_custom = (
+                        True if args.upgrade_custom_packs else
+                        False if args.no_upgrade_custom_packs else None
+                    )
+                    _seed_preset_packs_locked(
+                        camera, packs,
+                        all_available_packs=packs + extras,
+                        refresh_official=not args.no_refresh_official,
+                        upgrade_custom_packs=upgrade_custom,
+                    )
                 if avail_extras and not include_extras:
                     print(
                         f"Tip: {len(avail_extras)} optional add-on pack(s) (12-14) are available in looks/bundles/ "

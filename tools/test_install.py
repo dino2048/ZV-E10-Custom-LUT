@@ -471,6 +471,141 @@ class FastUploadTest(unittest.TestCase):
         for i in range(1, 9):
             self.assertIn(f"{DEVICE_DIR}/packs/User{i}.bin", cam2.files)
 
+    def test_hash_verified_official_pack_refresh_preserves_user_packs(self):
+        from install import _seed_preset_packs_locked, _select_seed_packs, md5
+        bundles_dir = ROOT / "looks" / "bundles"
+        core, extras = _select_seed_packs(bundles_dir, include_extras=False)
+
+        def _make_fake_bundle(tag_byte):
+            base = (bundles_dir / "01-default-18.bin").read_bytes()
+            body = base[:12] + struct.pack("<I", 1) + base[16:20 + 2200] + bytes([tag_byte, 0, 0, 0])
+            return body + struct.pack("<I", zlib.crc32(body))
+
+        old_fuji = _make_fake_bundle(0x11)
+        old_renamed_kodak = _make_fake_bundle(0x22)
+        old_extra_12 = _make_fake_bundle(0x33)
+        user_same_name_leica = _make_fake_bundle(0x44)
+        user_custom_pack = _make_fake_bundle(0x55)
+
+        fake_history = {
+            md5(old_fuji): "03-fuji-digital-12.bin",
+            md5(old_renamed_kodak): "05-kodak-film-16.bin",
+            md5(old_extra_12): "12-spectral-kodak-print-16.bin",
+        }
+
+        cam = MemoryCamera()
+        # Same-name old official pack -> must upgrade to latest 03-fuji-digital-12.bin
+        cam.files[f"{DEVICE_DIR}/packs/03-fuji-digital-12.bin"] = old_fuji
+        # Renamed old official pack -> must replace with 05-kodak-film-16.bin and update last-sd-lut
+        cam.files[f"{DEVICE_DIR}/packs/kodak-film-14.bin"] = old_renamed_kodak
+        cam.files[f"{DEVICE_DIR}/last-sd-lut"] = b"kodak-film-14.bin"
+        # Active bundle matching historical official MD5 -> must upgrade too
+        cam.files[f"{DEVICE_DIR}/{BUNDLE}"] = old_renamed_kodak
+        # Previously installed optional extra pack 12 -> must upgrade even when include_extras=False
+        cam.files[f"{DEVICE_DIR}/packs/12-spectral-kodak-print-16.bin"] = old_extra_12
+        # User-modified pack sharing official filename -> MUST NOT be overwritten
+        cam.files[f"{DEVICE_DIR}/packs/06-leica-looks-12.bin"] = user_same_name_leica
+        # User custom pack -> MUST NOT be touched
+        cam.files[f"{DEVICE_DIR}/packs/my-custom.bin"] = user_custom_pack
+
+        _seed_preset_packs_locked(
+            cam, core,
+            all_available_packs=core + extras,
+            refresh_official=True,
+            official_history=fake_history,
+        )
+
+        self.assertEqual(
+            cam.files[f"{DEVICE_DIR}/packs/03-fuji-digital-12.bin"],
+            (bundles_dir / "03-fuji-digital-12.bin").read_bytes(),
+        )
+        self.assertNotIn(f"{DEVICE_DIR}/packs/kodak-film-14.bin", cam.files)
+        self.assertEqual(
+            cam.files[f"{DEVICE_DIR}/packs/05-kodak-film-16.bin"],
+            (bundles_dir / "05-kodak-film-16.bin").read_bytes(),
+        )
+        self.assertEqual(cam.files[f"{DEVICE_DIR}/last-sd-lut"], b"05-kodak-film-16.bin")
+        self.assertEqual(
+            cam.files[f"{DEVICE_DIR}/{BUNDLE}"],
+            (bundles_dir / "05-kodak-film-16.bin").read_bytes(),
+        )
+        self.assertEqual(
+            cam.files[f"{DEVICE_DIR}/packs/12-spectral-kodak-print-16.bin"],
+            (bundles_dir / "12-spectral-kodak-print-16.bin").read_bytes(),
+        )
+        # User packs untouched!
+        self.assertEqual(cam.files[f"{DEVICE_DIR}/packs/06-leica-looks-12.bin"], user_same_name_leica)
+        self.assertEqual(cam.files[f"{DEVICE_DIR}/packs/my-custom.bin"], user_custom_pack)
+        # Non-installed extra pack 13 was NOT seeded when include_extras=False
+        self.assertNotIn(f"{DEVICE_DIR}/packs/13-spectral-fuji-slide-16.bin", cam.files)
+
+    def test_layer2_custom_assembled_pack_core_swap_preserves_cjk_and_self_trained(self):
+        from install import (
+            _seed_preset_packs_locked, _select_seed_packs, _v2_entry_payload_md5,
+            is_24_coefficient_bundle,
+        )
+        bundles_dir = ROOT / "looks" / "bundles"
+        core, extras = _select_seed_packs(bundles_dir, include_extras=False)
+        fuji_blob = (bundles_dir / "03-fuji-digital-12.bin").read_bytes()
+        latest_e0 = fuji_blob[20 : 20 + 2204]
+        latest_id0 = latest_e0[:32].rstrip(b"\0").decode("utf-8")
+        latest_e1 = fuji_blob[20 + 2204 : 20 + 2 * 2204]
+
+        def _repack_entry(body):
+            return body + struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
+
+        # Slot 0: old official look renamed to Chinese + custom defaults (contrast=+2)
+        cjk_name = "富士经典负片".encode("utf-8").ljust(64, b"\0")
+        old_color_core = bytearray(latest_e0[112:2200])
+        old_color_core[0] ^= 0x5A  # simulate older trained weights
+        old_defaults = struct.pack("<bbbbBB2x", 2, 0, 0, 0, 0, 8)
+        old_slot0 = _repack_entry(latest_e0[0:32] + cjk_name + latest_e0[96:104] + old_defaults + bytes(old_color_core))
+
+        # Slot 1: truly self-trained custom look (unknown color core MD5)
+        st_core = bytearray(latest_e1[112:2200])
+        st_core[4] ^= 0x33
+        self_trained_slot1 = _repack_entry(
+            b"my-self-trained".ljust(32, b"\0")
+            + "我的自训滤镜".encode("utf-8").ljust(64, b"\0")
+            + latest_e1[96:112]
+            + bytes(st_core)
+        )
+
+        # Assemble 3-slot custom pack: [old official w/ CJK name, self-trained, already-current official]
+        hdr = struct.pack("<8sIII", b"ZVLOOK01", 2, 3, 2204)
+        body = hdr + old_slot0 + self_trained_slot1 + latest_e1
+        custom_bundle = body + struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
+        self.assertTrue(is_24_coefficient_bundle(custom_bundle))
+
+        fake_look_hist = {_v2_entry_payload_md5(old_slot0): latest_id0}
+
+        cam = MemoryCamera()
+        cam.files[f"{DEVICE_DIR}/packs/my-mix.bin"] = custom_bundle
+        cam.files[f"{DEVICE_DIR}/{BUNDLE}"] = custom_bundle
+
+        _seed_preset_packs_locked(
+            cam, core,
+            all_available_packs=core + extras,
+            refresh_official=True,
+            official_history={},
+            look_history=fake_look_hist,
+            upgrade_custom_packs=True,
+        )
+
+        out = cam.files[f"{DEVICE_DIR}/packs/my-mix.bin"]
+        self.assertTrue(is_24_coefficient_bundle(out))
+        self.assertEqual(cam.files[f"{DEVICE_DIR}/{BUNDLE}"], out)
+        e0 = out[20 : 20 + 2204]
+        e1 = out[20 + 2204 : 20 + 2 * 2204]
+        e2 = out[20 + 2 * 2204 : 20 + 3 * 2204]
+        # Slot 0: CJK name & custom defaults preserved; color core upgraded to latest!
+        self.assertEqual(e0[32:96], cjk_name)
+        self.assertEqual(e0[104:112], old_defaults)
+        self.assertEqual(e0[112:2200], latest_e0[112:2200])
+        # Slot 1 (self-trained) & Slot 2 (already latest): 100% byte-identical!
+        self.assertEqual(e1, self_trained_slot1)
+        self.assertEqual(e2, latest_e1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
